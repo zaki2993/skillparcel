@@ -86,9 +86,9 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 1. CLI foundation
 
-- [ ] Use the public repository path as the Go module name when known. Otherwise start with `skillparcel`.
-- [ ] Create the entry point, help, version, and first command tests. Show only commands that work.
-- [ ] Add a GitHub Actions workflow for the checks under [Verification](#verification). Run it on Linux and macOS.
+- [x] Use the public repository path as the Go module name when known. Otherwise start with `skillparcel`.
+- [x] Create the entry point, help, version, and first command tests. Show only commands that work.
+- [x] Add a GitHub Actions workflow for the checks under [Verification](#verification). Run it on Linux and macOS.
 
 **Try it.** Run `go run ./cmd/skillparcel --help`. Verify that help works offline and creates no user files.
 
