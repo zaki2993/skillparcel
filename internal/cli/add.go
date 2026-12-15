@@ -112,10 +112,11 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	s.writePreview(stdout, skill, plans)
 
 	if newCopies == 0 {
-		// Nothing to write in skill folders. Still record the current result
-		// for each agent, for example an agent that reads an existing copy.
+		// Nothing to write in skill folders. If the user approved this version
+		// before, update its record, for example for an agent that reads an
+		// existing copy. Never add a record without approval.
 		results, _ := s.apply(io.Discard, skill, plans)
-		if err := saveResults(statePath, skill, plans, results); err != nil {
+		if err := saveResults(statePath, skill, plans, results, false); err != nil {
 			fmt.Fprintf(stderr, "skillparcel: cannot save the install records: %v\n", err)
 			return 1
 		}
@@ -141,7 +142,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	results, failed := s.apply(stdout, skill, plans)
-	if err := saveResults(statePath, skill, plans, results); err != nil {
+	if err := saveResults(statePath, skill, plans, results, true); err != nil {
 		fmt.Fprintf(stderr, "skillparcel: the files are in place, but Skillparcel cannot save its install records: %v\n", err)
 		return 1
 	}
@@ -252,13 +253,17 @@ func (s *session) apply(stdout io.Writer, skill *skills.Skill, plans []plan) (re
 
 // saveResults adds the results to the install records. It reads the file
 // again first, so it keeps records that another Skillparcel run saved
-// while this one waited for approval.
-func saveResults(path string, skill *skills.Skill, plans []plan, results []store.Result) error {
+// while this one waited for approval. If create is false, it only updates
+// an existing record.
+func saveResults(path string, skill *skills.Skill, plans []plan, results []store.Result, create bool) error {
 	state, err := store.LoadState(path)
 	if err != nil {
 		return err
 	}
-	record := findRecord(&state, skill)
+	record := findRecord(&state, skill, create)
+	if record == nil {
+		return nil
+	}
 	for i, p := range plans {
 		// Only a copy that this run made belongs to Skillparcel.
 		if p.status == skills.New && results[i].Installed && !slices.Contains(record.Owned, p.dest) {
@@ -275,8 +280,9 @@ func saveResults(path string, skill *skills.Skill, plans []plan, results []store
 }
 
 // findRecord returns the record for this version of the skill from this
-// source. It adds a new record if none exists.
-func findRecord(state *store.State, skill *skills.Skill) *store.SkillRecord {
+// source. If none exists, it adds one when create is true and returns nil
+// otherwise.
+func findRecord(state *store.State, skill *skills.Skill, create bool) *store.SkillRecord {
 	for i, r := range state.Skills {
 		if r.Name == skill.Name && r.Source == skill.Source && r.Hash == skill.Hash {
 			if r.Results == nil {
@@ -284,6 +290,9 @@ func findRecord(state *store.State, skill *skills.Skill) *store.SkillRecord {
 			}
 			return &state.Skills[i]
 		}
+	}
+	if !create {
+		return nil
 	}
 	state.Skills = append(state.Skills, store.SkillRecord{
 		Name:    skill.Name,

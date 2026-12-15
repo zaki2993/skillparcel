@@ -276,3 +276,21 @@ func TestClean(t *testing.T) {
 		t.Errorf("clean = %q", got)
 	}
 }
+
+// Without an approved install, nothing is recorded, even when every
+// destination already has a copy.
+func TestAddNothingNewWritesNoRecord(t *testing.T) {
+	home := newHome(t)
+	saveAgents(t, "claude")
+	theirs := filepath.Join(home, ".claude", "skills", "demo")
+	if err := os.MkdirAll(theirs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runAddCmd(t, skillDir(t, "demo"))
+	if code != 1 || !strings.Contains(out, "Nothing to install.") {
+		t.Errorf("exit code = %d, output:\n%s", code, out)
+	}
+	if _, found := loadState(t); found {
+		t.Error("add wrote state.json without an approved install")
+	}
+}
