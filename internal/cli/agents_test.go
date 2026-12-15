@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -20,12 +21,17 @@ func fakeAgents(t *testing.T, names ...string) {
 	t.Setenv("PATH", bin)
 }
 
-// sections maps each agent name to its block of output.
-func sections(out string) map[string]string {
+// lines maps each agent name to its output line, with runs of spaces
+// collapsed to one space.
+func lines(out string) map[string]string {
 	m := map[string]string{}
-	for _, block := range strings.Split(out, "\n\n") {
-		name, _, _ := strings.Cut(block, ":")
-		m[name] = block
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.Join(strings.Fields(line), " ")
+		for _, name := range []string{"Codex", "Claude Code", "Pi", "OpenCode", "Antigravity CLI"} {
+			if strings.HasPrefix(line[strings.Index(line, " ")+1:], name+" ") {
+				m[name] = line
+			}
+		}
 	}
 	return m
 }
@@ -39,36 +45,22 @@ func TestAgentsCodexAndPiShareFolder(t *testing.T) {
 	if code := Run([]string{"agents"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
 	}
-	got := sections(stdout.String())
-
-	checks := map[string][]string{
-		"Codex": {
-			"Codex: installed",
-			"Install folder: ~/.agents/skills\n",
-			"Shared with: Pi, OpenCode, Antigravity CLI\n",
-		},
-		"Pi": {
-			"Pi: installed",
-			"Install folder: ~/.pi/agent/skills\n",
-			"Also reads: ~/.agents/skills\n",
-			"Reload: Run /reload",
-		},
-		"Claude Code": {
-			"Claude Code: not found (no claude command on PATH)",
-			"Shared with: OpenCode\n",
-		},
-		"OpenCode":        {"OpenCode: not found"},
-		"Antigravity CLI": {"Antigravity CLI: not found"},
-	}
-	for name, wants := range checks {
-		for _, want := range wants {
-			if !strings.Contains(got[name], want) {
-				t.Errorf("%s section = %q, want it to contain %q", name, got[name], want)
-			}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if strings.HasSuffix(line, " ") {
+			t.Errorf("line %q ends with a space", line)
 		}
 	}
-	if strings.Contains(got["Pi"], "Shared with") {
-		t.Errorf("Pi section = %q, want a private folder", got["Pi"])
+	got := lines(stdout.String())
+
+	want := map[string]string{
+		"Codex":           "✓ Codex ~/.agents/skills shared with Pi, OpenCode, Antigravity CLI",
+		"Pi":              "✓ Pi ~/.pi/agent/skills",
+		"Claude Code":     "✗ Claude Code not installed",
+		"OpenCode":        "✗ OpenCode not installed",
+		"Antigravity CLI": "✗ Antigravity CLI not installed",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("agents output = %q\nwant %q", got, want)
 	}
 }
 
@@ -82,9 +74,9 @@ func TestAgentsUnknownState(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	Run([]string{"agents"}, &stdout, &stderr)
-	want := "Claude Code: unknown (no claude command on PATH, but ~/.claude exists)"
-	if !strings.Contains(stdout.String(), want) {
-		t.Errorf("stdout = %q, want it to contain %q", stdout.String(), want)
+	want := "? Claude Code ~/.claude/skills shared with OpenCode (no claude command on PATH, but ~/.claude exists)"
+	if got := lines(stdout.String())["Claude Code"]; got != want {
+		t.Errorf("Claude Code line = %q, want %q", got, want)
 	}
 }
 
