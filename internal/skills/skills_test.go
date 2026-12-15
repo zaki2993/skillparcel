@@ -261,3 +261,16 @@ func TestCheckRefusesLink(t *testing.T) {
 		t.Errorf("Check = %v, %q, want Blocked for a link", status, reason)
 	}
 }
+
+func TestWriteNewRefusesExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.txt")
+	if err := writeNew(path, []byte("first"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNew(path, []byte("second"), 0o644); err == nil {
+		t.Error("second write succeeded, want an error")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "first" {
+		t.Errorf("file = %q, want the first content", data)
+	}
+}

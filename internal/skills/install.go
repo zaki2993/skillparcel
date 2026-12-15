@@ -112,7 +112,7 @@ func Install(s *Skill, folder string) error {
 			if f.Exec {
 				mode = 0o755
 			}
-			err = os.WriteFile(path, f.Data, mode)
+			err = writeNew(path, f.Data, mode)
 		}
 		if err != nil {
 			return err
@@ -130,4 +130,19 @@ func Install(s *Skill, folder string) error {
 		return err
 	}
 	return os.Rename(tmp, dest)
+}
+
+// writeNew writes a file that must not exist yet. On a volume that ignores
+// case, A.txt and a.txt are one file, so the second write fails and does
+// not replace the first.
+func writeNew(path string, data []byte, mode fs.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
