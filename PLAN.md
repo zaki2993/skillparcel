@@ -94,9 +94,9 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 2. Agent detection
 
-- [ ] Add a read-only `agents` view. Record each agent's executable, personal folder, shared folders, and reload rules.
-- [ ] Check the docs for [Codex](https://learn.chatgpt.com/docs/build-skills), [Claude Code](https://code.claude.com/docs/en/skills), [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md), [OpenCode](https://opencode.ai/docs/skills/), and [Antigravity CLI](https://antigravity.google/docs/skills/).
-- [ ] Prefer private folders when possible. Distinguish an unknown agent state from an absent agent.
+- [x] Add a read-only `agents` view. Record each agent's executable, personal folder, shared folders, and reload rules.
+- [x] Check the docs for [Codex](https://learn.chatgpt.com/docs/build-skills), [Claude Code](https://code.claude.com/docs/en/skills), [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md), [OpenCode](https://opencode.ai/docs/skills/), and [Antigravity CLI](https://antigravity.google/docs/skills/).
+- [x] Prefer private folders when possible. Distinguish an unknown agent state from an absent agent.
 
 **Try it.** Simulate Codex and Pi with a shared folder. Show one destination. Identify any other agents that may read it.
 
