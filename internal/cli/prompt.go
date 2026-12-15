@@ -1,0 +1,84 @@
+package cli
+
+import (
+	"errors"
+	"os"
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/huh/v2"
+	"github.com/charmbracelet/x/term"
+)
+
+// The terminal functions are variables so tests can replace them.
+
+// interactive reports whether the CLI can show menus.
+var interactive = func() bool {
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+}
+
+// agentOption is one entry in the agent menu.
+type agentOption struct {
+	ID, Label string
+	Selected  bool
+}
+
+// chooseAgents shows the agent menu. It returns the selected IDs, or
+// ok false if the user cancels.
+var chooseAgents = func(options []agentOption) (ids []string, ok bool, err error) {
+	opts := make([]huh.Option[string], len(options))
+	for i, o := range options {
+		opts[i] = huh.NewOption(o.Label, o.ID)
+		if o.Selected {
+			ids = append(ids, o.ID)
+		}
+	}
+	field := huh.NewMultiSelect[string]().
+		Title("Choose your agents").
+		Description("Space selects. Enter saves. Esc cancels.").
+		Value(&ids). // Set before Options, so the saved choices start selected.
+		Options(opts...).
+		Filterable(false).
+		Height(len(options) + 2). // Huh counts the title and description lines in the height.
+		Validate(func(v []string) error {
+			if len(v) == 0 {
+				return errors.New("select at least one agent")
+			}
+			return nil
+		})
+	ok, err = runField(field)
+	return ids, ok, err
+}
+
+const (
+	menuAgents = "agents"
+	menuQuit   = "quit"
+)
+
+// mainMenu shows the main menu and returns the chosen entry, or ok false
+// if the user cancels.
+var mainMenu = func(selected []string) (choice string, ok bool, err error) {
+	field := huh.NewSelect[string]().
+		Title("Skillparcel").
+		Description("Your agents: "+strings.Join(selected, ", ")).
+		Options(
+			huh.NewOption("Change agents", menuAgents),
+			huh.NewOption("Quit", menuQuit),
+		).
+		Value(&choice)
+	ok, err = runField(field)
+	return choice, ok, err
+}
+
+// runField shows one field. Esc and Ctrl+C cancel it.
+func runField(field huh.Field) (ok bool, err error) {
+	keys := huh.NewDefaultKeyMap()
+	keys.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc"))
+	keys.Select.Filter.SetEnabled(false) // In filter mode, Esc would quit.
+	// Huh writes to stderr by default, but interactive checks stdout.
+	err = huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithOutput(os.Stdout).Run()
+	if errors.Is(err, huh.ErrUserAborted) {
+		return false, nil
+	}
+	return err == nil, err
+}

@@ -37,8 +37,7 @@ func lines(out string) map[string]string {
 }
 
 func TestAgentsCodexAndPiShareFolder(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PI_CODING_AGENT_DIR", "")
+	newHome(t)
 	fakeAgents(t, "codex", "pi")
 
 	var stdout, stderr bytes.Buffer
@@ -65,8 +64,7 @@ func TestAgentsCodexAndPiShareFolder(t *testing.T) {
 }
 
 func TestAgentsUnknownState(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := newHome(t)
 	fakeAgents(t)
 	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
