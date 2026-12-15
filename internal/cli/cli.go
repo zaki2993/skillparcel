@@ -21,6 +21,7 @@ Usage:
 
 Commands:
   agents         Choose your agents, or show them without a terminal.
+  add <folder>   Install a skill from a local folder for your agents.
 
 Flags:
   -h, --help     Show this help.
@@ -50,6 +51,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		switch cmd := fs.Arg(0); cmd {
 		case "agents":
 			return runAgents(fs.Args()[1:], stdout, stderr)
+		case "add":
+			return runAdd(fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}

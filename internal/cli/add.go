@@ -1,0 +1,312 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"unicode"
+
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+const addHelpText = `Usage:
+  skillparcel add <folder>
+
+Install the skill in a local folder for your agents. Skillparcel checks the
+skill against the Agent Skills specification, shows its files and where the
+copies go, and asks before it writes anything. It copies the files and never
+runs the skill's scripts. Existing skills with the same name stay unchanged.
+
+Start the folder path with ./, ../, or /, for example: skillparcel add ./my-skill
+`
+
+// maxPreviewFiles limits the file list in the preview.
+const maxPreviewFiles = 20
+
+// plan is the install step for one target folder.
+type plan struct {
+	target skills.Target
+	dest   string
+	status skills.Status
+	reason string
+}
+
+func runAdd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stdout, addHelpText)
+			return 0
+		}
+		return usageError(stderr, err.Error())
+	}
+	if fs.NArg() != 1 {
+		return usageError(stderr, "add needs one skill folder, for example: skillparcel add ./my-skill")
+	}
+	dir := fs.Arg(0)
+	if !isPath(dir) {
+		return usageError(stderr, fmt.Sprintf("%q is not a folder path. Use ./%s for a folder in the current directory", dir, dir))
+	}
+
+	s, code := loadSession(stderr)
+	if code != 0 {
+		return code
+	}
+	if !s.chosen() {
+		fmt.Fprintln(stderr, "skillparcel: choose your agents first. Run 'skillparcel agents' in a terminal.")
+		return 1
+	}
+	statePath, err := store.StatePath()
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot find your config folder: %v\n", err)
+		return 1
+	}
+	state, err := store.LoadState(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot read your install records: %v\nFix or delete %s, then try again.\n", err, statePath)
+		return 1
+	}
+
+	skill, err := skills.Read(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot install %s. Nothing was installed.\n", dir)
+		for _, line := range strings.Split(err.Error(), "\n") {
+			fmt.Fprintf(stderr, "  %s\n", clean(line))
+		}
+		return 1
+	}
+
+	var selected []agents.Agent
+	for _, a := range s.all {
+		if slices.Contains(s.config.Agents, a.Command) {
+			selected = append(selected, a)
+		}
+	}
+	var plans []plan
+	newCopies, blocked := 0, 0
+	exists := func(folder string) bool {
+		_, err := os.Lstat(filepath.Join(folder, skill.Name))
+		return err == nil
+	}
+	for _, t := range skills.Targets(selected, s.all, exists) {
+		status, reason := skills.Check(skill, t.Folder)
+		plans = append(plans, plan{t, filepath.Join(t.Folder, skill.Name), status, reason})
+		switch status {
+		case skills.New:
+			newCopies++
+		case skills.Blocked:
+			blocked++
+		}
+	}
+
+	s.writePreview(stdout, skill, plans)
+
+	if newCopies == 0 {
+		fmt.Fprintln(stdout, "\nNothing to install.")
+		if blocked > 0 {
+			return 1
+		}
+		return 0
+	}
+	if !interactive() {
+		fmt.Fprintln(stderr, "skillparcel: Skillparcel needs a terminal to ask for your approval. Nothing was installed.")
+		return 1
+	}
+	fmt.Fprintln(stdout)
+	ok, err := confirm(fmt.Sprintf("Install %s?", skill.Name))
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot ask for your approval: %v\nNothing was installed.\n", err)
+		return 1
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "Canceled. Nothing was installed.")
+		return 0
+	}
+
+	failed := s.apply(stdout, skill, plans, &state)
+	if err := store.SaveState(statePath, state); err != nil {
+		fmt.Fprintf(stderr, "skillparcel: the files are in place, but Skillparcel cannot save its install records: %v\n", err)
+		return 1
+	}
+	if failed {
+		return 1
+	}
+	return 0
+}
+
+// isPath reports whether arg is clearly a path and not a name to search for.
+func isPath(arg string) bool {
+	return arg == "." || arg == ".." || filepath.IsAbs(arg) ||
+		strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../")
+}
+
+func (s *session) writePreview(stdout io.Writer, skill *skills.Skill, plans []plan) {
+	fmt.Fprintf(stdout, "Skill:        %s\n", skill.Name)
+	fmt.Fprintf(stdout, "Source:       %s\n", clean(short(s.home, skill.Source)))
+	fmt.Fprintf(stdout, "Version:      %s\n", skill.Hash[:12])
+	fmt.Fprintf(stdout, "Description:  %s\n", clean(skill.Description))
+
+	fmt.Fprintln(stdout, "\nFiles:")
+	var buf bytes.Buffer
+	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	shown, scripts := 0, 0
+	for _, f := range skill.Files {
+		if f.Dir {
+			continue
+		}
+		if f.Script() {
+			scripts++
+		}
+		// Show every script, and other files up to the limit.
+		if shown >= maxPreviewFiles && !f.Script() {
+			continue
+		}
+		note := ""
+		if f.Script() {
+			note = "script, Skillparcel never runs it"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\n", clean(f.Path), size(len(f.Data)), note)
+		shown++
+	}
+	tw.Flush()
+	// tabwriter pads the size column even when no note follows it.
+	for _, line := range strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n") {
+		fmt.Fprintln(stdout, strings.TrimRight(line, " "))
+	}
+	if total := countFiles(skill); shown < total {
+		fmt.Fprintf(stdout, "  ... and %d more files\n", total-shown)
+	}
+
+	fmt.Fprintln(stdout, "\nDestinations:")
+	for _, p := range plans {
+		var status string
+		switch p.status {
+		case skills.New:
+			status = "new copy"
+		case skills.Present:
+			status = "already installed"
+		case skills.Blocked:
+			status = "skip: " + p.reason
+		}
+		fmt.Fprintf(stdout, "  %s\n    For %s: %s\n", short(s.home, p.dest), agentNames(p.target.Agents), status)
+		if len(p.target.Others) > 0 && p.status == skills.New {
+			fmt.Fprintf(stdout, "    Also read by agents you did not choose: %s.\n", strings.Join(p.target.Others, ", "))
+		}
+	}
+}
+
+// apply installs the new copies and records the result for each agent.
+// It returns true if any agent did not get the skill.
+func (s *session) apply(stdout io.Writer, skill *skills.Skill, plans []plan, state *store.State) (failed bool) {
+	record := findRecord(state, skill)
+	var reload []agents.Agent
+	for _, p := range plans {
+		result := store.Result{Path: p.dest}
+		switch p.status {
+		case skills.New:
+			if err := skills.Install(skill, p.target.Folder); err != nil {
+				result.Reason = err.Error()
+				break
+			}
+			result.Installed = true
+			if !slices.Contains(record.Owned, p.dest) {
+				record.Owned = append(record.Owned, p.dest)
+			}
+			reload = append(reload, p.target.Agents...)
+		case skills.Present:
+			result.Installed = true
+		case skills.Blocked:
+			result.Reason = p.reason
+		}
+
+		names := agentNames(p.target.Agents)
+		switch {
+		case p.status == skills.Present:
+			fmt.Fprintf(stdout, "Already installed for %s in %s.\n", names, short(s.home, p.dest))
+		case result.Installed:
+			fmt.Fprintf(stdout, "Installed for %s in %s.\n", names, short(s.home, p.dest))
+		default:
+			fmt.Fprintf(stdout, "Skipped %s: %s.\n", names, result.Reason)
+			failed = true
+		}
+		for _, a := range p.target.Agents {
+			if !slices.Contains(record.Agents, a.Command) {
+				record.Agents = append(record.Agents, a.Command)
+			}
+			record.Results[a.Command] = result
+		}
+	}
+	for _, a := range reload {
+		fmt.Fprintf(stdout, "%s: %s\n", a.Name, a.Reload)
+	}
+	return failed
+}
+
+// findRecord returns the record for this version of the skill from this
+// source. It adds a new record if none exists.
+func findRecord(state *store.State, skill *skills.Skill) *store.SkillRecord {
+	for i, r := range state.Skills {
+		if r.Name == skill.Name && r.Source == skill.Source && r.Hash == skill.Hash {
+			if r.Results == nil {
+				state.Skills[i].Results = map[string]store.Result{}
+			}
+			return &state.Skills[i]
+		}
+	}
+	state.Skills = append(state.Skills, store.SkillRecord{
+		Name:    skill.Name,
+		Source:  skill.Source,
+		Hash:    skill.Hash,
+		Results: map[string]store.Result{},
+	})
+	return &state.Skills[len(state.Skills)-1]
+}
+
+func agentNames(list []agents.Agent) string {
+	names := make([]string, len(list))
+	for i, a := range list {
+		names[i] = a.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+func countFiles(skill *skills.Skill) int {
+	n := 0
+	for _, f := range skill.Files {
+		if !f.Dir {
+			n++
+		}
+	}
+	return n
+}
+
+func size(n int) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}
+
+// clean replaces control characters, so text from a skill cannot send
+// commands to the terminal.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
+}

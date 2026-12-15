@@ -1,0 +1,237 @@
+package skills
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zaki2993/skillparcel/internal/agents"
+)
+
+const validSKILL = "---\nname: demo\ndescription: A demo skill.\n---\n# Demo\n"
+
+// writeSkill makes a skill folder under a new temporary folder. files maps
+// relative paths to contents. It returns the skill folder.
+func writeSkill(t *testing.T, name string, files map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	for rel, data := range files {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestReadValid(t *testing.T) {
+	dir := writeSkill(t, "demo", map[string]string{
+		"SKILL.md":          strings.ReplaceAll(validSKILL, "\n", "\r\n"),
+		"scripts/run.sh":    "echo hi\n",
+		"references/doc.md": "doc\n",
+	})
+	if err := os.Chmod(filepath.Join(dir, "scripts", "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Name != "demo" || s.Description != "A demo skill." || s.Source != dir {
+		t.Errorf("Read = %q, %q, %q", s.Name, s.Description, s.Source)
+	}
+	var paths []string
+	for _, f := range s.Files {
+		paths = append(paths, f.Path)
+		if f.Path == "scripts/run.sh" && (!f.Exec || !f.Script()) {
+			t.Errorf("scripts/run.sh: Exec = %v, Script = %v, want both true", f.Exec, f.Script())
+		}
+	}
+	want := "SKILL.md references references/doc.md scripts scripts/run.sh"
+	if got := strings.Join(paths, " "); got != want {
+		t.Errorf("paths = %q, want %q", got, want)
+	}
+
+	again, err := Read(dir)
+	if err != nil || again.Hash != s.Hash {
+		t.Errorf("second Read hash = %q, %v, want %q", again.Hash, err, s.Hash)
+	}
+	if err := os.Chmod(filepath.Join(dir, "scripts", "run.sh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := Read(dir); changed.Hash == s.Hash {
+		t.Error("hash did not change after the execute bit changed")
+	}
+}
+
+func TestReadProblems(t *testing.T) {
+	long := strings.Repeat("x", 1025)
+	tests := []struct {
+		name, folder, skill, want string
+	}{
+		{"no header", "demo", "# Demo\n", "must start with a YAML header"},
+		{"no closing line", "demo", "---\nname: demo\n", "no closing --- line"},
+		{"bad YAML", "demo", "---\nname: [\n---\n", "not valid"},
+		{"no name", "demo", "---\ndescription: d\n---\n", "has no name"},
+		{"upper case", "Demo", "---\nname: Demo\ndescription: d\n---\n", "may only use"},
+		{"double hyphen", "a--b", "---\nname: a--b\ndescription: d\n---\n", "may only use"},
+		{"end hyphen", "ab-", "---\nname: ab-\ndescription: d\n---\n", "may only use"},
+		{"folder mismatch", "other", validSKILL, `must match the folder name "other"`},
+		{"no description", "demo", "---\nname: demo\n---\n", "has no description"},
+		{"long description", "demo", "---\nname: demo\ndescription: " + long + "\n---\n", "more than 1024"},
+		{"long compatibility", "demo", "---\nname: demo\ndescription: d\ncompatibility: " + long + "\n---\n", "more than 500"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Read(writeSkill(t, tt.folder, map[string]string{"SKILL.md": tt.skill}))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Read error = %v, want it to contain %q", err, tt.want)
+			}
+		})
+	}
+
+	t.Run("no SKILL.md", func(t *testing.T) {
+		_, err := Read(writeSkill(t, "demo", map[string]string{"README.md": "x"}))
+		if err == nil || !strings.Contains(err.Error(), "no SKILL.md") {
+			t.Errorf("Read error = %v", err)
+		}
+	})
+}
+
+func TestReadRejectsLinks(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{outside, "SKILL.md"} {
+		dir := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL})
+		if err := os.Symlink(target, filepath.Join(dir, "link.txt")); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Read(dir)
+		if err == nil || !strings.Contains(err.Error(), "link.txt is a link") {
+			t.Errorf("link to %s: Read error = %v, want a link error", target, err)
+		}
+	}
+}
+
+func TestReadAcceptsLinkedRoot(t *testing.T) {
+	dir := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL})
+	link := filepath.Join(t.TempDir(), "demo")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(link); err != nil {
+		t.Errorf("Read through a linked folder: %v", err)
+	}
+}
+
+func TestTargets(t *testing.T) {
+	home := t.TempDir()
+	all := agents.Known(home, func(string) string { return "" })
+	byName := map[string]agents.Agent{}
+	for _, a := range all {
+		byName[a.Name] = a
+	}
+	pick := func(names ...string) []agents.Agent {
+		var list []agents.Agent
+		for _, n := range names {
+			list = append(list, byName[n])
+		}
+		return list
+	}
+	describe := func(targets []Target) string {
+		var parts []string
+		for _, tg := range targets {
+			rel, _ := filepath.Rel(home, tg.Folder)
+			parts = append(parts, rel+"="+agentList(tg.Agents)+"/"+strings.Join(tg.Others, ","))
+		}
+		return strings.Join(parts, " ")
+	}
+
+	tests := []struct {
+		selected []string
+		want     string
+	}{
+		{[]string{"Pi"}, ".pi/agent/skills=Pi/"},
+		{[]string{"Codex", "Pi"}, ".agents/skills=Codex,Pi/OpenCode,Antigravity CLI"},
+		{[]string{"Codex", "Claude Code"}, ".agents/skills=Codex/Pi,OpenCode,Antigravity CLI .claude/skills=Claude Code/OpenCode"},
+		{[]string{"Claude Code", "OpenCode"}, ".claude/skills=Claude Code,OpenCode/"},
+	}
+	for _, tt := range tests {
+		if got := describe(Targets(pick(tt.selected...), all, none)); got != tt.want {
+			t.Errorf("Targets(%v) = %q, want %q", tt.selected, got, tt.want)
+		}
+	}
+}
+
+func none(string) bool { return false }
+
+// An existing copy in a folder that an agent reads wins over the usual
+// destination, so the agent does not get a second skill with that name.
+func TestTargetsUseExistingCopy(t *testing.T) {
+	home := t.TempDir()
+	all := agents.Known(home, func(string) string { return "" })
+	shared := filepath.Join(home, ".agents", "skills")
+	exists := func(folder string) bool { return folder == shared }
+	pi := all[2]
+	got := Targets([]agents.Agent{pi}, all, exists)
+	if len(got) != 1 || got[0].Folder != shared {
+		t.Errorf("Targets(Pi) = %+v, want the shared folder that has the copy", got)
+	}
+}
+
+func agentList(list []agents.Agent) string {
+	var names []string
+	for _, a := range list {
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+func TestInstallAndCheck(t *testing.T) {
+	s, err := Read(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL, "scripts/x.sh": "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(t.TempDir(), "skills")
+	if status, _ := Check(s, folder); status != New {
+		t.Fatalf("Check before install = %v, want New", status)
+	}
+	if err := Install(s, folder); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := Check(s, folder); status != Present {
+		t.Errorf("Check after install = %v, want Present", status)
+	}
+	entries, _ := os.ReadDir(folder)
+	if len(entries) != 1 {
+		t.Errorf("folder has %d entries, want only the skill", len(entries))
+	}
+
+	// A local edit makes the copy different. Install must not replace it.
+	edited := filepath.Join(folder, "demo", "SKILL.md")
+	if err := os.WriteFile(edited, []byte("my edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, reason := Check(s, folder); status != Blocked || !strings.Contains(reason, "different copy") {
+		t.Errorf("Check after edit = %v, %q, want Blocked", status, reason)
+	}
+	if err := Install(s, folder); err == nil {
+		t.Error("Install over an existing copy succeeded, want an error")
+	}
+	if data, _ := os.ReadFile(edited); string(data) != "my edit" {
+		t.Errorf("edited file = %q, want it unchanged", data)
+	}
+	entries, _ = os.ReadDir(folder)
+	if len(entries) != 1 {
+		t.Errorf("folder has %d entries after the failed install, want 1", len(entries))
+	}
+}

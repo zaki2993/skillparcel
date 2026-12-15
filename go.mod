@@ -6,6 +6,7 @@ require (
 	charm.land/bubbles/v2 v2.0.0
 	charm.land/huh/v2 v2.0.3
 	github.com/charmbracelet/x/term v0.2.2
+	go.yaml.in/yaml/v4 v4.0.0
 )
 
 require (

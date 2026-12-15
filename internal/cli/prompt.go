@@ -70,6 +70,19 @@ var mainMenu = func(selected []string) (choice string, ok bool, err error) {
 	return choice, ok, err
 }
 
+// confirm asks a yes or no question. It returns false if the user picks
+// Cancel or cancels with Esc.
+var confirm = func(question string) (bool, error) {
+	var yes bool
+	field := huh.NewConfirm().
+		Title(question).
+		Affirmative("Install").
+		Negative("Cancel").
+		Value(&yes)
+	ok, err := runField(field)
+	return ok && yes, err
+}
+
 // runField shows one field. Esc and Ctrl+C cancel it.
 func runField(field huh.Field) (ok bool, err error) {
 	keys := huh.NewDefaultKeyMap()
