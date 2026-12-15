@@ -34,6 +34,8 @@ func Known(home string, getenv func(string) string) []Agent {
 	piDir := getenv("PI_CODING_AGENT_DIR")
 	if piDir == "" {
 		piDir = h(".pi", "agent")
+	} else if abs, err := filepath.Abs(piDir); err == nil {
+		piDir = abs // A relative path would point somewhere else in each folder.
 	}
 
 	return []Agent{

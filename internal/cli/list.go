@@ -119,42 +119,61 @@ func loadRecords(stderr io.Writer) (path string, state store.State, code int) {
 // the path of its copy, and a note. It reads the copy to find local edits.
 func (s *session) access(r store.SkillRecord, a agents.Agent) (symbol, path, note string) {
 	res, ok := r.Results[a.Command]
-	if !ok {
-		return "?", "", "no install result recorded"
-	}
-	if !res.Installed {
-		return "✗", res.Path, "skipped: " + res.Reason
-	}
-	state, err := skills.Compare(res.Path, r.Hash)
-	switch {
-	case err != nil:
-		return "?", res.Path, "cannot check the copy: " + err.Error()
-	case state == skills.Missing:
-		return "✗", res.Path, "the copy is missing"
-	case state == skills.Link:
-		return "?", res.Path, "a link replaced the copy"
-	}
-
 	symbol = "✓"
 	var notes []string
-	if state == skills.Changed {
-		notes = append(notes, "local edits")
-	}
-	for _, d := range s.detections {
-		if d.Agent.Name == a.Name && d.State != agents.Installed {
+	switch {
+	case !ok:
+		symbol = "?"
+		notes = append(notes, "no install result recorded")
+	case !res.Installed:
+		symbol = "✗"
+		notes = append(notes, "skipped: "+res.Reason)
+	default:
+		state, err := skills.Compare(res.Path, r.Hash)
+		switch {
+		case err != nil:
 			symbol = "?"
-			notes = append(notes, "agent "+stateText(d.State))
+			notes = append(notes, "cannot check the copy: "+err.Error())
+		case state == skills.Missing:
+			symbol = "✗"
+			notes = append(notes, "the copy is missing")
+		case state == skills.Link:
+			symbol = "?"
+			notes = append(notes, "a link replaced the copy")
+		case !present(filepath.Join(res.Path, "SKILL.md")):
+			symbol = "✗"
+			notes = append(notes, "the copy has no SKILL.md")
+		case state == skills.Changed:
+			notes = append(notes, "local edits")
+		}
+		if symbol == "✓" && !agents.Reads(a, filepath.Dir(res.Path)) {
+			symbol = "?"
+			notes = append(notes, "the agent does not read this folder now")
 		}
 	}
-	// An agent that finds two skills with one name may load either.
+	if symbol == "✓" {
+		for _, d := range s.detections {
+			if d.Agent.Name == a.Name && d.State != agents.Installed {
+				symbol = "?"
+				notes = append(notes, "agent "+stateText(d.State))
+			}
+		}
+	}
+
+	// The agent may also find a copy in another folder that it reads.
+	usable := symbol != "✗"
 	here := agents.Agent{Folders: []string{filepath.Dir(res.Path)}}
 	for _, folder := range a.Folders {
 		other := filepath.Join(folder, r.Name)
-		if agents.Reads(here, folder) || !present(other) {
+		if (res.Path != "" && agents.Reads(here, folder)) || !present(filepath.Join(other, "SKILL.md")) {
 			continue
 		}
+		if usable {
+			notes = append(notes, "another copy is in "+short(s.home, other)+", the agent may load either")
+		} else {
+			notes = append(notes, "another copy is in "+short(s.home, other)+", the agent may load it")
+		}
 		symbol = "?"
-		notes = append(notes, "another copy is in "+short(s.home, other)+", the agent may load either")
 	}
 	return symbol, res.Path, strings.Join(notes, ", ")
 }

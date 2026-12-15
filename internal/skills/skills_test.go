@@ -343,3 +343,9 @@ func fileExists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
 }
+
+func TestRemoveMissingCopy(t *testing.T) {
+	if err := Remove(filepath.Join(t.TempDir(), "demo"), "x"); err != nil {
+		t.Errorf("Remove of a missing copy = %v, want nil", err)
+	}
+}

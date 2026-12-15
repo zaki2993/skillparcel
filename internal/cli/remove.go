@@ -169,9 +169,16 @@ func (s *session) planRemoval(r store.SkillRecord) removal {
 			continue
 		}
 		known := slices.ContainsFunc(s.all, func(a agents.Agent) bool { return agents.Reads(a, filepath.Dir(c.path)) })
-		if filepath.Base(c.path) != r.Name || !known {
+		if !filepath.IsAbs(c.path) || filepath.Base(c.path) != r.Name || !known {
 			c.note = "keep, it is not in a known skills folder"
 			continue
+		}
+		// A linked skills folder can lead back to the folder the skill came from.
+		if real, err := filepath.EvalSymlinks(c.path); err == nil {
+			if src, err := filepath.EvalSymlinks(r.Source); err == nil && real == src {
+				c.note = "keep, it is the original source folder"
+				continue
+			}
 		}
 		state, err := skills.Compare(c.path, r.Hash)
 		switch {
@@ -227,10 +234,17 @@ func (s *session) writeRemovePreview(stdout io.Writer, removals []removal) {
 }
 
 // loseAccess returns the agents that read a copy of the skill in r now and
-// read none after the deletion of the copies in deleted. It leaves out
-// agents that are not installed, unless the skill was installed for them.
+// read none after the deletion of the copies in deleted. A copy counts only
+// if it has a SKILL.md file. It leaves out agents that are not installed,
+// unless the skill was installed for them.
 func (s *session) loseAccess(r store.SkillRecord, deleted []string) []string {
-	name := r.Name
+	// Compare real paths, so a link to a deleted copy counts as deleted too.
+	var gone []string
+	for _, p := range deleted {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			gone = append(gone, real)
+		}
+	}
 	var names []string
 	for _, d := range s.detections {
 		if d.State == agents.Absent && !slices.Contains(r.Agents, d.Agent.Command) {
@@ -238,14 +252,12 @@ func (s *session) loseAccess(r store.SkillRecord, deleted []string) []string {
 		}
 		before, after := false, false
 		for _, folder := range d.Agent.Folders {
-			if !present(filepath.Join(folder, name)) {
+			entry := filepath.Join(folder, r.Name)
+			if !present(filepath.Join(entry, "SKILL.md")) {
 				continue
 			}
 			before = true
-			only := agents.Agent{Folders: []string{folder}}
-			if !slices.ContainsFunc(deleted, func(p string) bool {
-				return filepath.Base(p) == name && agents.Reads(only, filepath.Dir(p))
-			}) {
+			if real, err := filepath.EvalSymlinks(entry); err != nil || !slices.Contains(gone, real) {
 				after = true
 			}
 		}

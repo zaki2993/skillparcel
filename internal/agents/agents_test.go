@@ -68,6 +68,18 @@ func TestPiAgentDir(t *testing.T) {
 	if pi.ConfigDir != filepath.FromSlash("/opt/pi") || pi.Folders[0] != filepath.FromSlash("/opt/pi/skills") {
 		t.Errorf("Pi folders = %s and %v, want /opt/pi and /opt/pi/skills first", pi.ConfigDir, pi.Folders)
 	}
+
+	// A relative value becomes absolute, so a saved path means one folder.
+	rel := func(key string) string {
+		if key == "PI_CODING_AGENT_DIR" {
+			return ".pi"
+		}
+		return ""
+	}
+	pi = find(t, Known("/home/u", rel), "Pi")
+	if !filepath.IsAbs(pi.Folders[0]) {
+		t.Errorf("Pi folder = %s, want an absolute path", pi.Folders[0])
+	}
 }
 
 func TestDetect(t *testing.T) {

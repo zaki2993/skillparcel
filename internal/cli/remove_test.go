@@ -180,3 +180,65 @@ func TestRemoveUnknownName(t *testing.T) {
 		t.Error("a failed remove changed the records")
 	}
 }
+
+// A skills folder that links back to the source parent never loses the original.
+func TestRemoveKeepsSourceFolder(t *testing.T) {
+	home := newHome(t)
+	saveAgents(t, "codex")
+	dir := installDemo(t)
+	shared := filepath.Join(home, ".agents", "skills")
+	if err := os.RemoveAll(shared); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(dir), shared); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, _ := runCmd(t, "remove", "demo")
+	if code != 0 || !strings.Contains(out, "keep, it is the original source folder") {
+		t.Errorf("exit code = %d, output:\n%s", code, out)
+	}
+	if !exists(filepath.Join(dir, "SKILL.md")) {
+		t.Error("remove deleted the original skill folder")
+	}
+}
+
+// A link in Pi's folder to the deleted copy does not keep Pi's access.
+func TestRemoveLinkedCopyLosesAccess(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "pi")
+	saveAgents(t, "codex", "pi")
+	installDemo(t)
+	piSkills := filepath.Join(home, ".pi", "agent", "skills")
+	if err := os.MkdirAll(piSkills, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".agents", "skills", "demo"), filepath.Join(piSkills, "demo")); err != nil {
+		t.Fatal(err)
+	}
+	fakeConfirm(t, false)
+	if _, out, _ := runCmd(t, "remove", "demo"); !strings.Contains(out, "Agents that lose access: Codex, Pi.") {
+		t.Errorf("preview:\n%s", out)
+	}
+}
+
+// Two paths to one folder delete it once and report success.
+func TestRemoveTwoPathsToOneFolder(t *testing.T) {
+	home := newHome(t)
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	claude := filepath.Join(home, ".claude", "skills")
+	if err := os.RemoveAll(claude); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".agents", "skills"), claude); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCmd(t, "remove", "demo")
+	if code != 0 || !strings.Contains(out, "Removed demo") {
+		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	if state, _ := loadState(t); len(state.Skills) != 0 {
+		t.Errorf("state has %d records, want 0", len(state.Skills))
+	}
+}

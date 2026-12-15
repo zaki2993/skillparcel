@@ -185,11 +185,16 @@ func Compare(dest, want string) (CopyState, error) {
 // Remove deletes the copy at dest if the full folder still matches the
 // version whose hash is want. It first moves the copy into a hidden folder
 // beside it and checks it again there. A copy that changed goes back
-// to its place, so a late edit is never lost.
+// to its place, so a late edit is never lost. A missing copy is no error.
 func Remove(dest, want string) error {
-	if state, err := Compare(dest, want); err != nil {
+	state, err := Compare(dest, want)
+	if err != nil {
 		return err
-	} else if state != Same {
+	}
+	if state == Missing {
+		return nil // Already gone, for example through a second path to the folder.
+	}
+	if state != Same {
 		return errors.New("the copy changed after the preview. Skillparcel left it unchanged")
 	}
 	tmp, err := os.MkdirTemp(filepath.Dir(dest), ".skillparcel-remove-*")
@@ -201,12 +206,15 @@ func Remove(dest, want string) error {
 		os.Remove(tmp)
 		return err
 	}
-	if files, err := readTree(moved); err != nil || hash(files) != want {
+	if state, err := Compare(moved, want); err != nil || state != Same {
 		if err := os.Rename(moved, dest); err != nil {
 			return fmt.Errorf("the copy changed during the removal. Skillparcel kept it at %s", moved)
 		}
 		os.Remove(tmp)
 		return errors.New("the copy changed after the preview. Skillparcel left it unchanged")
 	}
-	return os.RemoveAll(tmp)
+	if err := os.RemoveAll(tmp); err != nil {
+		return fmt.Errorf("cannot delete every file: %v. The rest is in %s", err, tmp)
+	}
+	return nil
 }
