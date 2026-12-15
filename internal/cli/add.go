@@ -241,7 +241,7 @@ func (s *session) apply(stdout io.Writer, skill *skills.Skill, plans []plan) (re
 		case result.Installed:
 			fmt.Fprintf(stdout, "Installed for %s in %s.\n", names, short(s.home, p.dest))
 		default:
-			fmt.Fprintf(stdout, "Skipped %s: %s.\n", names, result.Reason)
+			fmt.Fprintf(stdout, "Skipped %s: %s.\n", names, clean(result.Reason))
 			failed = true
 		}
 	}
