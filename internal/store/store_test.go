@@ -94,3 +94,24 @@ func TestSaveRefusesBrokenLink(t *testing.T) {
 		t.Errorf("Save wrote %d files to the link folder, want none", len(entries))
 	}
 }
+
+func TestStateMissingAndRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "skillparcel", "state.json")
+	s, err := LoadState(path)
+	if err != nil || len(s.Skills) != 0 {
+		t.Fatalf("LoadState of a missing file = %+v, %v", s, err)
+	}
+	want := State{Skills: []SkillRecord{{
+		Name: "demo", Source: "/src/demo", Hash: "abc",
+		Agents:  []string{"codex"},
+		Owned:   []string{"/home/u/.agents/skills/demo"},
+		Results: map[string]Result{"codex": {Path: "/home/u/.agents/skills/demo", Installed: true}},
+	}}}
+	if err := SaveState(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadState(path)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("LoadState = %+v, %v, want %+v", got, err, want)
+	}
+}

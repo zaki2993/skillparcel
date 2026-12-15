@@ -94,20 +94,24 @@ func Destination(a Agent, all []Agent) string {
 // Readers returns the names of the agents in all, other than skip, that read folder.
 // It follows symlinks, so a linked folder counts as the folder it points to.
 func Readers(folder, skip string, all []Agent) []string {
-	target := resolve(folder)
 	var names []string
 	for _, a := range all {
-		if a.Name == skip {
-			continue
-		}
-		for _, f := range a.Folders {
-			if resolve(f) == target {
-				names = append(names, a.Name)
-				break
-			}
+		if a.Name != skip && Reads(a, folder) {
+			names = append(names, a.Name)
 		}
 	}
 	return names
+}
+
+// Reads reports whether a reads skills from folder. It follows symlinks.
+func Reads(a Agent, folder string) bool {
+	target := resolve(folder)
+	for _, f := range a.Folders {
+		if resolve(f) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // resolve returns path with symlinks resolved. It also works when the folder,

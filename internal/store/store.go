@@ -1,4 +1,5 @@
-// Package store saves Skillparcel's settings in the user's config folder.
+// Package store saves Skillparcel's settings and install records in the
+// user's config folder.
 package store
 
 import (
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Config holds the user's saved choices.
@@ -44,12 +46,73 @@ func Load(path string) (c Config, found bool, err error) {
 // it, so a failed write never leaves a partial config. If path is a symbolic
 // link, Save writes to the link's target and keeps the link.
 func Save(path string, c Config) error {
+	return writeJSON(path, c)
+}
+
+// State holds the install records. It is separate from the user's choices.
+type State struct {
+	Skills []SkillRecord `json:"skills"`
+}
+
+// SkillRecord is one approved version of a skill from one source.
+type SkillRecord struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Hash   string `json:"hash"`
+	// Agents lists the agents that should have this skill.
+	Agents []string `json:"agents"`
+	// Owned lists the folders where Skillparcel made the copy. Only these
+	// copies are Skillparcel's to change or remove.
+	Owned []string `json:"owned"`
+	// Results holds the last install result for each agent.
+	Results map[string]Result `json:"results"`
+}
+
+// Result is the outcome of an install for one agent.
+type Result struct {
+	Path      string `json:"path"`
+	Installed bool   `json:"installed"`
+	Reason    string `json:"reason,omitempty"` // Why the install failed or was skipped.
+}
+
+// StatePath returns the path of state.json beside config.json.
+func StatePath() (string, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(path), "state.json"), nil
+}
+
+// LoadState reads the state at path. A missing file gives an empty state.
+func LoadState(path string) (State, error) {
+	var s State
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return State{}, fmt.Errorf("%s is not valid JSON: %w", path, err)
+	}
+	return s, nil
+}
+
+// SaveState writes s to path in the same safe way as Save.
+func SaveState(path string, s State) error {
+	return writeJSON(path, s)
+}
+
+// writeJSON writes v to path through a temporary file and a rename.
+func writeJSON(path string, v any) error {
 	if target, err := filepath.EvalSymlinks(path); err == nil {
 		path = target
 	} else if _, err := os.Readlink(path); err == nil {
 		return fmt.Errorf("%s links to a missing file. Create that file or remove the link", path)
 	}
-	data, err := json.MarshalIndent(c, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -57,7 +120,7 @@ func Save(path string, c Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".config-*.json")
+	tmp, err := os.CreateTemp(dir, "."+strings.TrimSuffix(filepath.Base(path), ".json")+"-*.json")
 	if err != nil {
 		return err
 	}

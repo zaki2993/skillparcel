@@ -109,8 +109,8 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 4. Local install
 
-- [ ] Accept a local folder. Check the [Agent Skills specification](https://agentskills.io/specification). Preview the files, scripts, assets, and destinations.
-- [ ] Install the approved version. Save the results per agent. Skip conflicts and explain the reason.
+- [x] Accept a local folder. Check the [Agent Skills specification](https://agentskills.io/specification). Preview the files, scripts, assets, and destinations.
+- [x] Install the approved version. Save the results per agent. Skip conflicts and explain the reason.
 
 **Try it.** Install one skill twice for two agents. Verify one copy per destination. Test cancellation, conflicting names, and a link outside the folder.
 
