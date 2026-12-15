@@ -20,12 +20,14 @@ Usage:
   skillparcel [flags]
 
 Commands:
-  agents         Choose your agents, or show them without a terminal.
-  add <folder>   Install a skill from a local folder for your agents.
+  agents           Choose your agents, or show them without a terminal.
+  add <folder>     Install a skill from a local folder for your agents.
+  list             Show your skills and what each agent can use.
+  remove [name]    Remove skills and the unchanged copies Skillparcel made.
 
 Flags:
-  -h, --help     Show this help.
-  --version      Print the version.
+  -h, --help       Show this help.
+  --version        Print the version.
 `
 
 // Run executes the command in args and returns the process exit code.
@@ -53,6 +55,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runAgents(fs.Args()[1:], stdout, stderr)
 		case "add":
 			return runAdd(fs.Args()[1:], stdout, stderr)
+		case "list":
+			return runList(fs.Args()[1:], stdout, stderr)
+		case "remove":
+			return runRemove(fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}

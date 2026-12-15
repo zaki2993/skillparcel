@@ -131,7 +131,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout)
-	ok, err := confirm(fmt.Sprintf("Install %s?", skill.Name))
+	ok, err := confirm(fmt.Sprintf("Install %s?", skill.Name), "Install")
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot ask for your approval: %v\nNothing was installed.\n", err)
 		return 1

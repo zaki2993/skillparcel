@@ -274,3 +274,72 @@ func TestWriteNewRefusesExistingFile(t *testing.T) {
 		t.Errorf("file = %q, want the first content", data)
 	}
 }
+
+func TestCompareAndRemove(t *testing.T) {
+	s, err := Read(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL, "scripts/x.sh": "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	dest := filepath.Join(folder, "demo")
+	if state, err := Compare(dest, s.Hash); state != Missing || err != nil {
+		t.Errorf("Compare before install = %v, %v, want Missing", state, err)
+	}
+	if err := Install(s, folder); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := Compare(dest, s.Hash); state != Same || err != nil {
+		t.Errorf("Compare after install = %v, %v, want Same", state, err)
+	}
+
+	// An edit makes the copy different, so Remove keeps it.
+	edited := filepath.Join(dest, "scripts", "x.sh")
+	if err := os.WriteFile(edited, []byte("my edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := Compare(dest, s.Hash); state != Changed {
+		t.Errorf("Compare after edit = %v, want Changed", state)
+	}
+	if err := Remove(dest, s.Hash); err == nil {
+		t.Error("Remove of an edited copy succeeded, want an error")
+	}
+	if data, _ := os.ReadFile(edited); string(data) != "my edit" {
+		t.Errorf("edited file = %q, want it unchanged", data)
+	}
+
+	// An unchanged copy goes, and no staging folder stays behind.
+	if err := os.WriteFile(edited, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(dest, s.Hash); err != nil {
+		t.Fatalf("Remove of an unchanged copy: %v", err)
+	}
+	if entries, _ := os.ReadDir(folder); len(entries) != 0 {
+		t.Errorf("folder has %d entries after Remove, want 0", len(entries))
+	}
+}
+
+func TestRemoveRefusesLink(t *testing.T) {
+	s, err := Read(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "demo")
+	if err := os.Symlink(s.Source, dest); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := Compare(dest, s.Hash); state != Link {
+		t.Errorf("Compare of a link = %v, want Link", state)
+	}
+	if err := Remove(dest, s.Hash); err == nil {
+		t.Error("Remove of a link succeeded, want an error")
+	}
+	if !fileExists(filepath.Join(s.Source, "SKILL.md")) || !fileExists(dest) {
+		t.Error("Remove changed the link or its target")
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}

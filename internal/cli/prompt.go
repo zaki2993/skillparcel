@@ -70,13 +70,33 @@ var mainMenu = func(selected []string) (choice string, ok bool, err error) {
 	return choice, ok, err
 }
 
-// confirm asks a yes or no question. It returns false if the user picks
-// Cancel or cancels with Esc.
-var confirm = func(question string) (bool, error) {
+// chooseSkills shows a list of skill names to remove. It returns the
+// selected names, or ok false if the user cancels.
+var chooseSkills = func(names []string) (picked []string, ok bool, err error) {
+	field := huh.NewMultiSelect[string]().
+		Title("Choose the skills to remove").
+		Description("Space selects. Enter continues. Esc cancels.").
+		Options(huh.NewOptions(names...)...).
+		Value(&picked).
+		Filterable(false).
+		Height(min(len(names), 10) + 2). // Huh counts the title and description lines in the height.
+		Validate(func(v []string) error {
+			if len(v) == 0 {
+				return errors.New("select at least one skill")
+			}
+			return nil
+		})
+	ok, err = runField(field)
+	return picked, ok, err
+}
+
+// confirm asks a yes or no question. action is the label of the yes button.
+// It returns false if the user picks Cancel or cancels with Esc.
+var confirm = func(question, action string) (bool, error) {
 	var yes bool
 	field := huh.NewConfirm().
 		Title(question).
-		Affirmative("Install").
+		Affirmative(action).
 		Negative("Cancel").
 		Value(&yes)
 	ok, err := runField(field)
