@@ -71,6 +71,17 @@ func TestReadValid(t *testing.T) {
 	}
 }
 
+func TestReadLooseFields(t *testing.T) {
+	skill := "---\nname: demo\ndescription: |\n  Line one.\n  Line two.\nallowed-tools:\n  - Read\n  - Bash\nmetadata:\n  tags: [a, b]\n---\n"
+	s, err := Read(writeSkill(t, "demo", map[string]string{"SKILL.md": skill}))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if s.Description != "Line one.\nLine two." {
+		t.Errorf("description = %q", s.Description)
+	}
+}
+
 func TestReadProblems(t *testing.T) {
 	long := strings.Repeat("x", 1025)
 	tests := []struct {
@@ -233,5 +244,20 @@ func TestInstallAndCheck(t *testing.T) {
 	entries, _ = os.ReadDir(folder)
 	if len(entries) != 1 {
 		t.Errorf("folder has %d entries after the failed install, want 1", len(entries))
+	}
+}
+
+func TestCheckRefusesLink(t *testing.T) {
+	dir := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL})
+	s, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := os.Symlink(dir, filepath.Join(folder, "demo")); err != nil {
+		t.Fatal(err)
+	}
+	if status, reason := Check(s, folder); status != Blocked || !strings.Contains(reason, "is a link") {
+		t.Errorf("Check = %v, %q, want Blocked for a link", status, reason)
 	}
 }

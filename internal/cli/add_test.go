@@ -80,7 +80,7 @@ func TestAddTwice(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("first add: exit code = %d, stderr = %q", code, errOut)
 	}
-	for _, want := range []string{"scripts/run.sh", "script, Skillparcel never runs it", "For Codex, Pi: new copy", "For Claude Code: new copy", "Also read by agents you did not choose: OpenCode, Antigravity CLI."} {
+	for _, want := range []string{"scripts/run.sh", "script, Skillparcel never runs it", "For Codex, Pi: new copy", "For Claude Code: new copy", "Other agents that read this folder: OpenCode, Antigravity CLI."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("preview has no %q:\n%s", want, out)
 		}
@@ -232,5 +232,47 @@ func TestAddArguments(t *testing.T) {
 		if code != tt.code || !strings.Contains(stderr.String(), tt.want) {
 			t.Errorf("Run(%q) = %d, %q, want %d and %q", tt.args, code, stderr.String(), tt.code, tt.want)
 		}
+	}
+}
+
+// A new agent that reads an existing copy gets a record without a question.
+func TestAddRecordsAgentOfExistingCopy(t *testing.T) {
+	newHome(t)
+	saveAgents(t, "codex")
+	asked := fakeConfirm(t, true)
+	dir := skillDir(t, "demo")
+	if code, _, errOut := runAddCmd(t, dir); code != 0 {
+		t.Fatalf("first add: exit code = %d, stderr = %q", code, errOut)
+	}
+	saveAgents(t, "codex", "pi")
+	code, out, _ := runAddCmd(t, dir)
+	if code != 0 || !strings.Contains(out, "Nothing to install.") || *asked != 1 {
+		t.Errorf("second add: exit code = %d, asked %d times, output:\n%s", code, *asked, out)
+	}
+	state, _ := loadState(t)
+	if r := state.Skills[0]; !r.Results["pi"].Installed || len(r.Agents) != 2 || len(r.Owned) != 1 {
+		t.Errorf("record = %+v, want Pi recorded and one owned copy", r)
+	}
+}
+
+// A selected agent that reads another target's folder shows in the warning,
+// because it will see the new copy too.
+func TestAddWarnsSelectedReader(t *testing.T) {
+	home := newHome(t)
+	saveAgents(t, "codex", "pi")
+	fakeConfirm(t, false)
+	theirs := filepath.Join(home, ".pi", "agent", "skills", "demo")
+	if err := os.MkdirAll(theirs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runAddCmd(t, skillDir(t, "demo"))
+	if !strings.Contains(out, "Other agents that read this folder: Pi, OpenCode, Antigravity CLI.") {
+		t.Errorf("preview does not warn about Pi:\n%s", out)
+	}
+}
+
+func TestClean(t *testing.T) {
+	if got := clean("one.\ntwo\tthree\x1b[2J"); got != "one. two three?[2J" {
+		t.Errorf("clean = %q", got)
 	}
 }

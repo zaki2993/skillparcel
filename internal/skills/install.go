@@ -15,7 +15,7 @@ import (
 type Target struct {
 	Folder string
 	Agents []agents.Agent // The selected agents that read this copy.
-	Others []string       // Names of other agents that also read the folder.
+	Others []string       // Names of other agents that also read the folder, chosen or not.
 }
 
 // Targets returns the folders that give each selected agent one copy.
@@ -54,7 +54,7 @@ func Targets(selected, all []agents.Agent, exists func(folder string) bool) []Ta
 				slices.IndexFunc(all, func(x agents.Agent) bool { return x.Name == b.Name })
 		})
 		for _, name := range agents.Readers(t.Folder, "", all) {
-			if !slices.ContainsFunc(selected, func(a agents.Agent) bool { return a.Name == name }) {
+			if !slices.ContainsFunc(t.Agents, func(a agents.Agent) bool { return a.Name == name }) {
 				t.Others = append(t.Others, name)
 			}
 		}
@@ -75,10 +75,14 @@ const (
 // reason explains why.
 func Check(s *Skill, folder string) (status Status, reason string) {
 	dest := filepath.Join(folder, s.Name)
-	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Lstat(dest)
+	if errors.Is(err, fs.ErrNotExist) {
 		return New, ""
 	} else if err != nil {
 		return Blocked, fmt.Sprintf("cannot check %s: %v", dest, err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return Blocked, fmt.Sprintf("%s is a link, not a copy. Skillparcel left it unchanged", s.Name)
 	}
 	if files, err := readTree(dest); err == nil && hash(files) == s.Hash {
 		return Present, ""

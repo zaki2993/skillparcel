@@ -71,8 +71,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "skillparcel: cannot find your config folder: %v\n", err)
 		return 1
 	}
-	state, err := store.LoadState(statePath)
-	if err != nil {
+	// Read the records now, so a broken file stops the command before any write.
+	if _, err := store.LoadState(statePath); err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read your install records: %v\nFix or delete %s, then try again.\n", err, statePath)
 		return 1
 	}
@@ -112,6 +112,13 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	s.writePreview(stdout, skill, plans)
 
 	if newCopies == 0 {
+		// Nothing to write in skill folders. Still record the current result
+		// for each agent, for example an agent that reads an existing copy.
+		results, _ := s.apply(io.Discard, skill, plans)
+		if err := saveResults(statePath, skill, plans, results); err != nil {
+			fmt.Fprintf(stderr, "skillparcel: cannot save the install records: %v\n", err)
+			return 1
+		}
 		fmt.Fprintln(stdout, "\nNothing to install.")
 		if blocked > 0 {
 			return 1
@@ -133,8 +140,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	failed := s.apply(stdout, skill, plans, &state)
-	if err := store.SaveState(statePath, state); err != nil {
+	results, failed := s.apply(stdout, skill, plans)
+	if err := saveResults(statePath, skill, plans, results); err != nil {
 		fmt.Fprintf(stderr, "skillparcel: the files are in place, but Skillparcel cannot save its install records: %v\n", err)
 		return 1
 	}
@@ -200,15 +207,14 @@ func (s *session) writePreview(stdout io.Writer, skill *skills.Skill, plans []pl
 		}
 		fmt.Fprintf(stdout, "  %s\n    For %s: %s\n", short(s.home, p.dest), agentNames(p.target.Agents), status)
 		if len(p.target.Others) > 0 && p.status == skills.New {
-			fmt.Fprintf(stdout, "    Also read by agents you did not choose: %s.\n", strings.Join(p.target.Others, ", "))
+			fmt.Fprintf(stdout, "    Other agents that read this folder: %s.\n", strings.Join(p.target.Others, ", "))
 		}
 	}
 }
 
-// apply installs the new copies and records the result for each agent.
-// It returns true if any agent did not get the skill.
-func (s *session) apply(stdout io.Writer, skill *skills.Skill, plans []plan, state *store.State) (failed bool) {
-	record := findRecord(state, skill)
+// apply installs the new copies and returns the result for each plan.
+// failed is true if any agent did not get the skill.
+func (s *session) apply(stdout io.Writer, skill *skills.Skill, plans []plan) (results []store.Result, failed bool) {
 	var reload []agents.Agent
 	for _, p := range plans {
 		result := store.Result{Path: p.dest}
@@ -219,15 +225,13 @@ func (s *session) apply(stdout io.Writer, skill *skills.Skill, plans []plan, sta
 				break
 			}
 			result.Installed = true
-			if !slices.Contains(record.Owned, p.dest) {
-				record.Owned = append(record.Owned, p.dest)
-			}
 			reload = append(reload, p.target.Agents...)
 		case skills.Present:
 			result.Installed = true
 		case skills.Blocked:
 			result.Reason = p.reason
 		}
+		results = append(results, result)
 
 		names := agentNames(p.target.Agents)
 		switch {
@@ -239,17 +243,35 @@ func (s *session) apply(stdout io.Writer, skill *skills.Skill, plans []plan, sta
 			fmt.Fprintf(stdout, "Skipped %s: %s.\n", names, result.Reason)
 			failed = true
 		}
-		for _, a := range p.target.Agents {
-			if !slices.Contains(record.Agents, a.Command) {
-				record.Agents = append(record.Agents, a.Command)
-			}
-			record.Results[a.Command] = result
-		}
 	}
 	for _, a := range reload {
 		fmt.Fprintf(stdout, "%s: %s\n", a.Name, a.Reload)
 	}
-	return failed
+	return results, failed
+}
+
+// saveResults adds the results to the install records. It reads the file
+// again first, so it keeps records that another Skillparcel run saved
+// while this one waited for approval.
+func saveResults(path string, skill *skills.Skill, plans []plan, results []store.Result) error {
+	state, err := store.LoadState(path)
+	if err != nil {
+		return err
+	}
+	record := findRecord(&state, skill)
+	for i, p := range plans {
+		// Only a copy that this run made belongs to Skillparcel.
+		if p.status == skills.New && results[i].Installed && !slices.Contains(record.Owned, p.dest) {
+			record.Owned = append(record.Owned, p.dest)
+		}
+		for _, a := range p.target.Agents {
+			if !slices.Contains(record.Agents, a.Command) {
+				record.Agents = append(record.Agents, a.Command)
+			}
+			record.Results[a.Command] = results[i]
+		}
+	}
+	return store.SaveState(path, state)
 }
 
 // findRecord returns the record for this version of the skill from this
@@ -301,9 +323,12 @@ func size(n int) string {
 }
 
 // clean replaces control characters, so text from a skill cannot send
-// commands to the terminal.
+// commands to the terminal. Line breaks and tabs become spaces.
 func clean(s string) string {
 	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return ' '
+		}
 		if unicode.IsControl(r) {
 			return '?'
 		}

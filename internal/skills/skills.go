@@ -115,13 +115,12 @@ func Read(dir string) (*Skill, error) {
 	}, nil
 }
 
+// header holds the fields that Skillparcel checks. Other fields are not
+// parsed, so a value in an unusual form does not stop an install.
 type header struct {
-	Name          string            `yaml:"name"`
-	Description   string            `yaml:"description"`
-	License       string            `yaml:"license"`
-	Compatibility string            `yaml:"compatibility"`
-	Metadata      map[string]string `yaml:"metadata"`
-	AllowedTools  string            `yaml:"allowed-tools"`
+	Name          string `yaml:"name"`
+	Description   string `yaml:"description"`
+	Compatibility string `yaml:"compatibility"`
 }
 
 // frontmatter parses the YAML header between the --- lines at the start of SKILL.md.
