@@ -102,8 +102,8 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 3. Agent preferences
 
-- [ ] Add first use, manual selection, saved defaults, and the main menu. Let users change their choices through `agents`.
-- [ ] Show the selected agents on the next visit. Deselect an agent without deletion.
+- [x] Add first use, manual selection, saved defaults, and the main menu. Let users change their choices through `agents`.
+- [x] Show the selected agents on the next visit. Deselect an agent without deletion.
 
 **Try it.** Choose two agents. Restart the CLI. Cancel a change and verify that both choices remain.
 

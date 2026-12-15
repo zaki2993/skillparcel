@@ -15,11 +15,12 @@ var Version = "dev"
 const helpText = `Skillparcel installs agent skills across your AI coding agents.
 
 Usage:
-  skillparcel [flags]
+  skillparcel            Choose your agents on first use, then open the menu.
   skillparcel <command>
+  skillparcel [flags]
 
 Commands:
-  agents         Show supported agents and their skills folders.
+  agents         Choose your agents, or show them without a terminal.
 
 Flags:
   -h, --help     Show this help.
@@ -54,8 +55,39 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	fmt.Fprint(stdout, helpText)
-	return 0
+	if !interactive() {
+		fmt.Fprint(stdout, helpText)
+		return 0
+	}
+	return runMenu(stdout, stderr)
+}
+
+// runMenu asks for agents on first use, then shows the main menu until
+// the user quits.
+func runMenu(stdout, stderr io.Writer) int {
+	s, code := loadSession(stderr)
+	if code != 0 {
+		return code
+	}
+	if !s.chosen() {
+		fmt.Fprintln(stdout, "Welcome to Skillparcel. Choose the agents that should get your skills.")
+		if saved, code := s.changeAgents(stdout, stderr); !saved {
+			return code
+		}
+	}
+	for {
+		choice, ok, err := mainMenu(s.names(s.config.Agents))
+		if err != nil {
+			fmt.Fprintf(stderr, "skillparcel: cannot show the menu: %v\n", err)
+			return 1
+		}
+		if !ok || choice == menuQuit {
+			return 0
+		}
+		if _, code := s.changeAgents(stdout, stderr); code != 0 {
+			return code
+		}
+	}
 }
 
 func usageError(stderr io.Writer, msg string) int {
