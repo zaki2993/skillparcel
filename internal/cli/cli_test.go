@@ -21,6 +21,7 @@ func TestRun(t *testing.T) {
 		{"short help", []string{"-h"}, 0, helpText, ""},
 		{"version", []string{"--version"}, 0, "skillparcel dev\n", ""},
 		{"help wins over version", []string{"--version", "--help"}, 0, helpText, ""},
+		{"version wins over a command", []string{"--version", "agents"}, 0, "skillparcel dev\n", ""},
 		{"help with extra word", []string{"--help", "add"}, 0, helpText, ""},
 		{"short help before unknown flag", []string{"-h", "--bogus"}, 0, helpText, ""},
 		{"unknown flag", []string{"--bogus"}, 2, "", "flag provided but not defined: -bogus"},
@@ -54,7 +55,7 @@ func TestRunCreatesNoUserFiles(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home+"/config")
 	t.Setenv("XDG_CACHE_HOME", home+"/cache")
 
-	for _, args := range [][]string{nil, {"--help"}, {"--version"}, {"add"}} {
+	for _, args := range [][]string{nil, {"--help"}, {"--version"}, {"add"}, {"agents"}} {
 		var stdout, stderr bytes.Buffer
 		Run(args, &stdout, &stderr)
 	}

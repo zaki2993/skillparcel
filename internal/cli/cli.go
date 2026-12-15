@@ -16,6 +16,10 @@ const helpText = `Skillparcel installs agent skills across your AI coding agents
 
 Usage:
   skillparcel [flags]
+  skillparcel <command>
+
+Commands:
+  agents         Show supported agents and their skills folders.
 
 Flags:
   -h, --help     Show this help.
@@ -36,15 +40,21 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		return usageError(stderr, err.Error())
 	}
-	if fs.NArg() > 0 {
-		return usageError(stderr, fmt.Sprintf("unknown command %q", fs.Arg(0)))
-	}
-
+	// --version wins over a command, as --help does.
 	if *version {
 		fmt.Fprintf(stdout, "skillparcel %s\n", Version)
-	} else {
-		fmt.Fprint(stdout, helpText)
+		return 0
 	}
+	if fs.NArg() > 0 {
+		switch cmd := fs.Arg(0); cmd {
+		case "agents":
+			return runAgents(fs.Args()[1:], stdout, stderr)
+		default:
+			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
+		}
+	}
+
+	fmt.Fprint(stdout, helpText)
 	return 0
 }
 
