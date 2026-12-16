@@ -19,6 +19,9 @@ import (
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
+// searchChoice is the last entry of the category list. It asks for a task.
+const searchChoice = "Search by task"
+
 // loadCatalog returns the reviewed skills. Tests replace it.
 var loadCatalog = catalog.Load
 
@@ -50,7 +53,7 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 			}
 			s.writeCategory(stdout, category, cat.In(category), state)
 		}
-		fmt.Fprintln(stdout, "\nRun 'skillparcel add' in a terminal to install a skill.")
+		fmt.Fprintln(stdout, "\nRun 'skillparcel add' in a terminal to install a skill, or 'skillparcel add <task words>' to search.")
 		return 0
 	}
 	if !s.chosen() {
@@ -58,10 +61,21 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	category, ok, err := chooseCategory(cat.Categories())
+	category, ok, err := chooseCategory(append(cat.Categories(), searchChoice))
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot show the categories: %v\n", err)
 		return 1
+	}
+	if ok && category == searchChoice {
+		var query string
+		query, ok, err = askTask()
+		if err != nil {
+			fmt.Fprintf(stderr, "skillparcel: cannot ask for the task: %v\n", err)
+			return 1
+		}
+		if ok {
+			return s.search(stdout, stderr, query, false)
+		}
 	}
 	if !ok {
 		fmt.Fprintln(stdout, "Canceled. Nothing was installed.")
@@ -70,13 +84,17 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 	return s.offer(stdout, stderr, statePath, state, category, cat.In(category))
 }
 
-// runSearch shows the reviewed skills that fit the task in query. In a
-// terminal, the user chooses skills and gets the reviewed version of each.
 func runSearch(query string, byStars bool, stdout, stderr io.Writer) int {
 	s, code := loadSession(stderr)
 	if code != 0 {
 		return code
 	}
+	return s.search(stdout, stderr, query, byStars)
+}
+
+// search shows the reviewed skills that fit the task in query. In a
+// terminal, the user chooses skills and gets the reviewed version of each.
+func (s *session) search(stdout, stderr io.Writer, query string, byStars bool) int {
 	cat, err := loadCatalog()
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read the catalog: %v\n", err)
@@ -93,7 +111,7 @@ func runSearch(query string, byStars bool, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "Browse the categories with 'skillparcel add', or add a skill from GitHub with 'skillparcel add owner/repo'.")
 			return 1
 		}
-		fmt.Fprintln(stdout, "Choose a category, or add a skill from GitHub with 'skillparcel add owner/repo'.")
+		fmt.Fprintln(stdout, "Choose a category or another task, or add a skill from GitHub with 'skillparcel add owner/repo'.")
 		fmt.Fprintln(stdout)
 		return s.browse(stdout, stderr)
 	}

@@ -236,6 +236,7 @@ func TestAddArguments(t *testing.T) {
 		{[]string{"add", "--sort", "stars", "o/r"}, 2, "--sort works only with task words"},
 		{[]string{"add", "--sort", "size", "postgres"}, 2, `--sort takes fit or stars, not "size"`},
 		{[]string{"add", "./demo"}, 1, "choose your agents first"},
+		{[]string{"add", "./my skills/demo"}, 1, "choose your agents first"},
 	}
 	for _, tt := range tests {
 		var stdout, stderr bytes.Buffer

@@ -26,9 +26,9 @@ const addHelpText = `Usage:
   skillparcel add <owner/repo>
 
 Without an argument, browse the reviewed skills that come with Skillparcel.
-Choose a category and skills. Skillparcel installs the reviewed commit of
-each skill, even if its repository changes later. Without a terminal, it
-lists every category.
+Choose a category, or search by task, and choose skills. Skillparcel
+installs the reviewed commit of each skill, even if its repository changes
+later. Without a terminal, it lists every category.
 
 Describe a task to search the reviewed skills, for example:
 skillparcel add speed up Postgres queries. The best fit comes first. Use
@@ -205,9 +205,12 @@ func searchArgs(args []string, sorted bool, stderr io.Writer) (search bool, code
 	if len(args) == 0 {
 		return false, 0
 	}
-	if arg := args[0]; len(args) == 1 && !strings.ContainsFunc(arg, unicode.IsSpace) {
+	if arg := args[0]; len(args) == 1 {
 		if _, isRepo := github.Parse(arg); isRepo || isPath(arg) {
 			return false, 0
+		}
+		if strings.ContainsFunc(arg, unicode.IsSpace) {
+			return true, 0 // A quoted task.
 		}
 		if strings.Contains(arg, "://") {
 			return false, usageError(stderr, fmt.Sprintf("%q is not a GitHub repository. Use owner/repo or https://github.com/owner/repo", arg))

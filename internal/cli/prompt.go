@@ -104,6 +104,23 @@ var chooseCategory = func(categories []string) (choice string, ok bool, err erro
 	return choice, ok, err
 }
 
+// askTask asks for a task to search for. It returns the task, or ok false
+// if the user cancels.
+var askTask = func() (task string, ok bool, err error) {
+	field := huh.NewInput().
+		Title("Describe your task").
+		Description("For example: speed up Postgres queries. Enter searches. Esc cancels.").
+		Validate(func(s string) error {
+			if strings.TrimSpace(s) == "" {
+				return errors.New("enter a few words about your task")
+			}
+			return nil
+		}).
+		Value(&task)
+	ok, err = runField(field)
+	return strings.TrimSpace(task), ok, err
+}
+
 // confirm asks a yes or no question. action is the label of the yes button.
 // It returns false if the user picks Cancel or cancels with Esc.
 var confirm = func(question, action string) (bool, error) {

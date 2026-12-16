@@ -10,8 +10,8 @@ import (
 var stopWords = map[string]bool{}
 
 func init() {
-	for _, w := range strings.Fields(`a about all also an and any app are as at be by can could
-		did do does for from get good has have how i if in into is it its just like make me
+	for _, w := range strings.Fields(`a about add all also an and any app are as at be by can could
+		did do does fix for from get good has have help how i if in into is it its just like make me
 		more most my need no not of on one or our should so some than that the their them then
 		there they this to too up use want was we were what when where which who why will with
 		would you your skill`) {
@@ -27,6 +27,7 @@ const (
 	taskWeight  = 2
 	textWeight  = 1
 	minFraction = 2 // Keep results with more than 1/minFraction of the best score.
+	minScore    = 2 // One word of a description alone is too weak a fit.
 )
 
 // Search returns the entries that fit the task in query, the best fit
@@ -62,7 +63,7 @@ func (c Catalog) Search(query string) []Entry {
 		}
 		best = max(best, scores[i])
 	}
-	if best == 0 {
+	if best < minScore {
 		return nil
 	}
 
@@ -88,8 +89,12 @@ func words(s string) []string {
 	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
-		if !stopWords[w] {
-			list = append(list, stem(w))
+		if stopWords[w] {
+			continue
+		}
+		// Check the stem too, so that "helps" counts as "help".
+		if w = stem(w); !stopWords[w] {
+			list = append(list, w)
 		}
 	}
 	return list

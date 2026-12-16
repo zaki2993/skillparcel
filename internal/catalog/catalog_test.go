@@ -156,7 +156,7 @@ func TestSearch(t *testing.T) {
 		"prisma schema":       "prisma-orm-setup",
 		"nextjs":              "vercel-react-best-practices",
 		"rls":                 "supabase-postgres-best-practices",
-		"boolean":             "vercel-composition-patterns", // Only its reason has this word.
+		"migrations":          "supabase-postgres-best-practices",
 	} {
 		got := names(c.Search(q))
 		if len(got) == 0 || got[0] != want {
@@ -166,7 +166,14 @@ func TestSearch(t *testing.T) {
 			t.Errorf("Search(%q) = %v, has a Postgres skill", q, got)
 		}
 	}
-	for _, q := range []string{"bake sourdough bread", "how does bread rise", "why does my build fail", "use this skill", "how do I", "", "!!!"} {
+	if got := names(c.Search("database migrations")); !slices.Contains(got, "postgres-best-practices") {
+		t.Errorf("Search(%q) = %v, lacks postgres-best-practices", "database migrations", got)
+	}
+	for _, q := range []string{
+		"bake sourdough bread", "how does bread rise", "why does my build fail", "use this skill",
+		"how do I", "", "!!!", "write a cover letter", "add a form", "fix a bug", "rust skills",
+		"mobile apps", "this needs authentication", "help with docker", "helps",
+	} {
 		if got := c.Search(q); got != nil {
 			t.Errorf("Search(%q) = %v, want nothing", q, names(got))
 		}
@@ -180,6 +187,14 @@ func TestSearch(t *testing.T) {
 	}}
 	if got := names(tie.Search("React")); !slices.Equal(got, []string{"b", "a"}) {
 		t.Errorf("tie = %v, want [b a]", got)
+	}
+	// Two words of a description are a fit. One word alone is not.
+	text := Catalog{Skills: []Entry{{Name: "a", Why: "It tunes vacuum and autovacuum."}}}
+	if got := names(text.Search("vacuum autovacuum")); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("description match = %v, want [a]", got)
+	}
+	if got := text.Search("vacuum"); got != nil {
+		t.Errorf("one description word = %v, want nothing", names(got))
 	}
 	// A better fit comes first, and a much weaker fit is left out.
 	rank := Catalog{Skills: []Entry{

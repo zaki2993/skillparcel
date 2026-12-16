@@ -102,7 +102,7 @@ func TestBrowseOffline(t *testing.T) {
 		"    Stars:     " + thousands(first.Stars) + " on " + first.StarsDate + "\n",
 		"    Reviewed:  2026-12-16, commit c82f95bc9d46\n",
 		"  supabase-postgres-best-practices\n",
-		"Run 'skillparcel add' in a terminal to install a skill.",
+		"Run 'skillparcel add' in a terminal to install a skill, or 'skillparcel add <task words>' to search.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -471,7 +471,52 @@ func TestSearchWithoutFitOffersCategories(t *testing.T) {
 	chooseCategory = func(list []string) (string, bool, error) { shown = list; return "", false, nil }
 
 	code, out, _ := runCmd(t, "add", "bake", "bread")
-	if code != 0 || !strings.Contains(out, `No reviewed skill fits "bake bread".`) || !slices.Equal(shown, []string{"Databases"}) {
+	if code != 0 || !strings.Contains(out, `No reviewed skill fits "bake bread".`) || !slices.Equal(shown, []string{"Databases", searchChoice}) {
 		t.Errorf("exit code = %d, categories = %v, output:\n%s", code, shown, out)
+	}
+}
+
+// Without saved agents, a search without results in a terminal gives the
+// hint and opens no menu.
+func TestSearchWithoutFitNeedsAgents(t *testing.T) {
+	newHome(t)
+	fakeCatalog(t, testEntry("alpha", "Databases", ""))
+	asked := 0
+	oldInteractive, oldCategory := interactive, chooseCategory
+	t.Cleanup(func() { interactive, chooseCategory = oldInteractive, oldCategory })
+	interactive = func() bool { return true }
+	chooseCategory = func([]string) (string, bool, error) { asked++; return "", false, nil }
+
+	code, out, _ := runCmd(t, "add", "bake", "bread")
+	if code != 1 || asked != 0 || !strings.Contains(out, "'skillparcel add owner/repo'") {
+		t.Errorf("exit code = %d, menus = %d, output:\n%s", code, asked, out)
+	}
+}
+
+// The category list also offers a search by task.
+func TestBrowseSearchesByTask(t *testing.T) {
+	newHome(t)
+	saveAgents(t, "codex")
+	alpha, beta := testEntry("alpha", "Databases", ""), testEntry("beta", "Frontend", "")
+	alpha.Tags = []string{"postgres"}
+	fakeCatalog(t, alpha, beta)
+	fakeCategory(t, searchChoice)
+	oldAsk := askTask
+	t.Cleanup(func() { askTask = oldAsk })
+	askTask = func() (string, bool, error) { return "postgres", true, nil }
+	var offered []string
+	fakeImports(t, func(options []skillOption) []string {
+		for _, o := range options {
+			offered = append(offered, o.Label)
+		}
+		return nil // Cancel.
+	})
+	oldInteractive := interactive
+	t.Cleanup(func() { interactive = oldInteractive })
+	interactive = func() bool { return true }
+
+	code, out, _ := runCmd(t, "add")
+	if code != 0 || !slices.Equal(offered, []string{"alpha"}) || !strings.Contains(out, "Skills for \"postgres\"") {
+		t.Errorf("exit code = %d, offered %v, output:\n%s", code, offered, out)
 	}
 }
