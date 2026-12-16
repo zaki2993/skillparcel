@@ -125,7 +125,11 @@ func TestRemoveKeepsCopyOutsideSkillsFolders(t *testing.T) {
 	installDemo(t)
 	path, _ := store.StatePath()
 	state, _ := loadState(t)
-	elsewhere := filepath.Join(t.TempDir(), "demo")
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(tmp, "demo")
 	if err := os.CopyFS(elsewhere, os.DirFS(state.Skills[0].Owned[0])); err != nil {
 		t.Fatal(err)
 	}
