@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"archive/zip"
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
@@ -402,13 +404,19 @@ func TestSyncTwoSavedVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The same files from two sources need one repair.
+	// The same files from two sources need one repair. A missing first
+	// source does not stop it.
 	saveRecords(t,
-		store.SkillRecord{Name: "demo", Source: one, Hash: a.Hash, Agents: []string{"codex"}},
-		store.SkillRecord{Name: "demo", Source: "/gone", Hash: a.Hash, Agents: []string{"codex"}})
+		store.SkillRecord{Name: "demo", Source: "/gone", Hash: a.Hash, Agents: []string{"codex"}},
+		store.SkillRecord{Name: "demo", Source: one, Hash: a.Hash, Agents: []string{"codex"}})
 	code, out, errOut := runCmd(t, "sync")
-	if code != 0 || strings.Count(out, "Installed for Codex") != 1 {
+	if code != 0 || strings.Count(out, "Installed for Codex") != 1 || strings.Contains(out, "Cannot repair") {
 		t.Errorf("same files: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	addAgents(t, "codex", "claude", "pi")
+	fakeShare(t, shareAll)
+	if code, out, errOut := runCmd(t, "agents"); code != 0 || strings.Contains(out, "two versions") {
+		t.Errorf("all with the same files: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
 
 	// Two versions for one agent are reported.
@@ -455,4 +463,65 @@ func TestParseSourceRejectsEscape(t *testing.T) {
 	if _, err := approved(t.Context(), io.Discard, r, "", t.TempDir(), map[string]string{}); err == nil || !strings.Contains(err.Error(), "no valid name") {
 		t.Errorf("bad name: err = %v", err)
 	}
+}
+
+func TestSyncDeclined(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude")
+	saveAgents(t, "codex", "claude")
+	fakeConfirm(t, true)
+	if code, _, errOut := runAddCmd(t, skillDir(t, "demo")); code != 0 {
+		t.Fatalf("add: exit code = %d, stderr = %q", code, errOut)
+	}
+	claude := filepath.Join(home, ".claude", "skills", "demo")
+	os.RemoveAll(claude)
+	fakeConfirm(t, false)
+	code, out, _ := runCmd(t, "sync")
+	if code != 0 || !strings.Contains(out, "Canceled. Nothing was repaired.") || exists(claude) {
+		t.Errorf("exit code = %d, output:\n%s", code, out)
+	}
+}
+
+// A failed download does not block the next repository.
+func TestSyncAfterFailedDownload(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex")
+	saveAgents(t, "codex")
+	fakeConfirm(t, true)
+	head := sha2
+	fakeGitHub(t, &head, map[string][]byte{
+		sha1: badZip(t),
+		sha2: repoZip(t, "2", map[string]string{"skills/beta/SKILL.md": skillMD("beta", "v2")}),
+	})
+	dir := filepath.Join(t.TempDir(), "beta")
+	writeFile(t, filepath.Join(dir, "SKILL.md"), skillMD("beta", "v2"))
+	beta, err := skills.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveRecords(t,
+		store.SkillRecord{Name: "alpha", Source: "https://github.com/o/r/tree/HEAD/skills/alpha", Hash: beta.Hash, Revision: sha1, Agents: []string{"codex"}},
+		store.SkillRecord{Name: "beta", Source: "https://github.com/o/r/tree/HEAD/skills/beta", Hash: beta.Hash, Revision: sha2, Agents: []string{"codex"}})
+
+	code, out, errOut := runCmd(t, "sync")
+	if code != 1 || !strings.Contains(out, "Cannot repair alpha for Codex") || !exists(filepath.Join(home, ".agents", "skills", "beta", "SKILL.md")) {
+		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+}
+
+// badZip returns an archive that fails after its folder is made: its
+// entries have two top folders.
+func badZip(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, name := range []string{"a/x.md", "b/y.md"} {
+		if _, err := zw.Create(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

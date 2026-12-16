@@ -78,6 +78,10 @@ func runSync(args []string, stdout, stderr io.Writer) int {
 // repair.
 func (s *session) missing(records []store.SkillRecord, ids []string) (items []repairItem, problems []string) {
 	for _, r := range records {
+		if !validName(r.Name) {
+			problems = append(problems, fmt.Sprintf("%s: its record has no valid name.", clean(r.Name)))
+			continue
+		}
 		item := repairItem{record: r}
 		for _, a := range s.all {
 			if !slices.Contains(r.Agents, a.Command) || !slices.Contains(ids, a.Command) || !slices.Contains(s.config.Agents, a.Command) {
@@ -96,7 +100,7 @@ func (s *session) missing(records []store.SkillRecord, ids []string) (items []re
 	}
 	// Two saved versions of one skill cannot share a folder. Let the user
 	// choose one with add. Records with the same files from two sources
-	// need one repair.
+	// stay, so that fetchRepairs can try each source.
 	hashes := map[string][]string{}
 	for _, it := range items {
 		for _, a := range it.agents {
@@ -106,7 +110,6 @@ func (s *session) missing(records []store.SkillRecord, ids []string) (items []re
 			}
 		}
 	}
-	planned := map[string]bool{}
 	for i := range items {
 		name := items[i].record.Name
 		items[i].agents = slices.DeleteFunc(items[i].agents, func(a agents.Agent) bool {
@@ -118,10 +121,6 @@ func (s *session) missing(records []store.SkillRecord, ids []string) (items []re
 				}
 				return true
 			}
-			if planned[key] {
-				return true
-			}
-			planned[key] = true
 			return false
 		})
 	}
@@ -211,8 +210,12 @@ func (s *session) repair(stdout, stderr io.Writer, statePath string, records []s
 			fmt.Fprintf(stderr, "skillparcel: cannot read your install records: %v\n", err)
 			return 1
 		}
-		if findRecord(&state, skill, false) == nil {
-			fmt.Fprintf(stdout, "Skipped %s: its record was removed meanwhile.\n", clean(skill.Name))
+		r := findRecord(&state, skill, false)
+		changed := r == nil || slices.ContainsFunc(plans[i], func(p plan) bool {
+			return slices.ContainsFunc(p.target.Agents, func(a agents.Agent) bool { return !slices.Contains(r.Agents, a.Command) })
+		})
+		if changed {
+			fmt.Fprintf(stdout, "Skipped %s: another Skillparcel run changed its record meanwhile.\n", clean(skill.Name))
 			continue
 		}
 		results, f := s.apply(stdout, skill, plans[i])
@@ -245,15 +248,31 @@ func (s *session) fetchRepairs(ctx context.Context, stdout io.Writer, items []re
 	defer os.RemoveAll(tmp)
 
 	roots := map[string]string{}
+	// Records with the same files from two sources need one repair. If one
+	// source fails, another can still give the files.
+	planned := map[string]bool{}
+	key := func(name string, a agents.Agent) string { return name + "\x00" + a.Command }
+	type failure struct {
+		item repairItem
+		err  error
+	}
+	var failures []failure
 	for _, it := range items {
 		r := it.record
+		it.agents = slices.DeleteFunc(slices.Clone(it.agents), func(a agents.Agent) bool { return planned[key(r.Name, a)] })
+		if len(it.agents) == 0 {
+			continue
+		}
 		skill, err := approved(ctx, stdout, r, cacheDir, tmp, roots)
 		if ctx.Err() != nil {
 			return nil, nil, nil, nil
 		}
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("%s for %s: %s.", clean(r.Name), agentNames(it.agents), clean(strings.TrimSuffix(err.Error(), "."))))
+			failures = append(failures, failure{it, err})
 			continue
+		}
+		for _, a := range it.agents {
+			planned[key(r.Name, a)] = true
 		}
 		skill.Source, skill.Revision = r.Source, r.Revision
 		exists := func(folder string) bool {
@@ -268,6 +287,12 @@ func (s *session) fetchRepairs(ctx context.Context, stdout io.Writer, items []re
 		list = append(list, skill)
 		plans = append(plans, p)
 	}
+	for _, f := range failures {
+		left := slices.DeleteFunc(f.item.agents, func(a agents.Agent) bool { return planned[key(f.item.record.Name, a)] })
+		if len(left) > 0 {
+			problems = append(problems, fmt.Sprintf("%s for %s: %s.", clean(f.item.record.Name), agentNames(left), clean(strings.TrimSuffix(f.err.Error(), "."))))
+		}
+	}
 	return list, plans, problems, nil
 }
 
@@ -275,8 +300,7 @@ func (s *session) fetchRepairs(ctx context.Context, stdout io.Writer, items []re
 // the cache if the cache holds the approved files. Otherwise it reads the
 // original source and checks the files against the approved hash.
 func approved(ctx context.Context, stdout io.Writer, r store.SkillRecord, cacheDir, tmp string, roots map[string]string) (*skills.Skill, error) {
-	// The name becomes a folder name.
-	if r.Name == "" || r.Name != filepath.Base(r.Name) || r.Name == "." || r.Name == ".." {
+	if !validName(r.Name) {
 		return nil, errors.New("its record has no valid name")
 	}
 	if repo, path, ok := parseSource(r.Source); ok {
@@ -304,6 +328,12 @@ func approved(ctx context.Context, stdout io.Writer, r store.SkillRecord, cacheD
 		return nil, fmt.Errorf("the files in %s differ from the approved version", r.Source)
 	}
 	return skill, nil
+}
+
+// validName reports whether name is one folder name, so that a copy with
+// this name stays in its folder.
+func validName(name string) bool {
+	return name != "" && name == filepath.Base(name) && name != "." && name != ".." && !strings.ContainsAny(name, "\\\x00")
 }
 
 // parseSource returns the repository and folder of a GitHub source in the
@@ -373,14 +403,14 @@ func (s *session) offerSaved(stdout, stderr io.Writer, added []string) int {
 	}
 
 	if choice == shareAll {
-		var seen []string
+		hashes := map[string]string{}
 		for _, r := range state.Skills {
-			if slices.Contains(seen, r.Name) {
+			if h, ok := hashes[r.Name]; ok && h != r.Hash {
 				fmt.Fprintf(stdout, "You saved two versions of %s. Choose one version of each skill.\n", clean(r.Name))
 				choice = shareSome
 				break
 			}
-			seen = append(seen, r.Name)
+			hashes[r.Name] = r.Hash
 		}
 	}
 	var chosen []store.SkillRecord
@@ -393,17 +423,17 @@ func (s *session) offerSaved(stdout, stderr io.Writer, added []string) int {
 			options[i] = skillOption{ID: strconv.Itoa(i), Label: fmt.Sprintf("%s  %s  %s", clean(r.Name), clean(r.Hash[:min(12, len(r.Hash))]), clean(short(s.home, r.Source)))}
 		}
 		check := func(ids []string) error {
-			var picked []string
+			picked := map[string]string{}
 			for _, id := range ids {
 				i, err := strconv.Atoi(id)
 				if err != nil || i < 0 || i >= len(state.Skills) {
 					return fmt.Errorf("unknown entry %q", id)
 				}
-				name := state.Skills[i].Name
-				if slices.Contains(picked, name) {
-					return fmt.Errorf("choose one version of %s", clean(name))
+				r := state.Skills[i]
+				if h, ok := picked[r.Name]; ok && h != r.Hash {
+					return fmt.Errorf("choose one version of %s", clean(r.Name))
 				}
-				picked = append(picked, name)
+				picked[r.Name] = r.Hash
 			}
 			return nil
 		}
@@ -463,6 +493,10 @@ func remember(path string, chosen []store.SkillRecord, added []string, all []age
 	for i := range state.Skills {
 		r := &state.Skills[i]
 		r.Agents = slices.DeleteFunc(r.Agents, func(id string) bool { return slices.Contains(added, id) })
+		// Old results of these agents no longer tell the truth.
+		for _, id := range added {
+			delete(r.Results, id)
+		}
 		if !slices.ContainsFunc(chosen, func(c store.SkillRecord) bool { return sameRecord(c, *r) }) {
 			continue
 		}
@@ -474,12 +508,12 @@ func remember(path string, chosen []store.SkillRecord, added []string, all []age
 			if !slices.Contains(added, a.Command) {
 				continue
 			}
-			delete(r.Results, a.Command)
 			for _, folder := range a.Folders {
-				status, reason := skills.Check(&skills.Skill{Name: r.Name, Hash: r.Hash}, folder)
-				if status == skills.New {
+				// A folder that Skillparcel cannot check is left to sync.
+				if _, err := os.Lstat(filepath.Join(folder, r.Name)); err != nil {
 					continue
 				}
+				status, reason := skills.Check(&skills.Skill{Name: r.Name, Hash: r.Hash}, folder)
 				r.Results[a.Command] = store.Result{Path: filepath.Join(folder, r.Name), Installed: status == skills.Present, Reason: reason}
 				break
 			}

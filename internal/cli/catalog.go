@@ -337,6 +337,8 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 		fmt.Fprintf(stdout, "Reading %s at commit %s from GitHub...\n", e.Repo, e.Commit[:12])
 		root = filepath.Join(tmp, strconv.Itoa(len(roots)))
 		if err := github.Download(ctx, repo, e.Commit, root); err != nil {
+			// The next repository uses the same folder name.
+			os.RemoveAll(root)
 			return nil, err
 		}
 		roots[key] = root

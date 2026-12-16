@@ -154,8 +154,8 @@ Review [Frontend Design](https://github.com/anthropics/skills/blob/main/skills/f
 
 ### 10. Sync and recovery
 
-- [ ] Offer all saved skills, a selection, or none when a user adds an agent. Remember the choice for repairs.
-- [ ] Apply future installs to all selected agents. Repair only intended copies. Preserve local edits and skip copies an agent can already read.
+- [x] Offer all saved skills, a selection, or none when a user adds an agent. Remember the choice for repairs.
+- [x] Apply future installs to all selected agents. Repair only intended copies. Preserve local edits and skip copies an agent can already read.
 
 **Try it.** Add a third agent with a read-only folder. Restore access and retry. Verify that removed and skipped skills stay absent.
 
