@@ -216,13 +216,23 @@ func TestAddNeedsTerminal(t *testing.T) {
 
 func TestAddArguments(t *testing.T) {
 	newHome(t)
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("demo", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		args []string
 		code int
 		want string
 	}{
-		{[]string{"add", "demo"}, 2, `Use ./demo`},
+		{[]string{"add", "demo"}, 2, `"demo" is a folder here. Use ./demo`},
+		{[]string{"add", "a/b/c"}, 2, `Use ./a/b/c`},
 		{[]string{"add", "./a", "./b"}, 2, "add takes one skill folder or repository"},
+		{[]string{"add", "postgres", "o/r"}, 2, "add takes one skill folder or repository"},
+		{[]string{"add", "postgres", "--sort", "stars"}, 2, "put options such as --sort before the task words"},
+		{[]string{"add", "--sort", "stars"}, 2, "--sort works only with task words"},
+		{[]string{"add", "--sort", "stars", "o/r"}, 2, "--sort works only with task words"},
+		{[]string{"add", "--sort", "size", "postgres"}, 2, `--sort takes fit or stars, not "size"`},
 		{[]string{"add", "./demo"}, 1, "choose your agents first"},
 	}
 	for _, tt := range tests {

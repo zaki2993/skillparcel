@@ -67,8 +67,56 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "Canceled. Nothing was installed.")
 		return 0
 	}
-	entries := cat.In(category)
-	s.writeCategory(stdout, category, entries, state)
+	return s.offer(stdout, stderr, statePath, state, category, cat.In(category))
+}
+
+// runSearch shows the reviewed skills that fit the task in query. In a
+// terminal, the user chooses skills and gets the reviewed version of each.
+func runSearch(query string, byStars bool, stdout, stderr io.Writer) int {
+	s, code := loadSession(stderr)
+	if code != 0 {
+		return code
+	}
+	cat, err := loadCatalog()
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot read the catalog: %v\n", err)
+		return 1
+	}
+	statePath, state, code := loadRecords(stderr)
+	if code != 0 {
+		return code
+	}
+	found := cat.Search(query)
+	if len(found) == 0 {
+		fmt.Fprintf(stdout, "No reviewed skill fits %q.\n", query)
+		if !interactive() {
+			fmt.Fprintln(stdout, "Browse the categories with 'skillparcel add', or add a skill from GitHub with 'skillparcel add owner/repo'.")
+			return 1
+		}
+		fmt.Fprintln(stdout, "Choose a category, or add a skill from GitHub with 'skillparcel add owner/repo'.")
+		fmt.Fprintln(stdout)
+		return s.browse(stdout, stderr)
+	}
+	if byStars {
+		slices.SortStableFunc(found, func(a, b catalog.Entry) int { return b.Stars - a.Stars })
+	}
+	title := fmt.Sprintf("Skills for %q", query)
+	if !interactive() {
+		s.writeCategory(stdout, title, found, state)
+		fmt.Fprintln(stdout, "\nRun this command in a terminal to install a skill.")
+		return 0
+	}
+	if !s.chosen() {
+		fmt.Fprintln(stderr, "skillparcel: choose your agents first. Run 'skillparcel agents' in a terminal.")
+		return 1
+	}
+	return s.offer(stdout, stderr, statePath, state, title, found)
+}
+
+// offer lists entries under title, lets the user choose skills, and
+// installs the reviewed version of each.
+func (s *session) offer(stdout, stderr io.Writer, statePath string, state store.State, title string, entries []catalog.Entry) int {
+	s.writeCategory(stdout, title, entries, state)
 
 	options := make([]skillOption, len(entries))
 	for i, e := range entries {
@@ -116,7 +164,7 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 		return 1
 	}
 	s.recorded = nil
-	code = s.installAll(stdout, stderr, statePath, list, "Skillparcel installs the reviewed files, from the commits shown above.", "Install")
+	code := s.installAll(stdout, stderr, statePath, list, "Skillparcel installs the reviewed files, from the commits shown above.", "Install")
 	saveCache(s.recorded)
 	return code
 }

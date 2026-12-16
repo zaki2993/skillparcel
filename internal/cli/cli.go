@@ -22,6 +22,7 @@ Usage:
 Commands:
   agents           Choose your agents, or show them without a terminal.
   add              Browse the reviewed skills by category.
+  add <task words> Search the reviewed skills by task.
   add <folder>     Install a skill from a local folder for your agents.
   add <owner/repo> Install skills from a public GitHub repository.
   import           Share skills from your agents' folders with your other agents.

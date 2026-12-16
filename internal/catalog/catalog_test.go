@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -59,8 +60,12 @@ func TestEmbedded(t *testing.T) {
 				t.Errorf("%s: %v", e.Name, err)
 			}
 		}
-		if e.Purpose == "" || e.Why == "" || e.License == "" || e.Stars <= 0 {
-			t.Errorf("%s lacks a purpose, reason, license, or star count", e.Name)
+		if e.Purpose == "" || e.Why == "" || e.License == "" || e.Stars <= 0 || len(e.Tags) == 0 || e.Task == "" {
+			t.Errorf("%s lacks a purpose, reason, license, star count, tags, or sample task", e.Name)
+		}
+		// Each entry must fit its own sample task.
+		if !slices.ContainsFunc(c.Search(e.Task), func(f Entry) bool { return f.Name == e.Name }) {
+			t.Errorf("a search for the sample task %q does not find %s", e.Task, e.Name)
 		}
 	}
 
@@ -118,7 +123,65 @@ func TestRefreshStars(t *testing.T) {
 		{Name: "c", Repo: "O/Up", Stars: 15, StarsDate: "2026-02-01"},
 		{Name: "d", Repo: "o/same", Stars: 30, StarsDate: "2026-01-01"}, // No change, so no new date.
 	}
-	if !slices.Equal(c.Skills, want) {
+	if !reflect.DeepEqual(c.Skills, want) {
 		t.Errorf("entries = %+v", c.Skills)
+	}
+}
+
+func TestSearch(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(list []Entry) []string {
+		var n []string
+		for _, e := range list {
+			n = append(n, e.Name)
+		}
+		return n
+	}
+	for _, q := range []string{"speed up Postgres queries", "slow postgres query", "Postgres indexes"} {
+		got := names(c.Search(q))
+		if len(got) < 2 || !strings.Contains(got[0], "postgres") || !strings.Contains(got[1], "postgres") {
+			t.Errorf("Search(%q) = %v, want the Postgres skills first", q, got)
+		}
+		if slices.Contains(got, "frontend-design") || slices.Contains(got, "mongodb-schema-design") {
+			t.Errorf("Search(%q) = %v, has a skill that does not fit", q, got)
+		}
+	}
+	for _, q := range []string{"bake sourdough bread", "how do I", "", "!!!"} {
+		if got := c.Search(q); got != nil {
+			t.Errorf("Search(%q) = %v, want nothing", q, names(got))
+		}
+	}
+
+	// The same fit keeps the editorial order.
+	tie := Catalog{Skills: []Entry{
+		{Name: "b", Tags: []string{"react"}},
+		{Name: "a", Tags: []string{"react"}},
+		{Name: "c", Tags: []string{"vue"}},
+	}}
+	if got := names(tie.Search("React")); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("tie = %v, want [b a]", got)
+	}
+	// A better fit comes first, and a much weaker fit is left out.
+	rank := Catalog{Skills: []Entry{
+		{Name: "weak", Purpose: "Uses an index."},
+		{Name: "mid", Task: "Add indexes to a table."},
+		{Name: "strong", Tags: []string{"index", "table"}},
+	}}
+	if got := names(rank.Search("indexes tables")); !slices.Equal(got, []string{"strong", "mid"}) {
+		t.Errorf("rank = %v, want [strong mid]", got)
+	}
+}
+
+func TestStem(t *testing.T) {
+	for w, want := range map[string]string{
+		"queries": "query", "indexes": "index", "patches": "patch", "classes": "class",
+		"testing": "test", "tables": "table", "class": "class", "bus": "bus", "ring": "ring",
+	} {
+		if got := stem(w); got != want {
+			t.Errorf("stem(%q) = %q, want %q", w, got, want)
+		}
 	}
 }
