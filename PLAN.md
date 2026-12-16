@@ -161,9 +161,9 @@ Review [Frontend Design](https://github.com/anthropics/skills/blob/main/skills/f
 
 ### 11. Terminal experience
 
-- [ ] Check all menus, shortcuts, narrow terminals, and plain text output. Support arrows, Space, Enter, and Escape.
-- [ ] Keep help, version, and list usable without a terminal. Refuse changes if the CLI cannot ask for approval.
-- [ ] Return 0 for success or user cancellation, 1 for a failed or partial operation, and 2 for invalid arguments.
+- [x] Check all menus, shortcuts, narrow terminals, and plain text output. Support arrows, Space, Enter, and Escape.
+- [x] Keep help, version, and list usable without a terminal. Refuse changes if the CLI cannot ask for approval.
+- [x] Return 0 for success or user cancellation, 1 for a failed or partial operation, and 2 for invalid arguments.
 
 **Try it.** Complete a first install by keyboard. Cancel at each prompt. Confirm that errors name the affected agent and next action.
 
