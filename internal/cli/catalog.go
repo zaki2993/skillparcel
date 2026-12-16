@@ -365,7 +365,7 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 		return nil, errors.New(reason)
 	}
 	if skill.Hash != e.Hash {
-		return nil, fmt.Errorf("the files at commit %s differ from the reviewed files", e.Commit[:12])
+		return nil, fmt.Errorf("the files at commit %s differ from the approved files", e.Commit[:12])
 	}
 	return skill, nil
 }

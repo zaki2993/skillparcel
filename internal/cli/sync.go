@@ -1,0 +1,433 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/catalog"
+	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+const syncHelpText = `Usage:
+  skillparcel sync
+
+Give each of your agents the saved skills that it should have and does not
+have now. Skillparcel installs the approved version of each skill, from its
+cache or from the original source, and checks the files first.
+
+Skillparcel shows each repair and asks before it writes anything. It skips
+an agent that already reads a skill with the same name, so copies with
+local edits stay as they are. Removed skills, and skills that you did not
+choose for an agent, stay absent.
+`
+
+// repairItem is one install record and the agents that should have a copy
+// of it and have none now.
+type repairItem struct {
+	record store.SkillRecord
+	agents []agents.Agent
+}
+
+func runSync(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stdout, syncHelpText)
+			return 0
+		}
+		return usageError(stderr, err.Error())
+	}
+	if fs.NArg() > 0 {
+		return usageError(stderr, fmt.Sprintf("sync takes no arguments, got %q", fs.Arg(0)))
+	}
+
+	s, code := loadSession(stderr)
+	if code != 0 {
+		return code
+	}
+	if !s.chosen() {
+		fmt.Fprintln(stderr, "skillparcel: choose your agents first. Run 'skillparcel agents' in a terminal.")
+		return 1
+	}
+	statePath, state, code := loadRecords(stderr)
+	if code != 0 {
+		return code
+	}
+	return s.repair(stdout, stderr, statePath, state.Skills, s.config.Agents)
+}
+
+// missing returns, for each record, the agents in ids that should have the
+// skill and read no entry with its name. An agent that reads such an entry
+// keeps it, even if it differs. problems explains what Skillparcel cannot
+// repair.
+func (s *session) missing(records []store.SkillRecord, ids []string) (items []repairItem, problems []string) {
+	for _, r := range records {
+		item := repairItem{record: r}
+		for _, a := range s.all {
+			if !slices.Contains(r.Agents, a.Command) || !slices.Contains(ids, a.Command) || !slices.Contains(s.config.Agents, a.Command) {
+				continue
+			}
+			found, err := hasEntry(a, r.Name)
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s for %s: %v.", clean(r.Name), a.Name, err))
+			} else if !found {
+				item.agents = append(item.agents, a)
+			}
+		}
+		if len(item.agents) > 0 {
+			items = append(items, item)
+		}
+	}
+	// Two saved versions of one skill cannot share a folder. Let the user
+	// choose one with add.
+	count := map[string]int{}
+	for _, it := range items {
+		for _, a := range it.agents {
+			count[it.record.Name+"\x00"+a.Command]++
+		}
+	}
+	for i := range items {
+		name := items[i].record.Name
+		items[i].agents = slices.DeleteFunc(items[i].agents, func(a agents.Agent) bool {
+			if count[name+"\x00"+a.Command] < 2 {
+				return false
+			}
+			problem := fmt.Sprintf("%s for %s: Skillparcel saved two versions. Install one with 'skillparcel add'.", clean(name), a.Name)
+			if !slices.Contains(problems, problem) {
+				problems = append(problems, problem)
+			}
+			return true
+		})
+	}
+	items = slices.DeleteFunc(items, func(it repairItem) bool { return len(it.agents) == 0 })
+	return items, problems
+}
+
+// hasEntry reports whether any folder that agent a reads holds an entry
+// with the given name. err tells that Skillparcel cannot check a folder.
+func hasEntry(a agents.Agent, name string) (found bool, err error) {
+	for _, folder := range a.Folders {
+		_, err := os.Lstat(filepath.Join(folder, name))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("cannot check %s: %w", folder, errors.Unwrap(err))
+		}
+	}
+	return false, nil
+}
+
+// repair installs the approved version of each saved skill for the agents
+// in ids that should have it and have none. It shows the repairs and asks
+// once.
+func (s *session) repair(stdout, stderr io.Writer, statePath string, records []store.SkillRecord, ids []string) int {
+	items, problems := s.missing(records, ids)
+	if len(items) == 0 && len(problems) == 0 {
+		fmt.Fprintln(stdout, "Nothing to repair. Each agent has its saved skills.")
+		return 0
+	}
+
+	// Catch a signal, so that the temporary folder is removed. The prompt
+	// that follows reads Ctrl+C as a key.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	list, plans, fetchProblems, err := s.fetchRepairs(ctx, stdout, items)
+	canceled := ctx.Err() != nil
+	stop()
+	if canceled {
+		fmt.Fprintln(stdout, "Canceled. Nothing was repaired.")
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot make a temporary folder: %v. Nothing was repaired.\n", err)
+		return 1
+	}
+	problems = append(problems, fetchProblems...)
+
+	var names []string
+	for i, skill := range list {
+		fmt.Fprintln(stdout)
+		s.writeRepair(stdout, skill, plans[i])
+		names = append(names, skill.Name)
+	}
+	if len(problems) > 0 {
+		fmt.Fprintln(stdout)
+		for _, p := range problems {
+			fmt.Fprintf(stdout, "Cannot repair %s\n", p)
+		}
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(stdout, "Nothing was repaired.")
+		return 1
+	}
+	fmt.Fprintln(stdout)
+	if !interactive() {
+		fmt.Fprintln(stderr, "skillparcel: Skillparcel needs a terminal to ask for your approval. Nothing was repaired.")
+		return 1
+	}
+	ok, err := confirm(fmt.Sprintf("Repair %s?", clean(strings.Join(names, ", "))), "Repair")
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot ask for your approval: %v\nNothing was repaired.\n", err)
+		return 1
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "Canceled. Nothing was repaired.")
+		return 0
+	}
+
+	failed := len(problems) > 0
+	var repaired []*skills.Skill
+	for i, skill := range list {
+		results, f := s.apply(stdout, skill, plans[i])
+		failed = failed || f
+		if err := saveResults(statePath, skill, plans[i], results, false); err != nil {
+			fmt.Fprintf(stderr, "skillparcel: the files are in place, but Skillparcel cannot save its install records: %v\n", err)
+			return 1
+		}
+		repaired = append(repaired, skill)
+	}
+	saveCache(repaired)
+	if failed {
+		fmt.Fprintln(stderr, "skillparcel: some agents still lack their skills. Fix the problems above, then run 'skillparcel sync'.")
+		return 1
+	}
+	return 0
+}
+
+// fetchRepairs gets the approved files of each item and plans the new
+// copies. problems lists the items that Skillparcel cannot repair.
+func (s *session) fetchRepairs(ctx context.Context, stdout io.Writer, items []repairItem) (list []*skills.Skill, plans [][]plan, problems []string, err error) {
+	cacheDir, err := store.CacheDir()
+	if err != nil {
+		cacheDir = "" // Without a cache, each repair reads the source.
+	}
+	tmp, err := os.MkdirTemp("", "skillparcel-")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer os.RemoveAll(tmp)
+
+	roots := map[string]string{}
+	for _, it := range items {
+		r := it.record
+		skill, err := approved(ctx, stdout, r, cacheDir, tmp, roots)
+		if ctx.Err() != nil {
+			return nil, nil, nil, nil
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s for %s: %s.", clean(r.Name), agentNames(it.agents), clean(strings.TrimSuffix(err.Error(), "."))))
+			continue
+		}
+		skill.Source, skill.Revision = r.Source, r.Revision
+		exists := func(folder string) bool {
+			_, err := os.Lstat(filepath.Join(folder, skill.Name))
+			return err == nil
+		}
+		var p []plan
+		for _, t := range skills.Targets(it.agents, s.all, exists) {
+			status, reason := skills.Check(skill, t.Folder)
+			p = append(p, plan{t, filepath.Join(t.Folder, skill.Name), status, reason})
+		}
+		list = append(list, skill)
+		plans = append(plans, p)
+	}
+	return list, plans, problems, nil
+}
+
+// approved returns the approved version of the skill in record r. It uses
+// the cache if the cache holds the approved files. Otherwise it reads the
+// original source and checks the files against the approved hash.
+func approved(ctx context.Context, stdout io.Writer, r store.SkillRecord, cacheDir, tmp string, roots map[string]string) (*skills.Skill, error) {
+	if repo, path, ok := parseSource(r.Source); ok {
+		if r.Revision == "" {
+			return nil, errors.New("its record has no commit")
+		}
+		e := catalog.Entry{Name: r.Name, Repo: repo.String(), Path: path, Commit: r.Revision, Hash: r.Hash}
+		return reviewed(ctx, stdout, e, cacheDir, tmp, roots)
+	}
+	if cacheDir != "" {
+		if skill := readCache(filepath.Join(cacheDir, r.Hash), r.Name, r.Hash); skill != nil {
+			fmt.Fprintf(stdout, "Using the cached copy of %s.\n", clean(r.Name))
+			return skill, nil
+		}
+	}
+	if !filepath.IsAbs(r.Source) {
+		return nil, fmt.Errorf("the source %q is not a folder or a GitHub repository", r.Source)
+	}
+	skill, err := skills.Read(r.Source)
+	if err != nil {
+		reason, _, _ := strings.Cut(err.Error(), "\n")
+		return nil, fmt.Errorf("cannot read the source: %s", reason)
+	}
+	if skill.Name != r.Name || skill.Hash != r.Hash {
+		return nil, fmt.Errorf("the files in %s differ from the approved version", r.Source)
+	}
+	return skill, nil
+}
+
+// parseSource returns the repository and folder of a GitHub source in the
+// form that Repo.Tree gives with the ref HEAD.
+func parseSource(source string) (repo github.Repo, path string, ok bool) {
+	rest, found := strings.CutPrefix(source, "https://github.com/")
+	if !found {
+		return github.Repo{}, "", false
+	}
+	parts := strings.SplitN(rest, "/", 3)
+	if len(parts) < 2 {
+		return github.Repo{}, "", false
+	}
+	repo, ok = github.Parse(parts[0] + "/" + parts[1])
+	if !ok {
+		return github.Repo{}, "", false
+	}
+	if len(parts) == 2 {
+		return repo, ".", true
+	}
+	escaped, found := strings.CutPrefix(parts[2], "tree/HEAD/")
+	if !found {
+		return github.Repo{}, "", false
+	}
+	path, err := url.PathUnescape(escaped)
+	if err != nil || path == "" {
+		return github.Repo{}, "", false
+	}
+	return repo, path, true
+}
+
+// writeRepair shows the source of one skill and where its new copies go.
+func (s *session) writeRepair(stdout io.Writer, skill *skills.Skill, plans []plan) {
+	fmt.Fprintf(stdout, "Skill:    %s\n", clean(skill.Name))
+	fmt.Fprintf(stdout, "Source:   %s\n", clean(short(s.home, skill.Source)))
+	if skill.Revision != "" {
+		fmt.Fprintf(stdout, "Commit:   %s\n", clean(skill.Revision))
+	}
+	fmt.Fprintf(stdout, "Version:  %s\n", skill.Hash[:12])
+	s.writeDestinations(stdout, plans)
+}
+
+// offerSaved asks which saved skills the agents in added should get, and
+// remembers the choice in the install records. Then it repairs the chosen
+// skills for those agents.
+func (s *session) offerSaved(stdout, stderr io.Writer, added []string) int {
+	statePath, state, code := loadRecords(stderr)
+	if code != 0 || len(state.Skills) == 0 {
+		return code
+	}
+	names := strings.Join(s.names(added), ", ")
+	fmt.Fprintln(stdout)
+	choice, ok, err := askShare(fmt.Sprintf("Give %s your saved skills?", names))
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot ask about your saved skills: %v\n", err)
+		return 1
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "Canceled. Your saved skills did not change.")
+		return 0
+	}
+
+	var chosen []store.SkillRecord
+	switch choice {
+	case shareAll:
+		chosen = state.Skills
+	case shareSome:
+		options := make([]skillOption, len(state.Skills))
+		for i, r := range state.Skills {
+			options[i] = skillOption{ID: strconv.Itoa(i), Label: fmt.Sprintf("%s  %s  %s", clean(r.Name), clean(r.Hash[:min(12, len(r.Hash))]), clean(short(s.home, r.Source)))}
+		}
+		check := func(ids []string) error {
+			var picked []string
+			for _, id := range ids {
+				i, err := strconv.Atoi(id)
+				if err != nil || i < 0 || i >= len(state.Skills) {
+					return fmt.Errorf("unknown entry %q", id)
+				}
+				name := state.Skills[i].Name
+				if slices.Contains(picked, name) {
+					return fmt.Errorf("choose one version of %s", clean(name))
+				}
+				picked = append(picked, name)
+			}
+			return nil
+		}
+		ids, ok, err := chooseList("Choose the skills for "+names, options, check)
+		if err != nil {
+			fmt.Fprintf(stderr, "skillparcel: cannot show the skill list: %v\n", err)
+			return 1
+		}
+		if !ok {
+			fmt.Fprintln(stdout, "Canceled. Your saved skills did not change.")
+			return 0
+		}
+		if err := check(ids); err != nil {
+			fmt.Fprintf(stderr, "skillparcel: %v. Your saved skills did not change.\n", err)
+			return 1
+		}
+		for i, r := range state.Skills {
+			if slices.Contains(ids, strconv.Itoa(i)) {
+				chosen = append(chosen, r)
+			}
+		}
+	}
+
+	if err := remember(statePath, chosen, added); err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot save your choice: %v\n", err)
+		return 1
+	}
+	if len(chosen) == 0 {
+		fmt.Fprintf(stdout, "Saved. Skillparcel gives %s none of your saved skills.\n", names)
+		return 0
+	}
+	fmt.Fprintf(stdout, "Saved. 'skillparcel sync' keeps the chosen skills for %s.\n", names)
+	// The records on disk now list the new agents.
+	if _, state, code = loadRecords(stderr); code != 0 {
+		return code
+	}
+	var latest []store.SkillRecord
+	for _, r := range state.Skills {
+		if slices.ContainsFunc(chosen, func(c store.SkillRecord) bool { return sameRecord(c, r) }) {
+			latest = append(latest, r)
+		}
+	}
+	return s.repair(stdout, stderr, statePath, latest, added)
+}
+
+// remember saves which records the agents in added should have: each
+// record in chosen gets them, and each other record loses them. Copies
+// on disk stay as they are. It reads the file again first, so it keeps
+// records that another run saved meanwhile.
+func remember(path string, chosen []store.SkillRecord, added []string) error {
+	state, err := store.LoadState(path)
+	if err != nil {
+		return err
+	}
+	for i := range state.Skills {
+		r := &state.Skills[i]
+		r.Agents = slices.DeleteFunc(r.Agents, func(id string) bool { return slices.Contains(added, id) })
+		if slices.ContainsFunc(chosen, func(c store.SkillRecord) bool { return sameRecord(c, *r) }) {
+			r.Agents = append(r.Agents, added...)
+		}
+	}
+	return store.SaveState(path, state)
+}
+
+// sameRecord reports whether a and b record one version of a skill from
+// one source.
+func sameRecord(a, b store.SkillRecord) bool {
+	return a.Name == b.Name && a.Source == b.Source && a.Hash == b.Hash
+}
