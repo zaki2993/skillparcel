@@ -337,6 +337,8 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 		fmt.Fprintf(stdout, "Reading %s at commit %s from GitHub...\n", e.Repo, e.Commit[:12])
 		root = filepath.Join(tmp, strconv.Itoa(len(roots)))
 		if err := github.Download(ctx, repo, e.Commit, root); err != nil {
+			// The next repository uses the same folder name.
+			os.RemoveAll(root)
 			return nil, err
 		}
 		roots[key] = root
@@ -359,13 +361,16 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 	if err := os.Rename(src, dir); err != nil {
 		return nil, fmt.Errorf("commit %s has no folder %s", e.Commit[:12], e.Path)
 	}
+	// Read keeps the files in memory. Put the folder back, so that other
+	// skills from this commit find their files.
+	defer os.Rename(dir, src)
 	skill, err := skills.Read(dir)
 	if err != nil {
 		reason, _, _ := strings.Cut(err.Error(), "\n")
 		return nil, errors.New(reason)
 	}
 	if skill.Hash != e.Hash {
-		return nil, fmt.Errorf("the files at commit %s differ from the reviewed files", e.Commit[:12])
+		return nil, fmt.Errorf("the files at commit %s differ from the approved files", e.Commit[:12])
 	}
 	return skill, nil
 }

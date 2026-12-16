@@ -25,7 +25,7 @@ func TestRun(t *testing.T) {
 		{"help with extra word", []string{"--help", "add"}, 0, helpText, ""},
 		{"short help before unknown flag", []string{"-h", "--bogus"}, 0, helpText, ""},
 		{"unknown flag", []string{"--bogus"}, 2, "", "flag provided but not defined: -bogus"},
-		{"unknown command", []string{"sync"}, 2, "", `unknown command "sync"`},
+		{"unknown command", []string{"upgrade"}, 2, "", `unknown command "upgrade"`},
 	}
 
 	for _, tt := range tests {

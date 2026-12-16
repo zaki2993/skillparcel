@@ -121,6 +121,29 @@ var askTask = func() (task string, ok bool, err error) {
 	return strings.TrimSpace(task), ok, err
 }
 
+// The answers of askShare.
+const (
+	shareAll  = "all"
+	shareSome = "some"
+	shareNone = "none"
+)
+
+// askShare asks which saved skills new agents get: all, a selection, or
+// none. It returns the answer, or ok false if the user cancels.
+var askShare = func(question string) (choice string, ok bool, err error) {
+	field := huh.NewSelect[string]().
+		Title(question).
+		Description("Enter chooses. Esc cancels.").
+		Options(
+			huh.NewOption("All saved skills", shareAll),
+			huh.NewOption("Choose skills", shareSome),
+			huh.NewOption("None", shareNone),
+		).
+		Value(&choice)
+	ok, err = runField(field)
+	return choice, ok, err
+}
+
 // confirm asks a yes or no question. action is the label of the yes button.
 // It returns false if the user picks Cancel or cancels with Esc.
 var confirm = func(question, action string) (bool, error) {

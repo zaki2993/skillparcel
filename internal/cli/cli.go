@@ -28,6 +28,7 @@ Commands:
   import           Share skills from your agents' folders with your other agents.
   list             Show your skills and what each agent can use.
   remove [name]    Remove skills and the unchanged copies Skillparcel made.
+  sync             Repair absent copies of your saved skills.
 
 Flags:
   -h, --help       Show this help.
@@ -65,6 +66,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runList(fs.Args()[1:], stdout, stderr)
 		case "remove":
 			return runRemove(fs.Args()[1:], stdout, stderr)
+		case "sync":
+			return runSync(fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}
@@ -86,7 +89,7 @@ func runMenu(stdout, stderr io.Writer) int {
 	}
 	if !s.chosen() {
 		fmt.Fprintln(stdout, "Welcome to Skillparcel. Choose the agents that should get your skills.")
-		if saved, code := s.changeAgents(stdout, stderr); !saved {
+		if saved, code := s.changeAgents(stdout, stderr); !saved || code != 0 {
 			return code
 		}
 	}

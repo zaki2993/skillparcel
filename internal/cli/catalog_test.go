@@ -199,7 +199,7 @@ func TestBrowseRefusesOtherFiles(t *testing.T) {
 	asked := fakeConfirm(t, true)
 
 	code, _, errOut := runCmd(t, "add")
-	if code != 1 || !strings.Contains(errOut, "cannot get alpha: the files at commit 111111111111 differ from the reviewed files. Nothing was installed.") {
+	if code != 1 || !strings.Contains(errOut, "cannot get alpha: the files at commit 111111111111 differ from the approved files. Nothing was installed.") {
 		t.Errorf("exit code = %d, stderr = %q", code, errOut)
 	}
 	if *asked != 0 || exists(filepath.Join(home, ".agents", "skills", "alpha")) || exists(cacheDir(t)) {

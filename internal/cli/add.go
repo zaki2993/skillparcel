@@ -279,7 +279,11 @@ func (s *session) writePreview(stdout io.Writer, skill *skills.Skill, plans []pl
 	if total := countFiles(skill); shown < total {
 		fmt.Fprintf(stdout, "  ... and %d more files\n", total-shown)
 	}
+	s.writeDestinations(stdout, plans)
+}
 
+// writeDestinations shows where each copy goes and for which agents.
+func (s *session) writeDestinations(stdout io.Writer, plans []plan) {
 	fmt.Fprintln(stdout, "\nDestinations:")
 	for _, p := range plans {
 		var status string

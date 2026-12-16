@@ -22,7 +22,8 @@ const agentsHelpText = `Usage:
   skillparcel agents
 
 Choose the agents that get your skills. Skillparcel saves your choice.
-Removing an agent from the list deletes no files.
+Removing an agent from the list deletes no files. When you add an agent,
+choose which of your saved skills it gets: all, a selection, or none.
 
 Without a terminal, show each agent, whether it is installed, the folder
 where Skillparcel will install its skills, and your saved choice.
@@ -171,16 +172,24 @@ func (s *session) changeAgents(stdout, stderr io.Writer) (saved bool, code int) 
 		return false, 1
 	}
 
-	var removed []string
+	var removed, added []string
 	for _, id := range s.config.Agents {
 		if !slices.Contains(config.Agents, id) {
 			removed = append(removed, id)
+		}
+	}
+	for _, id := range config.Agents {
+		if !slices.Contains(s.config.Agents, id) {
+			added = append(added, id)
 		}
 	}
 	s.config = config
 	fmt.Fprintf(stdout, "Saved. Your agents: %s\n", strings.Join(s.names(config.Agents), ", "))
 	if names := s.names(removed); len(names) > 0 {
 		fmt.Fprintf(stdout, "Skillparcel deleted no files. Skills already installed for %s stay in place.\n", strings.Join(names, ", "))
+	}
+	if len(added) > 0 {
+		return true, s.offerSaved(stdout, stderr, added)
 	}
 	return true, 0
 }
