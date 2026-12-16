@@ -140,9 +140,12 @@ func TestSyncReportsSourceProblems(t *testing.T) {
 		t.Errorf("changed source: exit code = %d, want 1 and %q in:\n%s", code, want, out)
 	}
 	os.RemoveAll(dir)
-	code, out, _ = runCmd(t, "sync")
+	code, out, errOut := runCmd(t, "sync")
 	if want := "Cannot repair demo for Claude Code: cannot read the source:"; code != 1 || !strings.Contains(out, want) {
 		t.Errorf("missing source: exit code = %d, want 1 and %q in:\n%s", code, want, out)
+	}
+	if want := "then run 'skillparcel sync'"; !strings.Contains(errOut, want) {
+		t.Errorf("missing source: stderr = %q, want %q", errOut, want)
 	}
 	if exists(claude) {
 		t.Error("sync installed a copy without the approved files")

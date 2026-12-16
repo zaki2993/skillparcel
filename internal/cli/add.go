@@ -133,14 +133,18 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	if newCopies == 0 {
 		// Nothing to write in skill folders. If the user approved this version
 		// before, update its record, for example for an agent that reads an
-		// existing copy. Never add a record without approval.
-		results, _ := s.apply(io.Discard, skill, plans)
-		if err := saveResults(statePath, skill, plans, results, false); err != nil {
-			fmt.Fprintf(stderr, "skillparcel: cannot save the install records: %v\n", err)
-			return 1
+		// existing copy. Never add a record without approval, and change
+		// none without a terminal.
+		if interactive() {
+			results, _ := s.apply(io.Discard, skill, plans)
+			if err := saveResults(statePath, skill, plans, results, false); err != nil {
+				fmt.Fprintf(stderr, "skillparcel: cannot save the install records: %v\n", err)
+				return 1
+			}
 		}
 		fmt.Fprintln(stdout, "\nNothing to install.")
 		if blocked > 0 {
+			fmt.Fprintln(stderr, "skillparcel: some agents did not get the skill. Fix the problems above, then run the same add command again.")
 			return 1
 		}
 		return 0
@@ -166,6 +170,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if failed {
+		fmt.Fprintln(stderr, "skillparcel: some agents did not get the skill. Fix the problems above, then run the same add command again.")
 		return 1
 	}
 	return 0

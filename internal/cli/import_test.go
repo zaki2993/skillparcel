@@ -129,10 +129,10 @@ func TestImportNoAgentGetsIt(t *testing.T) {
 	fakeConfirm(t, true)
 	fakeImports(t, pickPath("~/.pi/agent/skills/demo"))
 
-	code, out, _ := runCmd(t, "import")
+	code, out, errOut := runCmd(t, "import")
 	if code != 1 || !strings.Contains(out, "No agent got demo, so Skillparcel did not record it.") ||
-		strings.Contains(out, "Added demo") {
-		t.Errorf("exit code = %d, output:\n%s", code, out)
+		strings.Contains(out, "Added demo") || !strings.Contains(errOut, "Fix the problems above, then try again.") {
+		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
 	if code, out, _ := runCmd(t, "list"); code != 0 || !strings.Contains(out, "has not installed any skills") {
 		t.Errorf("list: exit code = %d, output:\n%s", code, out)

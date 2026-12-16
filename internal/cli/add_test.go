@@ -156,9 +156,9 @@ func TestAddConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, out, _ := runAddCmd(t, skillDir(t, "demo"))
-	if code != 1 {
-		t.Errorf("exit code = %d, want 1", code)
+	code, out, errOut := runAddCmd(t, skillDir(t, "demo"))
+	if code != 1 || !strings.Contains(errOut, "Fix the problems above, then run the same add command again.") {
+		t.Errorf("exit code = %d, want 1, stderr = %q", code, errOut)
 	}
 	if !strings.Contains(out, "Skipped Claude Code: a different copy of demo is already there") {
 		t.Errorf("output has no skip reason:\n%s", out)
@@ -259,7 +259,8 @@ func TestAddArguments(t *testing.T) {
 	}
 }
 
-// A new agent that reads an existing copy gets a record without a question.
+// A new agent that reads an existing copy gets a record without a question,
+// but only in a terminal.
 func TestAddRecordsAgentOfExistingCopy(t *testing.T) {
 	newHome(t)
 	saveAgents(t, "codex")
@@ -269,6 +270,14 @@ func TestAddRecordsAgentOfExistingCopy(t *testing.T) {
 		t.Fatalf("first add: exit code = %d, stderr = %q", code, errOut)
 	}
 	saveAgents(t, "codex", "pi")
+	interactive = func() bool { return false }
+	if code, _, errOut := runAddCmd(t, dir); code != 0 {
+		t.Errorf("add without a terminal: exit code = %d, stderr = %q", code, errOut)
+	}
+	if state, _ := loadState(t); len(state.Skills[0].Agents) != 1 {
+		t.Errorf("add without a terminal changed the record: %+v", state.Skills[0])
+	}
+	interactive = func() bool { return true }
 	code, out, _ := runAddCmd(t, dir)
 	if code != 0 || !strings.Contains(out, "Nothing to install.") || *asked != 1 {
 		t.Errorf("second add: exit code = %d, asked %d times, output:\n%s", code, *asked, out)
@@ -310,9 +319,9 @@ func TestAddNothingNewWritesNoRecord(t *testing.T) {
 	if err := os.MkdirAll(theirs, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ := runAddCmd(t, skillDir(t, "demo"))
-	if code != 1 || !strings.Contains(out, "Nothing to install.") {
-		t.Errorf("exit code = %d, output:\n%s", code, out)
+	code, out, errOut := runAddCmd(t, skillDir(t, "demo"))
+	if code != 1 || !strings.Contains(out, "Nothing to install.") || !strings.Contains(errOut, "then run the same add command again") {
+		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
 	if _, found := loadState(t); found {
 		t.Error("add wrote state.json without an approved install")

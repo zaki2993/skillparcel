@@ -184,6 +184,7 @@ func (s *session) repair(stdout, stderr io.Writer, statePath string, records []s
 	}
 	if len(list) == 0 {
 		fmt.Fprintln(stdout, "Nothing was repaired.")
+		fmt.Fprintln(stderr, "skillparcel: some agents still lack their skills. Fix the problems above, then run 'skillparcel sync'.")
 		return 1
 	}
 	fmt.Fprintln(stdout)
@@ -216,6 +217,7 @@ func (s *session) repair(stdout, stderr io.Writer, statePath string, records []s
 		})
 		if changed {
 			fmt.Fprintf(stdout, "Skipped %s: another Skillparcel run changed its record meanwhile.\n", clean(skill.Name))
+			failed = true
 			continue
 		}
 		results, f := s.apply(stdout, skill, plans[i])
@@ -437,7 +439,7 @@ func (s *session) offerSaved(stdout, stderr io.Writer, added []string) int {
 			}
 			return nil
 		}
-		ids, ok, err := chooseList("Choose the skills for "+names, options, check)
+		ids, ok, err := chooseList("Choose the skills to share", options, check)
 		if err != nil {
 			fmt.Fprintf(stderr, "skillparcel: cannot show the skill list: %v\n", err)
 			return 1

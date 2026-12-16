@@ -308,7 +308,7 @@ func TestRemoveCannotDelete(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(shared, 0o755) })
 
 	code, out, errOut := runCmd(t, "remove", "demo")
-	if code != 1 || !strings.Contains(out, "Could not delete ~/.agents/skills/demo: ") || !strings.Contains(errOut, "could not delete every copy") {
+	if code != 1 || !strings.Contains(out, "Could not delete ~/.agents/skills/demo for Codex: ") || !strings.Contains(errOut, "could not delete every copy") {
 		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
 	if !exists(filepath.Join(shared, "demo", "SKILL.md")) {
