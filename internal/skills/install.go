@@ -234,7 +234,7 @@ type Found struct {
 }
 
 // Scan reads each entry in folders as a skill. It skips hidden entries,
-// files, and missing folders, and reports each real folder once. A link
+// files, and missing folders, and reports each entry once. A link entry
 // gets an error, because Skillparcel copies only real folders.
 func Scan(folders []string) []Found {
 	var found []Found
@@ -247,20 +247,28 @@ func Scan(folders []string) []Found {
 			found = append(found, Found{Path: folder, Real: folder, Err: err})
 			continue
 		}
+		// A linked skills folder can show one entry twice. Compare the
+		// entries themselves, so a link entry cannot hide the folder it
+		// leads to.
+		realFolder, err := filepath.EvalSymlinks(folder)
+		if err != nil {
+			realFolder = folder
+		}
 		for _, e := range entries {
 			if strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
+			entry := filepath.Join(realFolder, e.Name())
+			if slices.Contains(seen, entry) {
+				continue
+			}
+			seen = append(seen, entry)
 			path := filepath.Join(folder, e.Name())
 			real, err := filepath.EvalSymlinks(path)
 			if err != nil {
 				found = append(found, Found{Path: path, Real: path, Err: err})
 				continue
 			}
-			if slices.Contains(seen, real) {
-				continue
-			}
-			seen = append(seen, real)
 			switch {
 			case e.Type()&fs.ModeSymlink != 0:
 				found = append(found, Found{Path: path, Real: real, Err: errors.New("it is a link, not a real folder")})

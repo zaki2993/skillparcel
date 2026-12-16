@@ -142,12 +142,17 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	failed := false
 	for i, c := range picked {
 		results, f := s.apply(stdout, c.skill, allPlans[i])
+		failed = failed || f
+		// A record without any copy would only list skips.
+		if !slices.ContainsFunc(results, func(r store.Result) bool { return r.Installed }) {
+			fmt.Fprintf(stdout, "No agent got %s, so Skillparcel did not record it.\n", clean(c.skill.Name))
+			continue
+		}
 		if err := saveResults(statePath, c.skill, allPlans[i], results, true); err != nil {
 			fmt.Fprintf(stderr, "skillparcel: the files are in place, but Skillparcel cannot save its install records: %v\n", err)
 			return 1
 		}
 		fmt.Fprintf(stdout, "Added %s to Skillparcel's records.\n", clean(c.skill.Name))
-		failed = failed || f
 	}
 	if failed {
 		return 1

@@ -119,6 +119,26 @@ func TestImportDifferentVersions(t *testing.T) {
 	}
 }
 
+// A version that no agent gets is not recorded.
+func TestImportNoAgentGetsIt(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "claude", "pi")
+	saveAgents(t, "claude")
+	putSkill(t, filepath.Join(home, ".claude", "skills"), "demo", "")
+	putSkill(t, filepath.Join(home, ".pi", "agent", "skills"), "demo", "pi notes")
+	fakeConfirm(t, true)
+	fakeImports(t, pickPath("~/.pi/agent/skills/demo"))
+
+	code, out, _ := runCmd(t, "import")
+	if code != 1 || !strings.Contains(out, "No agent got demo, so Skillparcel did not record it.") ||
+		strings.Contains(out, "Added demo") {
+		t.Errorf("exit code = %d, output:\n%s", code, out)
+	}
+	if code, out, _ := runCmd(t, "list"); code != 0 || !strings.Contains(out, "has not installed any skills") {
+		t.Errorf("list: exit code = %d, output:\n%s", code, out)
+	}
+}
+
 // Copies that Skillparcel made, links, and folders without a valid skill
 // are not offered.
 func TestImportSkipsOwnedAndInvalid(t *testing.T) {

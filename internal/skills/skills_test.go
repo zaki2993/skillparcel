@@ -408,11 +408,12 @@ func TestScan(t *testing.T) {
 	}
 
 	found := Scan([]string{a, b, filepath.Join(root, "missing")})
-	if len(found) != 1 || found[0].Skill == nil || found[0].Path != filepath.Join(a, "demo") {
-		t.Fatalf("found = %+v, want only demo", found)
+	if len(found) != 2 || found[0].Skill == nil || found[0].Path != filepath.Join(a, "demo") ||
+		found[1].Path != filepath.Join(a, "link") || found[1].Err == nil {
+		t.Fatalf("found = %+v, want demo and the link error once", found)
 	}
 
-	// Seen first, the link is reported, and demo is not read twice.
+	// A link seen first is reported, and it does not hide the real folder.
 	if err := os.Mkdir(filepath.Join(root, "c"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +421,8 @@ func TestScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	found = Scan([]string{filepath.Join(root, "c"), a})
-	if len(found) != 1 || found[0].Err == nil || !strings.Contains(found[0].Err.Error(), "link") {
-		t.Errorf("found = %+v, want one link error", found)
+	if len(found) != 3 || found[0].Err == nil || !strings.Contains(found[0].Err.Error(), "link") ||
+		found[1].Skill == nil || found[1].Path != filepath.Join(a, "demo") {
+		t.Errorf("found = %+v, want the link error, then demo", found)
 	}
 }
