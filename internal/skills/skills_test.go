@@ -274,3 +274,114 @@ func TestWriteNewRefusesExistingFile(t *testing.T) {
 		t.Errorf("file = %q, want the first content", data)
 	}
 }
+
+func TestCompareAndRemove(t *testing.T) {
+	s, err := Read(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL, "scripts/x.sh": "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	dest := filepath.Join(folder, "demo")
+	if state, err := Compare(dest, s.Hash); state != Missing || err != nil {
+		t.Errorf("Compare before install = %v, %v, want Missing", state, err)
+	}
+	if err := Install(s, folder); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := Compare(dest, s.Hash); state != Same || err != nil {
+		t.Errorf("Compare after install = %v, %v, want Same", state, err)
+	}
+
+	// An edit makes the copy different, so Remove keeps it.
+	edited := filepath.Join(dest, "scripts", "x.sh")
+	if err := os.WriteFile(edited, []byte("my edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := Compare(dest, s.Hash); state != Changed {
+		t.Errorf("Compare after edit = %v, want Changed", state)
+	}
+	if err := Remove(dest, s.Hash, real); err == nil {
+		t.Error("Remove of an edited copy succeeded, want an error")
+	}
+	if data, _ := os.ReadFile(edited); string(data) != "my edit" {
+		t.Errorf("edited file = %q, want it unchanged", data)
+	}
+
+	// An unchanged copy goes, and no staging folder stays behind.
+	if err := os.WriteFile(edited, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(dest, s.Hash, real); err != nil {
+		t.Fatalf("Remove of an unchanged copy: %v", err)
+	}
+	if entries, _ := os.ReadDir(folder); len(entries) != 0 {
+		t.Errorf("folder has %d entries after Remove, want 0", len(entries))
+	}
+}
+
+func TestRemoveRefusesLink(t *testing.T) {
+	s, err := Read(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "demo")
+	if err := os.Symlink(s.Source, dest); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := Compare(dest, s.Hash); state != Link {
+		t.Errorf("Compare of a link = %v, want Link", state)
+	}
+	if err := Remove(dest, s.Hash, s.Source); err == nil {
+		t.Error("Remove of a link succeeded, want an error")
+	}
+	if !fileExists(filepath.Join(s.Source, "SKILL.md")) || !fileExists(dest) {
+		t.Error("Remove changed the link or its target")
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestRemoveMissingCopy(t *testing.T) {
+	if err := Remove(filepath.Join(t.TempDir(), "demo"), "x", ""); err != nil {
+		t.Errorf("Remove of a missing copy = %v, want nil", err)
+	}
+}
+
+// A skills folder that became a link leads to a copy that the user did not
+// approve. Remove keeps it, even if its content matches.
+func TestRemoveRefusesOtherRealPath(t *testing.T) {
+	s, err := Read(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	approved, theirs := filepath.Join(root, "skills"), filepath.Join(root, "theirs")
+	for _, folder := range []string{approved, theirs} {
+		if err := Install(s, folder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(approved, "demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(approved, approved+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(theirs, approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(filepath.Join(approved, "demo"), s.Hash, real); err == nil {
+		t.Error("Remove through a new link succeeded, want an error")
+	}
+	if !fileExists(filepath.Join(theirs, "demo", "SKILL.md")) {
+		t.Error("Remove deleted a copy that the user did not approve")
+	}
+}

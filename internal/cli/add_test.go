@@ -35,7 +35,7 @@ func fakeConfirm(t *testing.T, answer bool) *int {
 	t.Cleanup(func() { interactive, confirm = oldInteractive, oldConfirm })
 	interactive = func() bool { return true }
 	asked := 0
-	confirm = func(string) (bool, error) {
+	confirm = func(string, string) (bool, error) {
 		asked++
 		return answer, nil
 	}

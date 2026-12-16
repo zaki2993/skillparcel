@@ -146,3 +146,80 @@ func writeNew(path string, data []byte, mode fs.FileMode) error {
 	}
 	return f.Close()
 }
+
+// CopyState tells how a copy on disk compares with an approved version.
+type CopyState int
+
+const (
+	Missing CopyState = iota // Nothing is at the path.
+	Same                     // The full folder matches the approved version.
+	Changed                  // The folder differs, for example after a local edit.
+	Link                     // A link is at the path. Skillparcel does not follow it.
+)
+
+// Compare reads the full folder at dest and compares it with the version
+// whose hash is want. An error means that Skillparcel cannot tell.
+func Compare(dest, want string) (CopyState, error) {
+	info, err := os.Lstat(dest)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Missing, nil
+	} else if err != nil {
+		return Changed, err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return Link, nil
+	}
+	if !info.IsDir() {
+		return Changed, nil
+	}
+	files, err := readTree(dest)
+	if err != nil {
+		return Changed, err
+	}
+	if hash(files) != want {
+		return Changed, nil
+	}
+	return Same, nil
+}
+
+// Remove deletes the copy at dest if the full folder still matches the
+// version whose hash is want. It first moves the copy into a hidden folder
+// beside it and checks it again there. A copy that changed goes back
+// to its place, so a late edit is never lost. A missing copy is no error.
+// real is the real path of the copy that the user approved. If a link now
+// leads dest to another folder, Remove keeps that folder.
+func Remove(dest, want, real string) error {
+	state, err := Compare(dest, want)
+	if err != nil {
+		return err
+	}
+	if state == Missing {
+		return nil // Already gone, for example through a second path to the folder.
+	}
+	if state != Same {
+		return errors.New("the copy changed after the preview. Skillparcel left it unchanged")
+	}
+	if now, err := filepath.EvalSymlinks(dest); err != nil || now != real {
+		return errors.New("a link now leads to another folder. Skillparcel left it unchanged")
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dest), ".skillparcel-remove-*")
+	if err != nil {
+		return err
+	}
+	moved := filepath.Join(tmp, filepath.Base(dest))
+	if err := os.Rename(dest, moved); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if state, err := Compare(moved, want); err != nil || state != Same {
+		if err := os.Rename(moved, dest); err != nil {
+			return fmt.Errorf("the copy changed during the removal. Skillparcel kept it at %s", moved)
+		}
+		os.Remove(tmp)
+		return errors.New("the copy changed after the preview. Skillparcel left it unchanged")
+	}
+	if err := os.RemoveAll(tmp); err != nil {
+		return fmt.Errorf("cannot delete every file: %v. The rest is in %s", err, tmp)
+	}
+	return nil
+}

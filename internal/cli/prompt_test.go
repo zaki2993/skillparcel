@@ -31,7 +31,11 @@ func fakeTerminal(t *testing.T, choose func([]agentOption) ([]string, bool, erro
 // newHome sets an empty home and config folder and returns the home path.
 func newHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	// Use the real path. On macOS the temp folder is behind a link.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("PI_CODING_AGENT_DIR", "")

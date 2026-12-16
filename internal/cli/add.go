@@ -131,7 +131,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout)
-	ok, err := confirm(fmt.Sprintf("Install %s?", skill.Name))
+	ok, err := confirm(fmt.Sprintf("Install %s?", skill.Name), "Install")
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot ask for your approval: %v\nNothing was installed.\n", err)
 		return 1
@@ -265,9 +265,16 @@ func saveResults(path string, skill *skills.Skill, plans []plan, results []store
 		return nil
 	}
 	for i, p := range plans {
-		// Only a copy that this run made belongs to Skillparcel.
-		if p.status == skills.New && results[i].Installed && !slices.Contains(record.Owned, p.dest) {
-			record.Owned = append(record.Owned, p.dest)
+		// Only a copy that this run made belongs to Skillparcel. Save its
+		// real path, so a link added later cannot lead remove elsewhere.
+		if p.status == skills.New && results[i].Installed {
+			owned := p.dest
+			if real, err := filepath.EvalSymlinks(p.dest); err == nil {
+				owned = real
+			}
+			if !slices.Contains(record.Owned, owned) {
+				record.Owned = append(record.Owned, owned)
+			}
 		}
 		for _, a := range p.target.Agents {
 			if !slices.Contains(record.Agents, a.Command) {
