@@ -49,8 +49,10 @@ func fakeGitHub(t *testing.T, head *string, zips map[string][]byte) (fetched *[]
 	t.Helper()
 	fetched = new([]string)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// GitHub names ignore case.
+		r.URL.Path = strings.ToLower(r.URL.Path)
 		switch {
-		case r.URL.Path == "/repos/o/r/commits/HEAD":
+		case r.URL.Path == "/repos/o/r/commits/head":
 			w.Write([]byte(*head))
 		case strings.HasPrefix(r.URL.Path, "/repos/o/r/zipball/"):
 			sha := strings.TrimPrefix(r.URL.Path, "/repos/o/r/zipball/")
@@ -144,11 +146,12 @@ func TestAddRepoInstallsApprovedVersion(t *testing.T) {
 		t.Errorf("records = %+v", state.Skills)
 	}
 
-	// A later commit with the same files updates the records. It adds none.
+	// A later commit with the same files updates the records. It adds none,
+	// also if the user writes the name in other case.
 	zips[sha3] = repoZip(t, "3", v1)
 	head = sha3
 	confirm = func(string, string) (bool, error) { return true, nil }
-	if code, out, errOut := runCmd(t, "add", "o/r"); code != 0 {
+	if code, out, errOut := runCmd(t, "add", "O/R"); code != 0 {
 		t.Fatalf("second add: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
 	state, _ = loadState(t)

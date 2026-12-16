@@ -440,9 +440,13 @@ func TestFind(t *testing.T) {
 		found[2].Path != "c" || found[2].Err == nil {
 		t.Errorf("found = %+v", found)
 	}
-	if Name(filepath.Join(root, "a")) != "a" || Name(filepath.Join(root, "c")) != "" {
+	if err := os.Symlink(filepath.Join(root, "a", "SKILL.md"), filepath.Join(root, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if Name(filepath.Join(root, "a")) != "a" || Name(filepath.Join(root, "c")) != "" || Name(root) != "" {
 		t.Error("Name returned a wrong name")
 	}
+	os.Remove(filepath.Join(root, "SKILL.md"))
 
 	old := maxFound
 	t.Cleanup(func() { maxFound = old })

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -118,7 +119,17 @@ func Read(dir string) (*Skill, error) {
 
 // Name returns the valid name in dir/SKILL.md, or "" if it has none.
 func Name(dir string) string {
-	data, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	path := filepath.Join(dir, "SKILL.md")
+	// Read only a real file, and only its start, where the header is.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
 	if err != nil {
 		return ""
 	}

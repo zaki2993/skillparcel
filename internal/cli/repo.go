@@ -60,9 +60,17 @@ func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo githu
 		}
 	}
 
+	found := skills.Find(root)
+	// The prompts handle Ctrl+C themselves, and an install must not stop
+	// halfway, so stop catching signals here.
+	if ctx.Err() != nil {
+		return canceled()
+	}
+	stop()
+
 	var list []*skills.Skill
 	var labels, wheres, skipped []string
-	for _, f := range skills.Find(root) {
+	for _, f := range found {
 		where := f.Path
 		if where == "." {
 			where = "(top folder)"
@@ -74,7 +82,8 @@ func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo githu
 		}
 		// The source stays the same across commits, so a later install of
 		// the same version updates its record.
-		f.Skill.Source = repo.URL()
+		// GitHub names ignore case, so the source does too.
+		f.Skill.Source = strings.ToLower(repo.URL())
 		if f.Path != "." {
 			parts := strings.Split(f.Path, "/")
 			for i, p := range parts {
