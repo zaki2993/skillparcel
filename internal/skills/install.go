@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 )
@@ -222,4 +223,52 @@ func Remove(dest, want, real string) error {
 		return fmt.Errorf("cannot delete every file: %v. The rest is in %s", err, tmp)
 	}
 	return nil
+}
+
+// Found is one entry that Scan found in a skills folder.
+type Found struct {
+	Path  string // The entry in the skills folder.
+	Real  string // Path with links resolved.
+	Skill *Skill // Nil if Err is set.
+	Err   error
+}
+
+// Scan reads each entry in folders as a skill. It skips hidden entries,
+// files, and missing folders, and reports each real folder once. A link
+// gets an error, because Skillparcel copies only real folders.
+func Scan(folders []string) []Found {
+	var found []Found
+	var seen []string
+	for _, folder := range folders {
+		entries, err := os.ReadDir(folder)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			found = append(found, Found{Path: folder, Real: folder, Err: err})
+			continue
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			path := filepath.Join(folder, e.Name())
+			real, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				found = append(found, Found{Path: path, Real: path, Err: err})
+				continue
+			}
+			if slices.Contains(seen, real) {
+				continue
+			}
+			seen = append(seen, real)
+			switch {
+			case e.Type()&fs.ModeSymlink != 0:
+				found = append(found, Found{Path: path, Real: real, Err: errors.New("it is a link, not a real folder")})
+			case e.IsDir():
+				skill, err := Read(path)
+				found = append(found, Found{Path: path, Real: real, Skill: skill, Err: err})
+			}
+		}
+	}
+	return found
 }

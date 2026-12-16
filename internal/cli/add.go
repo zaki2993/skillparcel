@@ -86,29 +86,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var selected []agents.Agent
-	for _, a := range s.all {
-		if slices.Contains(s.config.Agents, a.Command) {
-			selected = append(selected, a)
-		}
-	}
-	var plans []plan
-	newCopies, blocked := 0, 0
-	exists := func(folder string) bool {
-		_, err := os.Lstat(filepath.Join(folder, skill.Name))
-		return err == nil
-	}
-	for _, t := range skills.Targets(selected, s.all, exists) {
-		status, reason := skills.Check(skill, t.Folder)
-		plans = append(plans, plan{t, filepath.Join(t.Folder, skill.Name), status, reason})
-		switch status {
-		case skills.New:
-			newCopies++
-		case skills.Blocked:
-			blocked++
-		}
-	}
-
+	plans, newCopies, blocked := s.plans(skill)
 	s.writePreview(stdout, skill, plans)
 
 	if newCopies == 0 {
@@ -150,6 +128,32 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// plans returns the install step for each folder that gives the saved
+// agents a copy of skill, and counts the new and blocked copies.
+func (s *session) plans(skill *skills.Skill) (plans []plan, newCopies, blocked int) {
+	var selected []agents.Agent
+	for _, a := range s.all {
+		if slices.Contains(s.config.Agents, a.Command) {
+			selected = append(selected, a)
+		}
+	}
+	exists := func(folder string) bool {
+		_, err := os.Lstat(filepath.Join(folder, skill.Name))
+		return err == nil
+	}
+	for _, t := range skills.Targets(selected, s.all, exists) {
+		status, reason := skills.Check(skill, t.Folder)
+		plans = append(plans, plan{t, filepath.Join(t.Folder, skill.Name), status, reason})
+		switch status {
+		case skills.New:
+			newCopies++
+		case skills.Blocked:
+			blocked++
+		}
+	}
+	return plans, newCopies, blocked
 }
 
 // isPath reports whether arg is clearly a path and not a name to search for.

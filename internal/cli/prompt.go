@@ -115,3 +115,28 @@ func runField(field huh.Field) (ok bool, err error) {
 	}
 	return err == nil, err
 }
+
+// skillOption is one entry in the import list.
+type skillOption struct {
+	ID, Label string
+}
+
+// chooseImports shows the skills found in the agents' folders. It returns
+// the IDs of the selected entries, or ok false if the user cancels. check
+// rejects a selection that cannot work.
+var chooseImports = func(options []skillOption, check func(ids []string) error) (ids []string, ok bool, err error) {
+	opts := make([]huh.Option[string], len(options))
+	for i, o := range options {
+		opts[i] = huh.NewOption(o.Label, o.ID)
+	}
+	field := huh.NewMultiSelect[string]().
+		Title("Choose the skills to import").
+		Description("Space selects. Enter continues. Esc cancels.").
+		Options(opts...).
+		Value(&ids).
+		Filterable(false).
+		Height(min(len(options), 10) + 2). // Huh counts the title and description lines in the height.
+		Validate(check)
+	ok, err = runField(field)
+	return ids, ok, err
+}

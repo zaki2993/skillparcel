@@ -385,3 +385,42 @@ func TestRemoveRefusesOtherRealPath(t *testing.T) {
 		t.Error("Remove deleted a copy that the user did not approve")
 	}
 }
+
+// Scan skips hidden entries, files, and missing folders, reports links,
+// and reads a folder once even if two paths lead to it.
+func TestScan(t *testing.T) {
+	root := t.TempDir()
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	if err := os.MkdirAll(filepath.Join(a, ".hidden"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(a, "demo"), os.DirFS(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL}))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a, "file.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(a, "demo"), filepath.Join(a, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(a, b); err != nil {
+		t.Fatal(err)
+	}
+
+	found := Scan([]string{a, b, filepath.Join(root, "missing")})
+	if len(found) != 1 || found[0].Skill == nil || found[0].Path != filepath.Join(a, "demo") {
+		t.Fatalf("found = %+v, want only demo", found)
+	}
+
+	// Seen first, the link is reported, and demo is not read twice.
+	if err := os.Mkdir(filepath.Join(root, "c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(a, "demo"), filepath.Join(root, "c", "demo")); err != nil {
+		t.Fatal(err)
+	}
+	found = Scan([]string{filepath.Join(root, "c"), a})
+	if len(found) != 1 || found[0].Err == nil || !strings.Contains(found[0].Err.Error(), "link") {
+		t.Errorf("found = %+v, want one link error", found)
+	}
+}
