@@ -159,6 +159,7 @@ func (s *session) installAll(stdout, stderr io.Writer, statePath string, picked 
 	}
 
 	failed := false
+	s.recorded = nil
 	for i, skill := range picked {
 		results, f := s.apply(stdout, skill, allPlans[i])
 		failed = failed || f
@@ -171,6 +172,7 @@ func (s *session) installAll(stdout, stderr io.Writer, statePath string, picked 
 			fmt.Fprintf(stderr, "skillparcel: the files are in place, but Skillparcel cannot save its install records: %v\n", err)
 			return 1
 		}
+		s.recorded = append(s.recorded, skill)
 		fmt.Fprintf(stdout, "Added %s to Skillparcel's records.\n", clean(skill.Name))
 	}
 	if failed {

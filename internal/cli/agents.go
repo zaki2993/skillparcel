@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -62,6 +63,9 @@ type session struct {
 	detections []agents.Detection
 	configPath string
 	config     store.Config
+	// recorded lists the skills that the last installAll added to the
+	// install records.
+	recorded []*skills.Skill
 }
 
 func loadSession(stderr io.Writer) (*session, int) {

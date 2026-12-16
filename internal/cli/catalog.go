@@ -115,29 +115,21 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "skillparcel: cannot get %v. Nothing was installed.\n", err)
 		return 1
 	}
+	s.recorded = nil
 	code = s.installAll(stdout, stderr, statePath, list, "Skillparcel installs the reviewed files, from the commits shown above.", "Install")
-	saveCache(statePath, list)
+	saveCache(s.recorded)
 	return code
 }
 
-// saveCache keeps a copy of each skill that the user installed, so that a
-// later install needs no download. The cache holds only Skillparcel's
-// copies. A failed write costs only a later download.
-func saveCache(statePath string, list []*skills.Skill) {
+// saveCache keeps a copy of each skill that the user just installed, so
+// that a later install needs no download. The cache holds only
+// Skillparcel's copies. A failed write costs only a later download.
+func saveCache(list []*skills.Skill) {
 	cacheDir, err := store.CacheDir()
 	if err != nil {
 		return
 	}
-	state, err := store.LoadState(statePath)
-	if err != nil {
-		return
-	}
 	for _, skill := range list {
-		if !slices.ContainsFunc(state.Skills, func(r store.SkillRecord) bool {
-			return r.Name == skill.Name && r.Source == skill.Source && r.Hash == skill.Hash
-		}) {
-			continue // Canceled, or no copy was installed.
-		}
 		cached := filepath.Join(cacheDir, skill.Hash)
 		if readCache(cached, skill.Name, skill.Hash) != nil {
 			continue
@@ -188,7 +180,7 @@ func (s *session) have(e catalog.Entry, state store.State) string {
 	source := reviewedSource(e)
 	other := false
 	for _, r := range state.Skills {
-		if r.Name == e.Name && r.Source == source && copiesExist(r) {
+		if r.Name == e.Name && r.Source == source && copiesSame(r) {
 			if r.Hash == e.Hash {
 				return "installed"
 			}
@@ -208,20 +200,21 @@ func (s *session) have(e catalog.Entry, state store.State) string {
 	return ""
 }
 
-// copiesExist tells whether every recorded copy of r is still in place.
-func copiesExist(r store.SkillRecord) bool {
-	found := false
+// copiesSame tells whether every recorded copy of r still holds the files
+// of r. A missing, edited, or linked copy does not count.
+func copiesSame(r store.SkillRecord) bool {
+	paths := slices.Clone(r.Owned)
 	for _, res := range r.Results {
-		if !res.Installed {
-			continue
+		if res.Installed {
+			paths = append(paths, res.Path)
 		}
-		state, err := skills.Compare(res.Path, r.Hash)
-		if err != nil || state == skills.Missing || state == skills.Link {
+	}
+	for _, p := range paths {
+		if state, err := skills.Compare(p, r.Hash); err != nil || state != skills.Same {
 			return false
 		}
-		found = true
 	}
-	return found
+	return len(paths) > 0
 }
 
 // reviewedSource returns the source that the records keep for e. It is the
@@ -233,8 +226,8 @@ func reviewedSource(e catalog.Entry) string {
 
 // fetchReviewed returns the reviewed version of each entry. It uses the
 // cached copy if the cache holds the reviewed files. Otherwise it downloads
-// the reviewed commit, never a newer one, checks the files against the
-// reviewed hash, and saves a copy in the cache.
+// the reviewed commit, never a newer one, and checks the files against the
+// reviewed hash.
 func fetchReviewed(ctx context.Context, stdout io.Writer, entries []catalog.Entry) ([]*skills.Skill, error) {
 	cacheDir, err := store.CacheDir()
 	if err != nil {

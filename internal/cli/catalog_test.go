@@ -277,6 +277,16 @@ func TestBrowseCancelWritesNothing(t *testing.T) {
 	if exists(filepath.Join(home, ".cache", "skillparcel")) || exists(filepath.Join(home, ".agents", "skills", "alpha")) {
 		t.Error("a canceled install wrote files")
 	}
+	// The same holds when the records already have the skill.
+	fakeConfirm(t, true)
+	if code, out, errOut := runCmd(t, "add", "o/r"); code != 0 {
+		t.Fatalf("add o/r: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	fakeConfirm(t, false)
+	runCmd(t, "add")
+	if exists(filepath.Join(home, ".cache", "skillparcel")) {
+		t.Error("a canceled install wrote to the cache")
+	}
 }
 
 // A link in the archive cannot make Skillparcel move a folder of the user.
@@ -334,7 +344,12 @@ func TestBrowseMarksMissingCopies(t *testing.T) {
 	if _, out, _ := runCmd(t, "add"); !strings.Contains(out, "  alpha  (installed)\n") {
 		t.Errorf("alpha is not marked as installed:\n%s", out)
 	}
-	if err := os.RemoveAll(filepath.Join(home, ".agents", "skills", "alpha")); err != nil {
+	copy := filepath.Join(home, ".agents", "skills", "alpha")
+	writeFile(t, filepath.Join(copy, "SKILL.md"), skillMD("alpha", "edited"))
+	if _, out, _ := runCmd(t, "add"); !strings.Contains(out, "  alpha  (a skill with this name is in ~/.agents/skills)\n") {
+		t.Errorf("an edited copy is marked as installed:\n%s", out)
+	}
+	if err := os.RemoveAll(copy); err != nil {
 		t.Fatal(err)
 	}
 	if _, out, _ := runCmd(t, "add"); !strings.Contains(out, "  alpha\n") {
