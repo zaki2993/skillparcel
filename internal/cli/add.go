@@ -20,8 +20,14 @@ import (
 )
 
 const addHelpText = `Usage:
+  skillparcel add
   skillparcel add <folder>
   skillparcel add <owner/repo>
+
+Without an argument, browse the reviewed skills that come with Skillparcel.
+Choose a category and skills. Skillparcel installs the reviewed commit of
+each skill, even if its repository changes later. Without a terminal, it
+lists every category.
 
 Install a skill for your agents from a local folder or a public GitHub
 repository. Skillparcel checks the skill against the Agent Skills
@@ -34,7 +40,8 @@ Start a folder path with ./, ../, or /, for example: skillparcel add ./my-skill
 For a repository, give owner/repo or its https://github.com URL. Skillparcel
 reads the latest commit of the default branch, lists the skills in it, and
 lets you choose several. It installs the exact files that you saw, even if
-the repository changes meanwhile.
+the repository changes meanwhile. A skill from the catalog is labeled
+reviewed, or unreviewed if its files differ from the reviewed files.
 `
 
 // maxPreviewFiles limits the file list in the preview.
@@ -58,8 +65,11 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		}
 		return usageError(stderr, err.Error())
 	}
-	if fs.NArg() != 1 {
-		return usageError(stderr, "add needs one skill folder, for example: skillparcel add ./my-skill")
+	if fs.NArg() == 0 {
+		return runBrowse(stdout, stderr)
+	}
+	if fs.NArg() > 1 {
+		return usageError(stderr, "add takes one skill folder or repository, for example: skillparcel add ./my-skill")
 	}
 	dir := fs.Arg(0)
 	repo, isRepo := github.Parse(dir)

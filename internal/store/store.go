@@ -27,6 +27,17 @@ func ConfigPath() (string, error) {
 	return filepath.Join(dir, "skillparcel", "config.json"), nil
 }
 
+// CacheDir returns the skillparcel folder in the OS user cache folder. It
+// holds approved copies of skills in <sha256>/<name>. Its loss costs only a
+// new download.
+func CacheDir() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "skillparcel"), nil
+}
+
 // Load reads the config at path. found is false if the file does not exist.
 func Load(path string) (c Config, found bool, err error) {
 	data, err := os.ReadFile(path)

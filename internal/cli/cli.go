@@ -21,6 +21,7 @@ Usage:
 
 Commands:
   agents           Choose your agents, or show them without a terminal.
+  add              Browse the reviewed skills by category.
   add <folder>     Install a skill from a local folder for your agents.
   add <owner/repo> Install skills from a public GitHub repository.
   import           Share skills from your agents' folders with your other agents.
@@ -97,7 +98,13 @@ func runMenu(stdout, stderr io.Writer) int {
 		if !ok || choice == menuQuit {
 			return 0
 		}
-		if _, code := s.changeAgents(stdout, stderr); code != 0 {
+		code := 0
+		if choice == menuBrowse {
+			code = s.browse(stdout, stderr)
+		} else {
+			_, code = s.changeAgents(stdout, stderr)
+		}
+		if code != 0 {
 			return code
 		}
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -68,8 +67,13 @@ func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo githu
 	}
 	stop()
 
+	// A skill in the catalog is labeled reviewed only if it has the
+	// reviewed files.
+	cat, _ := loadCatalog()
+	lower := github.Repo{Owner: strings.ToLower(repo.Owner), Name: strings.ToLower(repo.Name)}
 	var list []*skills.Skill
-	var labels, wheres, skipped []string
+	var labels, wheres, reviews, skipped []string
+	unreviewed := false
 	for _, f := range found {
 		where := f.Path
 		if where == "." {
@@ -83,18 +87,20 @@ func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo githu
 		// The source stays the same across commits, so a later install of
 		// the same version updates its record.
 		// GitHub names ignore case, so the source does too.
-		f.Skill.Source = strings.ToLower(repo.URL())
-		if f.Path != "." {
-			parts := strings.Split(f.Path, "/")
-			for i, p := range parts {
-				parts[i] = url.PathEscape(p)
-			}
-			f.Skill.Source += "/tree/HEAD/" + strings.Join(parts, "/")
-		}
+		f.Skill.Source = lower.Tree("HEAD", f.Path)
 		f.Skill.Revision = sha
+		review := ""
+		if e, ok := cat.Find(repo.String(), f.Path); ok {
+			review = "reviewed"
+			if e.Hash != f.Skill.Hash {
+				review = "unreviewed version"
+				unreviewed = true
+			}
+		}
 		list = append(list, f.Skill)
 		wheres = append(wheres, where)
-		labels = append(labels, fmt.Sprintf("%s  %s", clean(f.Skill.Name), clean(where)))
+		reviews = append(reviews, review)
+		labels = append(labels, strings.TrimRight(fmt.Sprintf("%s  %s  %s", clean(f.Skill.Name), clean(where), review), " "))
 	}
 
 	fmt.Fprintf(stdout, "Repository:  %s\nCommit:      %s\n\n", repo.URL(), sha)
@@ -109,10 +115,16 @@ func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo githu
 		var buf bytes.Buffer
 		tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
 		for i, skill := range list {
-			fmt.Fprintf(tw, "  %s\t%s\n", clean(skill.Name), clean(wheres[i]))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", clean(skill.Name), clean(wheres[i]), reviews[i])
 		}
 		tw.Flush()
-		fmt.Fprint(stdout, buf.String())
+		// tabwriter pads the path column even when no label follows it.
+		for _, line := range strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n") {
+			fmt.Fprintln(stdout, strings.TrimRight(line, " "))
+		}
+		if unreviewed {
+			fmt.Fprintln(stdout, "An unreviewed version differs from the files in Skillparcel's catalog. Run 'skillparcel add' to install the reviewed version.")
+		}
 	}
 	if len(skipped) > 0 {
 		fmt.Fprintln(stdout, "\nNot valid skills:")

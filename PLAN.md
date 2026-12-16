@@ -137,9 +137,9 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 8. Curated catalog
 
-- [ ] Start with five reviewed skills per category. Show purpose, source, license, repository stars, review date, and why each fits.
-- [ ] Install the reviewed commit. Label other revisions as unreviewed. Mark skills the user already has.
-- [ ] Refresh dated star counts through a scheduled GitHub Actions job. Propose changes by pull request. Keep prior values if GitHub fails.
+- [x] Start with five reviewed skills per category. Show purpose, source, license, repository stars, review date, and why each fits.
+- [x] Install the reviewed commit. Label other revisions as unreviewed. Mark skills the user already has.
+- [x] Refresh dated star counts through a scheduled GitHub Actions job. Propose changes by pull request. Keep prior values if GitHub fails.
 
 Review [Frontend Design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md) and [Supabase Postgres Best Practices](https://github.com/supabase/agent-skills/blob/main/skills/supabase-postgres-best-practices/SKILL.md) as first candidates.
 
