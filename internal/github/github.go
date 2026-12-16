@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -47,6 +48,19 @@ func (r Repo) String() string { return r.Owner + "/" + r.Name }
 
 // URL returns the repository's web address.
 func (r Repo) URL() string { return "https://github.com/" + r.String() }
+
+// Tree returns the web address of the folder p at ref. For the top folder
+// ".", it returns the repository's address.
+func (r Repo) Tree(ref, p string) string {
+	if p == "." {
+		return r.URL()
+	}
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return r.URL() + "/tree/" + ref + "/" + strings.Join(parts, "/")
+}
 
 // Parse returns the repository in arg, which is owner/repo or the
 // repository's https://github.com URL. ok is false for any other text.

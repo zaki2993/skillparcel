@@ -221,9 +221,8 @@ func TestAddArguments(t *testing.T) {
 		code int
 		want string
 	}{
-		{[]string{"add"}, 2, "add needs one skill folder"},
 		{[]string{"add", "demo"}, 2, `Use ./demo`},
-		{[]string{"add", "./a", "./b"}, 2, "add needs one skill folder"},
+		{[]string{"add", "./a", "./b"}, 2, "add takes one skill folder or repository"},
 		{[]string{"add", "./demo"}, 1, "choose your agents first"},
 	}
 	for _, tt := range tests {

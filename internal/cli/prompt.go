@@ -51,6 +51,7 @@ var chooseAgents = func(options []agentOption) (ids []string, ok bool, err error
 }
 
 const (
+	menuBrowse = "browse"
 	menuAgents = "agents"
 	menuQuit   = "quit"
 )
@@ -62,6 +63,7 @@ var mainMenu = func(selected []string) (choice string, ok bool, err error) {
 		Title("Skillparcel").
 		Description("Your agents: "+strings.Join(selected, ", ")).
 		Options(
+			huh.NewOption("Browse skills", menuBrowse),
 			huh.NewOption("Change agents", menuAgents),
 			huh.NewOption("Quit", menuQuit),
 		).
@@ -88,6 +90,18 @@ var chooseSkills = func(names []string) (picked []string, ok bool, err error) {
 		})
 	ok, err = runField(field)
 	return picked, ok, err
+}
+
+// chooseCategory shows the catalog categories. It returns the chosen one,
+// or ok false if the user cancels.
+var chooseCategory = func(categories []string) (choice string, ok bool, err error) {
+	field := huh.NewSelect[string]().
+		Title("Choose a category").
+		Description("Enter opens it. Esc cancels.").
+		Options(huh.NewOptions(categories...)...).
+		Value(&choice)
+	ok, err = runField(field)
+	return choice, ok, err
 }
 
 // confirm asks a yes or no question. action is the label of the yes button.
