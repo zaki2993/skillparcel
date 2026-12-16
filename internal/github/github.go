@@ -189,6 +189,11 @@ func extract(data []byte, dest string) error {
 		if err != nil {
 			return err
 		}
+		// A link under another link could land outside dest. On a disk that
+		// ignores case, links D and d/x make the same path.
+		if underLink(dest, rel) {
+			return fmt.Errorf("the archive has a link inside a link %q", f.Name)
+		}
 		target := filepath.Join(dest, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -198,6 +203,21 @@ func extract(data []byte, dest string) error {
 		}
 	}
 	return nil
+}
+
+// underLink reports whether a folder between dest and rel is a link.
+func underLink(dest, rel string) bool {
+	dir := dest
+	for _, part := range strings.Split(path.Dir(rel), "/") {
+		if part == "." {
+			break
+		}
+		dir = filepath.Join(dir, part)
+		if info, err := os.Lstat(dir); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // writeFile writes the archive entry f to a new file at target. It writes

@@ -65,6 +65,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	repo, isRepo := github.Parse(dir)
 	if isPath(dir) {
 		isRepo = false
+	} else if _, err := os.Lstat(dir); err == nil && isRepo && !strings.HasPrefix(dir, "https://") {
+		return usageError(stderr, fmt.Sprintf("%q is a folder here and also names a GitHub repository. Use ./%s for the folder, or https://github.com/%s for the repository", dir, dir, dir))
 	} else if !isRepo {
 		return usageError(stderr, fmt.Sprintf("%q is not a folder path or a GitHub repository. Use ./%s for a folder in the current directory, or owner/repo for a repository", dir, dir))
 	}
@@ -180,6 +182,9 @@ func isPath(arg string) bool {
 func (s *session) writePreview(stdout io.Writer, skill *skills.Skill, plans []plan) {
 	fmt.Fprintf(stdout, "Skill:        %s\n", skill.Name)
 	fmt.Fprintf(stdout, "Source:       %s\n", clean(short(s.home, skill.Source)))
+	if skill.Revision != "" {
+		fmt.Fprintf(stdout, "Commit:       %s\n", skill.Revision)
+	}
 	fmt.Fprintf(stdout, "Version:      %s\n", skill.Hash[:12])
 	fmt.Fprintf(stdout, "Description:  %s\n", clean(skill.Description))
 
@@ -314,6 +319,9 @@ func findRecord(state *store.State, skill *skills.Skill, create bool) *store.Ski
 			if r.Results == nil {
 				state.Skills[i].Results = map[string]store.Result{}
 			}
+			if skill.Revision != "" {
+				state.Skills[i].Revision = skill.Revision
+			}
 			return &state.Skills[i]
 		}
 	}
@@ -321,10 +329,11 @@ func findRecord(state *store.State, skill *skills.Skill, create bool) *store.Ski
 		return nil
 	}
 	state.Skills = append(state.Skills, store.SkillRecord{
-		Name:    skill.Name,
-		Source:  skill.Source,
-		Hash:    skill.Hash,
-		Results: map[string]store.Result{},
+		Name:     skill.Name,
+		Source:   skill.Source,
+		Hash:     skill.Hash,
+		Revision: skill.Revision,
+		Results:  map[string]store.Result{},
 	})
 	return &state.Skills[len(state.Skills)-1]
 }

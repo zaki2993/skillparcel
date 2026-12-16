@@ -281,10 +281,14 @@ func Scan(folders []string) []Found {
 	return found
 }
 
+// maxFound limits the bytes of all skills that Find reads. Tests lower it.
+var maxFound = 200 << 20
+
 // Find reads each folder under root that holds a SKILL.md file. Path in
 // each result is relative to root, with forward slashes, and "." for root.
 func Find(root string) []Found {
 	var found []Found
+	total := 0
 	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			rel, _ := filepath.Rel(root, path)
@@ -300,6 +304,18 @@ func Find(root string) []Found {
 			return err
 		}
 		skill, err := Read(dir)
+		if skill != nil {
+			for _, f := range skill.Files {
+				total += len(f.Data)
+			}
+			// Nested skills hold the same files again. Stop before they fill
+			// the memory.
+			if total > maxFound {
+				err = fmt.Errorf("the skills hold more than %d MB in all, so Skillparcel stopped reading", maxFound>>20)
+				found = append(found, Found{Path: filepath.ToSlash(rel), Real: dir, Err: err})
+				return filepath.SkipAll
+			}
+		}
 		found = append(found, Found{Path: filepath.ToSlash(rel), Real: dir, Skill: skill, Err: err})
 		return nil
 	})

@@ -16,6 +16,7 @@ import (
 const (
 	sha1 = "1111111111111111111111111111111111111111"
 	sha2 = "2222222222222222222222222222222222222222"
+	sha3 = "3333333333333333333333333333333333333333"
 )
 
 // repoZip returns a GitHub-style archive that holds files under the top
@@ -94,7 +95,8 @@ func TestAddRepoInstallsApprovedVersion(t *testing.T) {
 		v2["skills/"+n+"/SKILL.md"] = skillMD(n, "v2")
 	}
 	head := sha1
-	fetched := fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", v1), sha2: repoZip(t, "2", v2)})
+	zips := map[string][]byte{sha1: repoZip(t, "1", v1), sha2: repoZip(t, "2", v2)}
+	fetched := fakeGitHub(t, &head, zips)
 	fakeImports(t, pickNames("beta", "delta"))
 	oldInteractive, oldConfirm := interactive, confirm
 	t.Cleanup(func() { interactive, confirm = oldInteractive, oldConfirm })
@@ -114,7 +116,7 @@ func TestAddRepoInstallsApprovedVersion(t *testing.T) {
 	for _, want := range []string{
 		"Commit:      " + sha1,
 		"  alpha    skills/alpha\n",
-		"Source:       https://github.com/o/r/tree/" + sha1 + "/skills/beta\n",
+		"Source:       https://github.com/o/r/tree/HEAD/skills/beta\nCommit:       " + sha1 + "\n",
 		"Added delta to Skillparcel's records.",
 	} {
 		if !strings.Contains(out, want) {
@@ -138,8 +140,20 @@ func TestAddRepoInstallsApprovedVersion(t *testing.T) {
 		}
 	}
 	state, _ := loadState(t)
-	if len(state.Skills) != 2 || len(state.Skills[0].Owned) != 2 {
+	if len(state.Skills) != 2 || len(state.Skills[0].Owned) != 2 || state.Skills[0].Revision != sha1 {
 		t.Errorf("records = %+v", state.Skills)
+	}
+
+	// A later commit with the same files updates the records. It adds none.
+	zips[sha3] = repoZip(t, "3", v1)
+	head = sha3
+	confirm = func(string, string) (bool, error) { return true, nil }
+	if code, out, errOut := runCmd(t, "add", "o/r"); code != 0 {
+		t.Fatalf("second add: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	state, _ = loadState(t)
+	if len(state.Skills) != 2 || len(state.Skills[1].Owned) != 2 || state.Skills[0].Revision != sha3 || state.Skills[1].Revision != sha3 {
+		t.Errorf("records after a later commit = %+v", state.Skills)
 	}
 }
 
@@ -151,22 +165,42 @@ func TestAddRepoListsSkills(t *testing.T) {
 	saveAgents(t, "codex")
 	head := sha1
 	fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", map[string]string{
-		"SKILL.md":            skillMD("r", "v1"),
-		"skills/bad/SKILL.md": skillMD("other", "v1"),
+		"SKILL.md":                 skillMD("top", "v1"),
+		"skills/bad/SKILL.md":      skillMD("other", "v1"),
+		"examples#1/demo/SKILL.md": skillMD("demo", "v1"),
 	})})
 
 	code, out, errOut := runCmd(t, "add", "o/r")
-	if code != 1 || !strings.Contains(out, "  r  (top folder)\n") ||
+	if code != 1 || !strings.Contains(out, "  top   (top folder)\n") ||
 		!strings.Contains(out, `skills/bad: the name "other" must match the folder name "bad"`) ||
 		!strings.Contains(errOut, "needs a terminal") {
 		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
-	if exists(filepath.Join(home, ".agents", "skills", "r")) {
+	if exists(filepath.Join(home, ".agents", "skills", "top")) {
 		t.Error("add installed without approval")
+	}
+
+	// The preview shows a source URL that opens the right folder.
+	fakeImports(t, pickNames("demo", "top"))
+	fakeConfirm(t, false)
+	code, out, _ = runCmd(t, "add", "o/r")
+	if code != 0 || !strings.Contains(out, "Source:       https://github.com/o/r/tree/HEAD/examples%231/demo\n") ||
+		!strings.Contains(out, "Source:       https://github.com/o/r\n") || !strings.Contains(out, "Canceled.") {
+		t.Errorf("preview: exit code = %d, output:\n%s", code, out)
 	}
 
 	code, _, errOut = runCmd(t, "add", "o/missing")
 	if code != 1 || !strings.Contains(errOut, "GitHub has no public repository o/missing. Nothing was installed.") {
 		t.Errorf("missing repository: exit code = %d, stderr = %q", code, errOut)
+	}
+
+	// A folder with the same name as a repository is not guessed.
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(filepath.Join("o", "r"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut = runCmd(t, "add", "o/r")
+	if code != 2 || !strings.Contains(errOut, "Use ./o/r for the folder, or https://github.com/o/r for the repository") {
+		t.Errorf("folder and repository: exit code = %d, stderr = %q", code, errOut)
 	}
 }

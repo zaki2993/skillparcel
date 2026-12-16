@@ -59,6 +59,8 @@ type SkillRecord struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
 	Hash   string `json:"hash"`
+	// Revision is the commit of a GitHub source, empty for a folder.
+	Revision string `json:"revision,omitempty"`
 	// Agents lists the agents that should have this skill.
 	Agents []string `json:"agents"`
 	// Owned lists the real paths of the folders where Skillparcel made the

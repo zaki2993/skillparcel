@@ -5,9 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/zaki2993/skillparcel/internal/github"
@@ -18,9 +21,19 @@ import (
 // repository to one commit and reads that commit's archive once, so the
 // user approves and gets the same files.
 func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo github.Repo) int {
-	ctx := context.Background()
+	// Catch a signal, so that the temporary folder is removed. The terminal
+	// prompts read Ctrl+C as a key.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	canceled := func() int {
+		fmt.Fprintln(stdout, "Canceled. Nothing was installed.")
+		return 0
+	}
 	fmt.Fprintf(stdout, "Reading %s from GitHub...\n", repo)
 	sha, err := github.Resolve(ctx, repo)
+	if ctx.Err() != nil {
+		return canceled()
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read %s: %v. Nothing was installed.\n", repo, err)
 		return 1
@@ -31,12 +44,20 @@ func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo githu
 		return 1
 	}
 	defer os.RemoveAll(tmp)
-	// A skill at the top of the repository takes the repository's name as
-	// its folder name.
 	root := filepath.Join(tmp, repo.Name)
-	if err := github.Download(ctx, repo, sha, root); err != nil {
+	err = github.Download(ctx, repo, sha, root)
+	if ctx.Err() != nil {
+		return canceled()
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read %s: %v. Nothing was installed.\n", repo, err)
 		return 1
+	}
+	// A skill at the top of the repository needs a folder with its own name.
+	if name := skills.Name(root); name != "" && name != repo.Name {
+		if err := os.Rename(root, filepath.Join(tmp, name)); err == nil {
+			root = filepath.Join(tmp, name)
+		}
 	}
 
 	var list []*skills.Skill
@@ -51,10 +72,17 @@ func (s *session) addRepo(stdout, stderr io.Writer, statePath string, repo githu
 			skipped = append(skipped, where+": "+reason)
 			continue
 		}
-		f.Skill.Source = repo.URL() + "/tree/" + sha
+		// The source stays the same across commits, so a later install of
+		// the same version updates its record.
+		f.Skill.Source = repo.URL()
 		if f.Path != "." {
-			f.Skill.Source += "/" + f.Path
+			parts := strings.Split(f.Path, "/")
+			for i, p := range parts {
+				parts[i] = url.PathEscape(p)
+			}
+			f.Skill.Source += "/tree/HEAD/" + strings.Join(parts, "/")
 		}
+		f.Skill.Revision = sha
 		list = append(list, f.Skill)
 		wheres = append(wheres, where)
 		labels = append(labels, fmt.Sprintf("%s  %s", clean(f.Skill.Name), clean(where)))

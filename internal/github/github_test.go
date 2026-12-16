@@ -105,6 +105,7 @@ func TestExtractRefusesUnsafeArchives(t *testing.T) {
 		"two top folders": {{name: "o-r-abc/a", data: "x"}, {name: "other/b", data: "x"}},
 		"same file twice": {{name: "o-r-abc/a", data: "x"}, {name: "o-r-abc/a", data: "y"}},
 		"file under link": {{name: "o-r-abc/d", data: "/tmp", mode: fs.ModeSymlink | 0o777}, {name: "o-r-abc/d", data: "x"}},
+		"link under link": {{name: "o-r-abc/d", data: "..", mode: fs.ModeSymlink | 0o777}, {name: "o-r-abc/d/evil", data: "x", mode: fs.ModeSymlink | 0o777}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
