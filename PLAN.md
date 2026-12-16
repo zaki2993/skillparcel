@@ -147,8 +147,8 @@ Review [Frontend Design](https://github.com/anthropics/skills/blob/main/skills/f
 
 ### 9. Search by task
 
-- [ ] Match words against names, tags, sample tasks, and descriptions. Rank by task fit, then editorial order.
-- [ ] Offer a separate sort by repository stars. If no skill fits, offer categories or a repository link.
+- [x] Match words against names, tags, sample tasks, and descriptions. Rank by task fit, then editorial order.
+- [x] Offer a separate sort by repository stars. If no skill fits, offer categories or a repository link.
 
 **Try it.** Search for "speed up Postgres queries" without a skill name. Verify useful results and a clear response to an unrelated query.
 

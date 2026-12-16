@@ -21,13 +21,18 @@ import (
 
 const addHelpText = `Usage:
   skillparcel add
+  skillparcel add [--sort stars] <task words>
   skillparcel add <folder>
   skillparcel add <owner/repo>
 
 Without an argument, browse the reviewed skills that come with Skillparcel.
-Choose a category and skills. Skillparcel installs the reviewed commit of
-each skill, even if its repository changes later. Without a terminal, it
-lists every category.
+Choose a category, or search by task, and choose skills. Skillparcel
+installs the reviewed commit of each skill, even if its repository changes
+later. Without a terminal, it lists every category.
+
+Describe a task to search the reviewed skills, for example:
+skillparcel add speed up Postgres queries. The best fit comes first. Use
+--sort stars to put the skills from the most starred repositories first.
 
 Install a skill for your agents from a local folder or a public GitHub
 repository. Skillparcel checks the skill against the Agent Skills
@@ -58,6 +63,7 @@ type plan struct {
 func runAdd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	sortBy := fs.String("sort", "fit", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, addHelpText)
@@ -65,11 +71,21 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		}
 		return usageError(stderr, err.Error())
 	}
+	if *sortBy != "fit" && *sortBy != "stars" {
+		return usageError(stderr, fmt.Sprintf("--sort takes fit or stars, not %q", *sortBy))
+	}
+	sorted := false
+	fs.Visit(func(f *flag.Flag) { sorted = sorted || f.Name == "sort" })
+	if search, code := searchArgs(fs.Args(), sorted, stderr); code != 0 {
+		return code
+	} else if search {
+		return runSearch(strings.Join(fs.Args(), " "), *sortBy == "stars", stdout, stderr)
+	}
+	if sorted {
+		return usageError(stderr, "--sort works only with task words, for example: skillparcel add --sort stars postgres")
+	}
 	if fs.NArg() == 0 {
 		return runBrowse(stdout, stderr)
-	}
-	if fs.NArg() > 1 {
-		return usageError(stderr, "add takes one skill folder or repository, for example: skillparcel add ./my-skill")
 	}
 	dir := fs.Arg(0)
 	repo, isRepo := github.Parse(dir)
@@ -77,8 +93,6 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		isRepo = false
 	} else if _, err := os.Lstat(dir); err == nil && isRepo && !strings.HasPrefix(dir, "https://") {
 		return usageError(stderr, fmt.Sprintf("%q is a folder here and also names a GitHub repository. Use ./%s for the folder, or https://github.com/%s for the repository", dir, dir, dir))
-	} else if !isRepo {
-		return usageError(stderr, fmt.Sprintf("%q is not a folder path or a GitHub repository. Use ./%s for a folder in the current directory, or owner/repo for a repository", dir, dir))
 	}
 
 	s, code := loadSession(stderr)
@@ -181,6 +195,43 @@ func (s *session) plans(skill *skills.Skill) (plans []plan, newCopies, blocked i
 		}
 	}
 	return plans, newCopies, blocked
+}
+
+// searchArgs tells whether args are task words to search for. Paths,
+// repositories, and options stay out of a search. A single word that is a
+// folder here is a usage error, because the user may mean the folder,
+// unless sorted shows that the user wants a search.
+func searchArgs(args []string, sorted bool, stderr io.Writer) (search bool, code int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	if arg := args[0]; len(args) == 1 {
+		if _, isRepo := github.Parse(arg); isRepo || isPath(arg) {
+			return false, 0
+		}
+		if strings.ContainsFunc(arg, unicode.IsSpace) {
+			return true, 0 // A quoted task.
+		}
+		if strings.Contains(arg, "://") {
+			return false, usageError(stderr, fmt.Sprintf("%q is not a GitHub repository. Use owner/repo or https://github.com/owner/repo", arg))
+		}
+		if strings.Contains(arg, "/") {
+			return false, usageError(stderr, fmt.Sprintf("%q is not a folder path or a GitHub repository. Use ./%s for a folder in the current directory, or owner/repo for a repository", arg, arg))
+		}
+		if info, err := os.Lstat(arg); err == nil && info.IsDir() && !sorted {
+			return false, usageError(stderr, fmt.Sprintf("%q is a folder here. Use ./%s to install the folder, or --sort fit to search", arg, arg))
+		}
+		return true, 0
+	}
+	for _, arg := range args {
+		if _, isRepo := github.Parse(arg); isRepo || isPath(arg) || strings.Contains(arg, "://") {
+			return false, usageError(stderr, fmt.Sprintf("%q is a path or repository. Give it alone to install it, or search with task words only", arg))
+		}
+		if strings.HasPrefix(arg, "-") {
+			return false, usageError(stderr, fmt.Sprintf("put options such as %s before the task words", arg))
+		}
+	}
+	return true, 0
 }
 
 // isPath reports whether arg is clearly a path and not a name to search for.

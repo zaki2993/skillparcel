@@ -14,14 +14,16 @@ var data []byte
 
 // Entry is one reviewed skill at one commit.
 type Entry struct {
-	Name     string `json:"name"`
-	Category string `json:"category"`
-	Purpose  string `json:"purpose"`
-	Repo     string `json:"repo"`   // owner/repo on GitHub.
-	Path     string `json:"path"`   // The skill folder in the repository.
-	Commit   string `json:"commit"` // The reviewed commit.
-	Hash     string `json:"hash"`   // SHA-256 of the reviewed files, as skills.Read gives it.
-	License  string `json:"license"`
+	Name     string   `json:"name"`
+	Category string   `json:"category"`
+	Purpose  string   `json:"purpose"`
+	Tags     []string `json:"tags"`   // Words that a search matches.
+	Task     string   `json:"task"`   // A sample task that the skill helps with.
+	Repo     string   `json:"repo"`   // owner/repo on GitHub.
+	Path     string   `json:"path"`   // The skill folder in the repository.
+	Commit   string   `json:"commit"` // The reviewed commit.
+	Hash     string   `json:"hash"`   // SHA-256 of the reviewed files, as skills.Read gives it.
+	License  string   `json:"license"`
 	// Stars is the repository's star count on StarsDate. A scheduled job
 	// refreshes both.
 	Stars     int    `json:"stars"`

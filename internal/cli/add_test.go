@@ -216,20 +216,45 @@ func TestAddNeedsTerminal(t *testing.T) {
 
 func TestAddArguments(t *testing.T) {
 	newHome(t)
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("demo", 0o755); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		args []string
 		code int
 		want string
 	}{
-		{[]string{"add", "demo"}, 2, `Use ./demo`},
-		{[]string{"add", "./a", "./b"}, 2, "add takes one skill folder or repository"},
+		{[]string{"add", "demo"}, 2, `"demo" is a folder here. Use ./demo to install the folder, or --sort fit to search`},
+		{[]string{"add", "a/b/c"}, 2, `Use ./a/b/c`},
+		{[]string{"add", "./a", "./b"}, 2, `"./a" is a path or repository`},
+		{[]string{"add", "speed", "up", "CI/CD"}, 2, `"CI/CD" is a path or repository`},
+		{[]string{"add", "https://example.com/foo"}, 2, `"https://example.com/foo" is not a GitHub repository. Use owner/repo`},
+		{[]string{"add", "--sort", "fit"}, 2, "--sort works only with task words"},
+		{[]string{"add", "postgres", "--sort", "stars"}, 2, "put options such as --sort before the task words"},
+		{[]string{"add", "--sort", "stars"}, 2, "--sort works only with task words"},
+		{[]string{"add", "--sort", "stars", "o/r"}, 2, "--sort works only with task words"},
+		{[]string{"add", "--sort", "size", "postgres"}, 2, `--sort takes fit or stars, not "size"`},
 		{[]string{"add", "./demo"}, 1, "choose your agents first"},
+		{[]string{"add", "./my skills/demo"}, 1, "choose your agents first"},
 	}
 	for _, tt := range tests {
 		var stdout, stderr bytes.Buffer
 		code := Run(tt.args, &stdout, &stderr)
 		if code != tt.code || !strings.Contains(stderr.String(), tt.want) {
 			t.Errorf("Run(%q) = %d, %q, want %d and %q", tt.args, code, stderr.String(), tt.code, tt.want)
+		}
+	}
+
+	// These arguments are task words. No skill fits them.
+	if err := os.WriteFile("notes", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "notes"}, {"add", "--sort", "fit", "demo"}, {"add", "sourdough/rye bread"}} {
+		var stdout, stderr bytes.Buffer
+		code := Run(args, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stdout.String(), "No reviewed skill fits") {
+			t.Errorf("Run(%q) = %d, stdout %q, stderr %q, want a search", args, code, stdout.String(), stderr.String())
 		}
 	}
 }

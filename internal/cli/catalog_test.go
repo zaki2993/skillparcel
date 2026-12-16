@@ -102,7 +102,7 @@ func TestBrowseOffline(t *testing.T) {
 		"    Stars:     " + thousands(first.Stars) + " on " + first.StarsDate + "\n",
 		"    Reviewed:  2026-12-16, commit c82f95bc9d46\n",
 		"  supabase-postgres-best-practices\n",
-		"Run 'skillparcel add' in a terminal to install a skill.",
+		"Run 'skillparcel add' in a terminal to install a skill, or 'skillparcel add <task words>' to search.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -350,8 +350,9 @@ func TestBrowseMarksMissingCopies(t *testing.T) {
 		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
 
+	old := interactive
+	t.Cleanup(func() { interactive = old })
 	interactive = func() bool { return false }
-	t.Cleanup(func() { interactive = func() bool { return true } })
 	if _, out, _ := runCmd(t, "add"); !strings.Contains(out, "  alpha  (installed)\n") {
 		t.Errorf("alpha is not marked as installed:\n%s", out)
 	}
@@ -365,5 +366,157 @@ func TestBrowseMarksMissingCopies(t *testing.T) {
 	}
 	if _, out, _ := runCmd(t, "add"); !strings.Contains(out, "  alpha\n") {
 		t.Errorf("alpha is still marked after its copy was removed:\n%s", out)
+	}
+}
+
+// A task search lists the fitting skills of the real catalog without a
+// terminal, and says clearly when no skill fits.
+func TestSearchOffline(t *testing.T) {
+	newHome(t)
+	old := interactive
+	t.Cleanup(func() { interactive = old })
+	interactive = func() bool { return false }
+
+	code, out, errOut := runCmd(t, "add", "speed", "up", "Postgres", "queries")
+	if code != 0 || errOut != "" {
+		t.Fatalf("exit code = %d, stderr = %q", code, errOut)
+	}
+	for _, want := range []string{
+		"Skills for \"speed up Postgres queries\"\n",
+		"  postgres-best-practices\n",
+		"  supabase-postgres-best-practices\n",
+		"Run this command in a terminal to install a skill.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "frontend-design") || strings.Contains(out, "mongodb") {
+		t.Errorf("the results show a skill that does not fit:\n%s", out)
+	}
+
+	// The example of the command table.
+	code, out, _ = runCmd(t, "add", "react", "forms")
+	if r, c := strings.Index(out, "  vercel-react-best-practices\n"), strings.Index(out, "  vercel-composition-patterns\n"); code != 0 || r < 0 || c < r {
+		t.Errorf("react forms: exit code = %d, output:\n%s", code, out)
+	}
+
+	code, out, _ = runCmd(t, "add", "bake", "sourdough", "bread")
+	if code != 1 || !strings.Contains(out, `No reviewed skill fits "bake sourdough bread".`) ||
+		!strings.Contains(out, "'skillparcel add owner/repo'") {
+		t.Errorf("unrelated query: exit code = %d, output:\n%s", code, out)
+	}
+}
+
+// --sort stars puts the skills of the most starred repositories first.
+func TestSearchSortsByStars(t *testing.T) {
+	newHome(t)
+	old := interactive
+	t.Cleanup(func() { interactive = old })
+	interactive = func() bool { return false }
+	few, many := testEntry("few", "Databases", ""), testEntry("many", "Databases", "")
+	few.Tags, few.Task = []string{"postgres"}, "Tune Postgres queries."
+	many.Tags, many.Stars = []string{"postgres"}, 99999
+	fakeCatalog(t, few, many)
+
+	code, out, _ := runCmd(t, "add", "postgres", "queries")
+	if f, m := strings.Index(out, "  few\n"), strings.Index(out, "  many\n"); code != 0 || f < 0 || m < 0 || f > m {
+		t.Errorf("the best fit is not first: exit code = %d, output:\n%s", code, out)
+	}
+	code, out, _ = runCmd(t, "add", "--sort", "stars", "postgres", "queries")
+	if f, m := strings.Index(out, "  few\n"), strings.Index(out, "  many\n"); code != 0 || f < 0 || m < 0 || m > f {
+		t.Errorf("the most starred skill is not first: exit code = %d, output:\n%s", code, out)
+	}
+}
+
+// In a terminal, the user installs a skill from the search results.
+func TestSearchInstalls(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex")
+	saveAgents(t, "codex")
+	files := map[string]string{"skills/alpha/SKILL.md": skillMD("alpha", "v1"), "skills/beta/SKILL.md": skillMD("beta", "v1")}
+	head := sha1
+	fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", files)})
+	alpha := testEntry("alpha", "Databases", hashOf(t, "alpha", map[string]string{"SKILL.md": skillMD("alpha", "v1")}))
+	beta := testEntry("beta", "Frontend", hashOf(t, "beta", map[string]string{"SKILL.md": skillMD("beta", "v1")}))
+	alpha.Tags, beta.Tags = []string{"postgres"}, []string{"react"}
+	fakeCatalog(t, alpha, beta)
+	fakeImports(t, pickEntries("alpha"))
+	fakeConfirm(t, true)
+
+	code, out, errOut := runCmd(t, "add", "postgres")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	if strings.Contains(out, "beta") {
+		t.Errorf("the results show a skill that does not fit:\n%s", out)
+	}
+	if data, _ := os.ReadFile(filepath.Join(home, ".agents", "skills", "alpha", "SKILL.md")); string(data) != skillMD("alpha", "v1") {
+		t.Errorf("alpha = %q, want the reviewed version", data)
+	}
+	if !exists(filepath.Join(cacheDir(t), alpha.Hash, "alpha", "SKILL.md")) {
+		t.Error("alpha is not in the cache")
+	}
+}
+
+// In a terminal, a search without results offers the categories.
+func TestSearchWithoutFitOffersCategories(t *testing.T) {
+	newHome(t)
+	saveAgents(t, "codex")
+	fakeCatalog(t, testEntry("alpha", "Databases", ""))
+	var shown []string
+	oldInteractive, oldCategory := interactive, chooseCategory
+	t.Cleanup(func() { interactive, chooseCategory = oldInteractive, oldCategory })
+	interactive = func() bool { return true }
+	chooseCategory = func(list []string) (string, bool, error) { shown = list; return "", false, nil }
+
+	code, out, _ := runCmd(t, "add", "bake", "bread")
+	if code != 0 || !strings.Contains(out, `No reviewed skill fits "bake bread".`) || !slices.Equal(shown, []string{"Databases", searchChoice}) {
+		t.Errorf("exit code = %d, categories = %v, output:\n%s", code, shown, out)
+	}
+}
+
+// Without saved agents, a search without results in a terminal gives the
+// hint and opens no menu.
+func TestSearchWithoutFitNeedsAgents(t *testing.T) {
+	newHome(t)
+	fakeCatalog(t, testEntry("alpha", "Databases", ""))
+	asked := 0
+	oldInteractive, oldCategory := interactive, chooseCategory
+	t.Cleanup(func() { interactive, chooseCategory = oldInteractive, oldCategory })
+	interactive = func() bool { return true }
+	chooseCategory = func([]string) (string, bool, error) { asked++; return "", false, nil }
+
+	code, out, _ := runCmd(t, "add", "bake", "bread")
+	if code != 1 || asked != 0 || !strings.Contains(out, "'skillparcel add owner/repo'") {
+		t.Errorf("exit code = %d, menus = %d, output:\n%s", code, asked, out)
+	}
+}
+
+// The category list also offers a search by task.
+func TestBrowseSearchesByTask(t *testing.T) {
+	newHome(t)
+	saveAgents(t, "codex")
+	alpha, beta := testEntry("alpha", "Databases", ""), testEntry("beta", "Frontend", "")
+	alpha.Tags = []string{"postgres"}
+	fakeCatalog(t, alpha, beta)
+	fakeCategory(t, searchChoice)
+	oldAsk := askTask
+	t.Cleanup(func() { askTask = oldAsk })
+	askTask = func() (string, bool, error) { return "postgres", true, nil }
+	var offered []string
+	fakeImports(t, func(options []skillOption) []string {
+		for _, o := range options {
+			offered = append(offered, o.Label)
+		}
+		return nil // Cancel.
+	})
+	oldInteractive := interactive
+	t.Cleanup(func() { interactive = oldInteractive })
+	interactive = func() bool { return true }
+
+	code, out, _ := runCmd(t, "add")
+	if code != 0 || !slices.Equal(offered, []string{"alpha"}) || !strings.Contains(out, "Skills for \"postgres\"") {
+		t.Errorf("exit code = %d, offered %v, output:\n%s", code, offered, out)
 	}
 }
