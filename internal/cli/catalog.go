@@ -89,7 +89,7 @@ func runSearch(query string, byStars bool, stdout, stderr io.Writer) int {
 	found := cat.Search(query)
 	if len(found) == 0 {
 		fmt.Fprintf(stdout, "No reviewed skill fits %q.\n", query)
-		if !interactive() {
+		if !interactive() || !s.chosen() {
 			fmt.Fprintln(stdout, "Browse the categories with 'skillparcel add', or add a skill from GitHub with 'skillparcel add owner/repo'.")
 			return 1
 		}

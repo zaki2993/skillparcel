@@ -32,6 +32,7 @@
       "tags": [
         "react",
         "next.js",
+        "nextjs",
         "performance",
         "bundle size",
         "rendering",
@@ -101,6 +102,7 @@
         "playwright",
         "browser",
         "end-to-end",
+        "e2e",
         "screenshots"
       ],
       "task": "Test my web app in a real browser.",
@@ -125,6 +127,7 @@
         "supabase",
         "indexes",
         "row level security",
+        "rls",
         "schema",
         "migrations",
         "performance"

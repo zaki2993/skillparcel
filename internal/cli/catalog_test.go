@@ -395,6 +395,12 @@ func TestSearchOffline(t *testing.T) {
 		t.Errorf("the results show a skill that does not fit:\n%s", out)
 	}
 
+	// The example of the command table.
+	code, out, _ = runCmd(t, "add", "react", "forms")
+	if r, c := strings.Index(out, "  vercel-react-best-practices\n"), strings.Index(out, "  vercel-composition-patterns\n"); code != 0 || r < 0 || c < r {
+		t.Errorf("react forms: exit code = %d, output:\n%s", code, out)
+	}
+
 	code, out, _ = runCmd(t, "add", "bake", "sourdough", "bread")
 	if code != 1 || !strings.Contains(out, `No reviewed skill fits "bake sourdough bread".`) ||
 		!strings.Contains(out, "'skillparcel add owner/repo'") {
@@ -413,13 +419,13 @@ func TestSearchSortsByStars(t *testing.T) {
 	many.Tags, many.Stars = []string{"postgres"}, 99999
 	fakeCatalog(t, few, many)
 
-	_, out, _ := runCmd(t, "add", "postgres", "queries")
-	if strings.Index(out, "  few\n") > strings.Index(out, "  many\n") {
-		t.Errorf("the best fit is not first:\n%s", out)
+	code, out, _ := runCmd(t, "add", "postgres", "queries")
+	if f, m := strings.Index(out, "  few\n"), strings.Index(out, "  many\n"); code != 0 || f < 0 || m < 0 || f > m {
+		t.Errorf("the best fit is not first: exit code = %d, output:\n%s", code, out)
 	}
-	_, out, _ = runCmd(t, "add", "--sort", "stars", "postgres", "queries")
-	if strings.Index(out, "  many\n") > strings.Index(out, "  few\n") {
-		t.Errorf("the most starred skill is not first:\n%s", out)
+	code, out, _ = runCmd(t, "add", "--sort", "stars", "postgres", "queries")
+	if f, m := strings.Index(out, "  few\n"), strings.Index(out, "  many\n"); code != 0 || f < 0 || m < 0 || m > f {
+		t.Errorf("the most starred skill is not first: exit code = %d, output:\n%s", code, out)
 	}
 }
 

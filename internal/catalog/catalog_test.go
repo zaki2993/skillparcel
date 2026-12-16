@@ -149,7 +149,24 @@ func TestSearch(t *testing.T) {
 			t.Errorf("Search(%q) = %v, has a skill that does not fit", q, got)
 		}
 	}
-	for _, q := range []string{"bake sourdough bread", "how do I", "", "!!!"} {
+	for q, want := range map[string]string{
+		"react performance":   "vercel-react-best-practices",
+		"mongo schema":        "mongodb-schema-design",
+		"mongodb performance": "mongodb-schema-design",
+		"prisma schema":       "prisma-orm-setup",
+		"nextjs":              "vercel-react-best-practices",
+		"rls":                 "supabase-postgres-best-practices",
+		"boolean":             "vercel-composition-patterns", // Only its reason has this word.
+	} {
+		got := names(c.Search(q))
+		if len(got) == 0 || got[0] != want {
+			t.Errorf("Search(%q) = %v, want %s first", q, got, want)
+		}
+		if q == "react performance" && slices.ContainsFunc(got, func(n string) bool { return strings.Contains(n, "postgres") }) {
+			t.Errorf("Search(%q) = %v, has a Postgres skill", q, got)
+		}
+	}
+	for _, q := range []string{"bake sourdough bread", "how does bread rise", "why does my build fail", "use this skill", "how do I", "", "!!!"} {
 		if got := c.Search(q); got != nil {
 			t.Errorf("Search(%q) = %v, want nothing", q, names(got))
 		}
@@ -179,6 +196,7 @@ func TestStem(t *testing.T) {
 	for w, want := range map[string]string{
 		"queries": "query", "indexes": "index", "patches": "patch", "classes": "class",
 		"testing": "test", "tables": "table", "class": "class", "bus": "bus", "ring": "ring",
+		"settings": "sett", "setting": "sett", "strings": "str", "string": "str",
 	} {
 		if got := stem(w); got != want {
 			t.Errorf("stem(%q) = %q, want %q", w, got, want)
