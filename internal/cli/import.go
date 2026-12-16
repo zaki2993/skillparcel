@@ -176,6 +176,7 @@ func (s *session) installAll(stdout, stderr io.Writer, statePath string, picked 
 		fmt.Fprintf(stdout, "Added %s to Skillparcel's records.\n", clean(skill.Name))
 	}
 	if failed {
+		fmt.Fprintln(stderr, "skillparcel: some agents did not get their skills. Fix the problems above, then try again.")
 		return 1
 	}
 	return 0

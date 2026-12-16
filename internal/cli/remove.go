@@ -284,7 +284,11 @@ func (s *session) applyRemovals(stdout io.Writer, removals []removal) (done []st
 				continue
 			}
 			if err := skills.Remove(c.path, rm.record.Hash, c.real); err != nil {
-				fmt.Fprintf(stdout, "Could not delete %s: %s.\n", clean(short(s.home, c.path)), clean(strings.TrimSuffix(err.Error(), ".")))
+				owners := ""
+				if len(c.agents) > 0 {
+					owners = " for " + agentNames(c.agents)
+				}
+				fmt.Fprintf(stdout, "Could not delete %s%s: %s.\n", clean(short(s.home, c.path)), owners, clean(strings.TrimSuffix(err.Error(), ".")))
 				ok = false
 				continue
 			}

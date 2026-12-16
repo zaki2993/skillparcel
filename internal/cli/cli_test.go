@@ -26,6 +26,11 @@ func TestRun(t *testing.T) {
 		{"short help before unknown flag", []string{"-h", "--bogus"}, 0, helpText, ""},
 		{"unknown flag", []string{"--bogus"}, 2, "", "flag provided but not defined: -bogus"},
 		{"unknown command", []string{"upgrade"}, 2, "", `unknown command "upgrade"`},
+		{"agents with an argument", []string{"agents", "x"}, 2, "", `agents takes no arguments, got "x"`},
+		{"import with an argument", []string{"import", "x"}, 2, "", `import takes no arguments, got "x"`},
+		{"list with an argument", []string{"list", "x"}, 2, "", `list takes no arguments, got "x"`},
+		{"sync with an argument", []string{"sync", "x"}, 2, "", `sync takes no arguments, got "x"`},
+		{"unknown add flag", []string{"add", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
 	}
 
 	for _, tt := range tests {

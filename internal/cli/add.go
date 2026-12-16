@@ -141,6 +141,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, "\nNothing to install.")
 		if blocked > 0 {
+			fmt.Fprintln(stderr, "skillparcel: some agents did not get the skill. Fix the problems above, then run the same add command again.")
 			return 1
 		}
 		return 0
@@ -166,6 +167,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if failed {
+		fmt.Fprintln(stderr, "skillparcel: some agents did not get the skill. Fix the problems above, then run the same add command again.")
 		return 1
 	}
 	return 0
