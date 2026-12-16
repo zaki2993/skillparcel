@@ -359,6 +359,9 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 	if err := os.Rename(src, dir); err != nil {
 		return nil, fmt.Errorf("commit %s has no folder %s", e.Commit[:12], e.Path)
 	}
+	// Read keeps the files in memory. Put the folder back, so that other
+	// skills from this commit find their files.
+	defer os.Rename(dir, src)
 	skill, err := skills.Read(dir)
 	if err != nil {
 		reason, _, _ := strings.Cut(err.Error(), "\n")

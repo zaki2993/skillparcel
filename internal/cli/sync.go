@@ -95,24 +95,34 @@ func (s *session) missing(records []store.SkillRecord, ids []string) (items []re
 		}
 	}
 	// Two saved versions of one skill cannot share a folder. Let the user
-	// choose one with add.
-	count := map[string]int{}
+	// choose one with add. Records with the same files from two sources
+	// need one repair.
+	hashes := map[string][]string{}
 	for _, it := range items {
 		for _, a := range it.agents {
-			count[it.record.Name+"\x00"+a.Command]++
+			key := it.record.Name + "\x00" + a.Command
+			if !slices.Contains(hashes[key], it.record.Hash) {
+				hashes[key] = append(hashes[key], it.record.Hash)
+			}
 		}
 	}
+	planned := map[string]bool{}
 	for i := range items {
 		name := items[i].record.Name
 		items[i].agents = slices.DeleteFunc(items[i].agents, func(a agents.Agent) bool {
-			if count[name+"\x00"+a.Command] < 2 {
-				return false
+			key := name + "\x00" + a.Command
+			if len(hashes[key]) > 1 {
+				problem := fmt.Sprintf("%s for %s: Skillparcel saved two versions. Install one with 'skillparcel add'.", clean(name), a.Name)
+				if !slices.Contains(problems, problem) {
+					problems = append(problems, problem)
+				}
+				return true
 			}
-			problem := fmt.Sprintf("%s for %s: Skillparcel saved two versions. Install one with 'skillparcel add'.", clean(name), a.Name)
-			if !slices.Contains(problems, problem) {
-				problems = append(problems, problem)
+			if planned[key] {
+				return true
 			}
-			return true
+			planned[key] = true
+			return false
 		})
 	}
 	items = slices.DeleteFunc(items, func(it repairItem) bool { return len(it.agents) == 0 })
@@ -120,18 +130,19 @@ func (s *session) missing(records []store.SkillRecord, ids []string) (items []re
 }
 
 // hasEntry reports whether any folder that agent a reads holds an entry
-// with the given name. err tells that Skillparcel cannot check a folder.
+// with the given name. err tells that Skillparcel found no entry and
+// cannot check a folder.
 func hasEntry(a agents.Agent, name string) (found bool, err error) {
 	for _, folder := range a.Folders {
-		_, err := os.Lstat(filepath.Join(folder, name))
-		if err == nil {
+		_, e := os.Lstat(filepath.Join(folder, name))
+		if e == nil {
 			return true, nil
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("cannot check %s: %w", folder, errors.Unwrap(err))
+		if !errors.Is(e, fs.ErrNotExist) && err == nil {
+			err = fmt.Errorf("cannot check %s: %w", folder, errors.Unwrap(e))
 		}
 	}
-	return false, nil
+	return false, err
 }
 
 // repair installs the approved version of each saved skill for the agents
@@ -194,6 +205,16 @@ func (s *session) repair(stdout, stderr io.Writer, statePath string, records []s
 	failed := len(problems) > 0
 	var repaired []*skills.Skill
 	for i, skill := range list {
+		// Another run can remove the skill while this one waits.
+		state, err := store.LoadState(statePath)
+		if err != nil {
+			fmt.Fprintf(stderr, "skillparcel: cannot read your install records: %v\n", err)
+			return 1
+		}
+		if findRecord(&state, skill, false) == nil {
+			fmt.Fprintf(stdout, "Skipped %s: its record was removed meanwhile.\n", clean(skill.Name))
+			continue
+		}
 		results, f := s.apply(stdout, skill, plans[i])
 		failed = failed || f
 		if err := saveResults(statePath, skill, plans[i], results, false); err != nil {
@@ -254,9 +275,13 @@ func (s *session) fetchRepairs(ctx context.Context, stdout io.Writer, items []re
 // the cache if the cache holds the approved files. Otherwise it reads the
 // original source and checks the files against the approved hash.
 func approved(ctx context.Context, stdout io.Writer, r store.SkillRecord, cacheDir, tmp string, roots map[string]string) (*skills.Skill, error) {
+	// The name becomes a folder name.
+	if r.Name == "" || r.Name != filepath.Base(r.Name) || r.Name == "." || r.Name == ".." {
+		return nil, errors.New("its record has no valid name")
+	}
 	if repo, path, ok := parseSource(r.Source); ok {
-		if r.Revision == "" {
-			return nil, errors.New("its record has no commit")
+		if len(r.Revision) != 40 {
+			return nil, errors.New("its record has no valid commit")
 		}
 		e := catalog.Entry{Name: r.Name, Repo: repo.String(), Path: path, Commit: r.Revision, Hash: r.Hash}
 		return reviewed(ctx, stdout, e, cacheDir, tmp, roots)
@@ -307,6 +332,12 @@ func parseSource(source string) (repo github.Repo, path string, ok bool) {
 	if err != nil || path == "" {
 		return github.Repo{}, "", false
 	}
+	// The path must stay inside the repository.
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "\\\x00") {
+			return github.Repo{}, "", false
+		}
+	}
 	return repo, path, true
 }
 
@@ -341,6 +372,17 @@ func (s *session) offerSaved(stdout, stderr io.Writer, added []string) int {
 		return 0
 	}
 
+	if choice == shareAll {
+		var seen []string
+		for _, r := range state.Skills {
+			if slices.Contains(seen, r.Name) {
+				fmt.Fprintf(stdout, "You saved two versions of %s. Choose one version of each skill.\n", clean(r.Name))
+				choice = shareSome
+				break
+			}
+			seen = append(seen, r.Name)
+		}
+	}
 	var chosen []store.SkillRecord
 	switch choice {
 	case shareAll:
@@ -385,7 +427,7 @@ func (s *session) offerSaved(stdout, stderr io.Writer, added []string) int {
 		}
 	}
 
-	if err := remember(statePath, chosen, added); err != nil {
+	if err := remember(statePath, chosen, added, s.all); err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot save your choice: %v\n", err)
 		return 1
 	}
@@ -409,9 +451,11 @@ func (s *session) offerSaved(stdout, stderr io.Writer, added []string) int {
 
 // remember saves which records the agents in added should have: each
 // record in chosen gets them, and each other record loses them. Copies
-// on disk stay as they are. It reads the file again first, so it keeps
-// records that another run saved meanwhile.
-func remember(path string, chosen []store.SkillRecord, added []string) error {
+// on disk stay as they are. If an agent already reads an entry with the
+// skill's name, the record saves what Skillparcel found there. It reads
+// the file again first, so it keeps records that another run saved
+// meanwhile.
+func remember(path string, chosen []store.SkillRecord, added []string, all []agents.Agent) error {
 	state, err := store.LoadState(path)
 	if err != nil {
 		return err
@@ -419,8 +463,26 @@ func remember(path string, chosen []store.SkillRecord, added []string) error {
 	for i := range state.Skills {
 		r := &state.Skills[i]
 		r.Agents = slices.DeleteFunc(r.Agents, func(id string) bool { return slices.Contains(added, id) })
-		if slices.ContainsFunc(chosen, func(c store.SkillRecord) bool { return sameRecord(c, *r) }) {
-			r.Agents = append(r.Agents, added...)
+		if !slices.ContainsFunc(chosen, func(c store.SkillRecord) bool { return sameRecord(c, *r) }) {
+			continue
+		}
+		r.Agents = append(r.Agents, added...)
+		if r.Results == nil {
+			r.Results = map[string]store.Result{}
+		}
+		for _, a := range all {
+			if !slices.Contains(added, a.Command) {
+				continue
+			}
+			delete(r.Results, a.Command)
+			for _, folder := range a.Folders {
+				status, reason := skills.Check(&skills.Skill{Name: r.Name, Hash: r.Hash}, folder)
+				if status == skills.New {
+					continue
+				}
+				r.Results[a.Command] = store.Result{Path: filepath.Join(folder, r.Name), Installed: status == skills.Present, Reason: reason}
+				break
+			}
 		}
 	}
 	return store.SaveState(path, state)

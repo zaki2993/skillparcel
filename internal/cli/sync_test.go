@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -318,5 +320,139 @@ func TestParseSource(t *testing.T) {
 		if repo != want || path != tt.path || ok != tt.ok {
 			t.Errorf("parseSource(%q) = %v, %q, %v", tt.source, repo, path, ok)
 		}
+	}
+}
+
+// Two skills from one commit, one at the top folder, repair after cache
+// loss.
+func TestSyncGitHubTopFolder(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude")
+	saveAgents(t, "codex", "claude")
+	head := sha1
+	fetched := fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", map[string]string{
+		"SKILL.md":             skillMD("top", "v1"),
+		"skills/beta/SKILL.md": skillMD("beta", "v1"),
+	})})
+	fakeImports(t, pickNames("top", "beta"))
+	fakeConfirm(t, true)
+	if code, out, errOut := runCmd(t, "add", "o/r"); code != 0 {
+		t.Fatalf("add: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	claude := filepath.Join(home, ".claude", "skills")
+	os.RemoveAll(claude)
+	os.RemoveAll(filepath.Join(home, ".cache"))
+
+	code, out, errOut := runCmd(t, "sync")
+	if code != 0 || !exists(filepath.Join(claude, "top", "SKILL.md")) || !exists(filepath.Join(claude, "beta", "SKILL.md")) {
+		t.Errorf("sync: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	if len(*fetched) != 2 {
+		t.Errorf("downloads = %v, want one for add and one for sync", *fetched)
+	}
+}
+
+// A new agent that already reads a copy gets a result, not a repair.
+func TestAddAgentReadsSharedCopy(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "pi")
+	saveAgents(t, "codex")
+	fakeConfirm(t, true)
+	if code, _, errOut := runAddCmd(t, skillDir(t, "demo")); code != 0 {
+		t.Fatalf("add: exit code = %d, stderr = %q", code, errOut)
+	}
+	addAgents(t, "codex", "pi")
+	fakeShare(t, shareAll)
+
+	code, out, errOut := runCmd(t, "agents")
+	if code != 0 || !strings.Contains(out, "Nothing to repair.") {
+		t.Errorf("agents: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	want := filepath.Join(home, ".agents", "skills", "demo")
+	if res := record(t, "demo").Results["pi"]; !res.Installed || res.Path != want {
+		t.Errorf("pi result = %+v, want installed in %s", res, want)
+	}
+}
+
+// saveRecords replaces the install records.
+func saveRecords(t *testing.T, records ...store.SkillRecord) {
+	t.Helper()
+	path, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveState(path, store.State{Skills: records}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncTwoSavedVersions(t *testing.T) {
+	newHome(t)
+	fakeAgents(t, "codex", "claude", "pi")
+	saveAgents(t, "codex", "claude")
+	fakeConfirm(t, true)
+	one, two := skillDir(t, "demo"), skillDir(t, "demo")
+	writeFile(t, filepath.Join(two, "notes.md"), "version two")
+	a, err := skills.Read(one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := skills.Read(two)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The same files from two sources need one repair.
+	saveRecords(t,
+		store.SkillRecord{Name: "demo", Source: one, Hash: a.Hash, Agents: []string{"codex"}},
+		store.SkillRecord{Name: "demo", Source: "/gone", Hash: a.Hash, Agents: []string{"codex"}})
+	code, out, errOut := runCmd(t, "sync")
+	if code != 0 || strings.Count(out, "Installed for Codex") != 1 {
+		t.Errorf("same files: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+
+	// Two versions for one agent are reported.
+	newHome(t)
+	saveAgents(t, "codex", "claude")
+	saveRecords(t,
+		store.SkillRecord{Name: "demo", Source: one, Hash: a.Hash, Agents: []string{"codex"}},
+		store.SkillRecord{Name: "demo", Source: two, Hash: b.Hash, Agents: []string{"codex", "claude"}})
+	code, out, _ = runCmd(t, "sync")
+	if want := "Cannot repair demo for Codex: Skillparcel saved two versions."; code != 1 || !strings.Contains(out, want) || !strings.Contains(out, "Installed for Claude Code") {
+		t.Errorf("two versions: exit code = %d, want 1 and %q in:\n%s", code, want, out)
+	}
+
+	// "All saved skills" asks for one version of each skill.
+	addAgents(t, "codex", "claude", "pi")
+	fakeShare(t, shareAll)
+	fakeImports(t, func(options []skillOption) []string { return []string{options[1].ID} })
+	code, out, errOut = runCmd(t, "agents")
+	if !strings.Contains(out, "You saved two versions of demo.") {
+		t.Errorf("all: exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	state, _ := loadState(t)
+	if slices.Contains(state.Skills[0].Agents, "pi") || !slices.Contains(state.Skills[1].Agents, "pi") {
+		t.Errorf("records = %+v, want pi only on the second version", state.Skills)
+	}
+}
+
+func TestParseSourceRejectsEscape(t *testing.T) {
+	for _, source := range []string{
+		"https://github.com/o/r/tree/HEAD/..",
+		"https://github.com/o/r/tree/HEAD/a/%2E%2E/b",
+		"https://github.com/o/r/tree/HEAD/a//b",
+		"https://github.com/o/r/tree/HEAD/%2Fetc",
+	} {
+		if _, _, ok := parseSource(source); ok {
+			t.Errorf("parseSource(%q) accepted the path", source)
+		}
+	}
+	r := store.SkillRecord{Name: "demo", Source: "https://github.com/o/r", Hash: "x", Revision: "abc"}
+	if _, err := approved(t.Context(), io.Discard, r, "", t.TempDir(), map[string]string{}); err == nil || !strings.Contains(err.Error(), "no valid commit") {
+		t.Errorf("short commit: err = %v", err)
+	}
+	r.Name = "../demo"
+	if _, err := approved(t.Context(), io.Discard, r, "", t.TempDir(), map[string]string{}); err == nil || !strings.Contains(err.Error(), "no valid name") {
+		t.Errorf("bad name: err = %v", err)
 	}
 }

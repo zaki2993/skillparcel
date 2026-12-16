@@ -89,7 +89,7 @@ func runMenu(stdout, stderr io.Writer) int {
 	}
 	if !s.chosen() {
 		fmt.Fprintln(stdout, "Welcome to Skillparcel. Choose the agents that should get your skills.")
-		if saved, code := s.changeAgents(stdout, stderr); !saved {
+		if saved, code := s.changeAgents(stdout, stderr); !saved || code != 0 {
 			return code
 		}
 	}
