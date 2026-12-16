@@ -123,8 +123,8 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 6. Import existing skills
 
-- [ ] Scan known personal folders. Let users select skills to share. Show both sources if versions differ.
-- [ ] Record the approved version. Fill gaps without ownership of the original.
+- [x] Scan known personal folders. Let users select skills to share. Show both sources if versions differ.
+- [x] Record the approved version. Fill gaps without ownership of the original.
 
 **Try it.** Import a Claude Code skill into a second agent. Remove it through Skillparcel. Confirm that the original stays intact.
 
