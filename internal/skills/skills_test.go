@@ -426,3 +426,33 @@ func TestScan(t *testing.T) {
 		t.Errorf("found = %+v, want the link error, then demo", found)
 	}
 }
+
+func TestFind(t *testing.T) {
+	skill := func(name string) string { return "---\nname: " + name + "\ndescription: Test.\n---\n" }
+	root := writeSkill(t, "repo", map[string]string{
+		"a/SKILL.md":   skill("a"),
+		"a/b/SKILL.md": skill("b"),
+		"a/b/big":      strings.Repeat("x", 100),
+		"c/SKILL.md":   "no header",
+	})
+	found := Find(root)
+	if len(found) != 3 || found[0].Path != "a" || found[0].Skill == nil || found[1].Path != "a/b" || found[1].Skill == nil ||
+		found[2].Path != "c" || found[2].Err == nil {
+		t.Errorf("found = %+v", found)
+	}
+	if err := os.Symlink(filepath.Join(root, "a", "SKILL.md"), filepath.Join(root, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if Name(filepath.Join(root, "a")) != "a" || Name(filepath.Join(root, "c")) != "" || Name(root) != "" {
+		t.Error("Name returned a wrong name")
+	}
+	os.Remove(filepath.Join(root, "SKILL.md"))
+
+	old := maxFound
+	t.Cleanup(func() { maxFound = old })
+	maxFound = 250 // a holds about 180 bytes, b about 140.
+	found = Find(root)
+	if len(found) != 2 || found[0].Skill == nil || found[1].Err == nil || !strings.Contains(found[1].Err.Error(), "stopped reading") {
+		t.Errorf("limit: found = %+v", found)
+	}
+}

@@ -7,14 +7,14 @@ import (
 	"testing"
 )
 
-// fakeImports replaces the import list. pick returns the IDs to select
+// fakeImports replaces the skill list. pick returns the IDs to select
 // from the options. The last check function is saved in *check.
 func fakeImports(t *testing.T, pick func([]skillOption) []string) (check *func([]string) error) {
 	t.Helper()
-	old := chooseImports
-	t.Cleanup(func() { chooseImports = old })
+	old := chooseList
+	t.Cleanup(func() { chooseList = old })
 	check = new(func([]string) error)
-	chooseImports = func(options []skillOption, c func([]string) error) ([]string, bool, error) {
+	chooseList = func(_ string, options []skillOption, c func([]string) error) ([]string, bool, error) {
 		*check = c
 		ids := pick(options)
 		return ids, ids != nil, nil

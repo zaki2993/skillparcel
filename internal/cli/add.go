@@ -14,19 +14,27 @@ import (
 	"unicode"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
 const addHelpText = `Usage:
   skillparcel add <folder>
+  skillparcel add <owner/repo>
 
-Install the skill in a local folder for your agents. Skillparcel checks the
-skill against the Agent Skills specification, shows its files and where the
-copies go, and asks before it writes anything. It copies the files and never
-runs the skill's scripts. Existing skills with the same name stay unchanged.
+Install a skill for your agents from a local folder or a public GitHub
+repository. Skillparcel checks the skill against the Agent Skills
+specification, shows its files and where the copies go, and asks before it
+writes anything. It copies the files and never runs the skill's scripts.
+Existing skills with the same name stay unchanged.
 
-Start the folder path with ./, ../, or /, for example: skillparcel add ./my-skill
+Start a folder path with ./, ../, or /, for example: skillparcel add ./my-skill
+
+For a repository, give owner/repo or its https://github.com URL. Skillparcel
+reads the latest commit of the default branch, lists the skills in it, and
+lets you choose several. It installs the exact files that you saw, even if
+the repository changes meanwhile.
 `
 
 // maxPreviewFiles limits the file list in the preview.
@@ -54,8 +62,13 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return usageError(stderr, "add needs one skill folder, for example: skillparcel add ./my-skill")
 	}
 	dir := fs.Arg(0)
-	if !isPath(dir) {
-		return usageError(stderr, fmt.Sprintf("%q is not a folder path. Use ./%s for a folder in the current directory", dir, dir))
+	repo, isRepo := github.Parse(dir)
+	if isPath(dir) {
+		isRepo = false
+	} else if _, err := os.Lstat(dir); err == nil && isRepo && !strings.HasPrefix(dir, "https://") {
+		return usageError(stderr, fmt.Sprintf("%q is a folder here and also names a GitHub repository. Use ./%s for the folder, or https://github.com/%s for the repository", dir, dir, dir))
+	} else if !isRepo {
+		return usageError(stderr, fmt.Sprintf("%q is not a folder path or a GitHub repository. Use ./%s for a folder in the current directory, or owner/repo for a repository", dir, dir))
 	}
 
 	s, code := loadSession(stderr)
@@ -75,6 +88,10 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	if _, err := store.LoadState(statePath); err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read your install records: %v\nFix or delete %s, then try again.\n", err, statePath)
 		return 1
+	}
+
+	if isRepo {
+		return s.addRepo(stdout, stderr, statePath, repo)
 	}
 
 	skill, err := skills.Read(dir)
@@ -165,6 +182,9 @@ func isPath(arg string) bool {
 func (s *session) writePreview(stdout io.Writer, skill *skills.Skill, plans []plan) {
 	fmt.Fprintf(stdout, "Skill:        %s\n", skill.Name)
 	fmt.Fprintf(stdout, "Source:       %s\n", clean(short(s.home, skill.Source)))
+	if skill.Revision != "" {
+		fmt.Fprintf(stdout, "Commit:       %s\n", skill.Revision)
+	}
 	fmt.Fprintf(stdout, "Version:      %s\n", skill.Hash[:12])
 	fmt.Fprintf(stdout, "Description:  %s\n", clean(skill.Description))
 
@@ -299,6 +319,9 @@ func findRecord(state *store.State, skill *skills.Skill, create bool) *store.Ski
 			if r.Results == nil {
 				state.Skills[i].Results = map[string]store.Result{}
 			}
+			if skill.Revision != "" {
+				state.Skills[i].Revision = skill.Revision
+			}
 			return &state.Skills[i]
 		}
 	}
@@ -306,10 +329,11 @@ func findRecord(state *store.State, skill *skills.Skill, create bool) *store.Ski
 		return nil
 	}
 	state.Skills = append(state.Skills, store.SkillRecord{
-		Name:    skill.Name,
-		Source:  skill.Source,
-		Hash:    skill.Hash,
-		Results: map[string]store.Result{},
+		Name:     skill.Name,
+		Source:   skill.Source,
+		Hash:     skill.Hash,
+		Revision: skill.Revision,
+		Results:  map[string]store.Result{},
 	})
 	return &state.Skills[len(state.Skills)-1]
 }

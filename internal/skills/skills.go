@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -36,7 +37,8 @@ type File struct {
 type Skill struct {
 	Name        string
 	Description string
-	Source      string // Absolute path of the folder.
+	Source      string // Absolute path of the folder, or a GitHub URL.
+	Revision    string // Commit of a GitHub source. Empty for a folder.
 	Files       []File
 	Hash        string // SHA-256 of Files.
 }
@@ -113,6 +115,29 @@ func Read(dir string) (*Skill, error) {
 		Files:       files,
 		Hash:        hash(files),
 	}, nil
+}
+
+// Name returns the valid name in dir/SKILL.md, or "" if it has none.
+func Name(dir string) string {
+	path := filepath.Join(dir, "SKILL.md")
+	// Read only a real file, and only its start, where the header is.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return ""
+	}
+	header, err := frontmatter(data)
+	if err != nil || len(header.Name) > 64 || !namePattern.MatchString(header.Name) {
+		return ""
+	}
+	return header.Name
 }
 
 // header holds the fields that Skillparcel checks. Other fields are not

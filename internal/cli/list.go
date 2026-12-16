@@ -65,6 +65,9 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, clean(r.Name))
 		fmt.Fprintf(stdout, "  Source:   %s\n", clean(short(s.home, r.Source)))
+		if r.Revision != "" {
+			fmt.Fprintf(stdout, "  Commit:   %s\n", clean(r.Revision))
+		}
 		fmt.Fprintf(stdout, "  Version:  %s\n", clean(r.Hash[:min(12, len(r.Hash))]))
 
 		var buf bytes.Buffer

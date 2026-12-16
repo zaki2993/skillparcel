@@ -130,8 +130,8 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 7. GitHub install
 
-- [ ] Resolve the repository to one commit. Find each `SKILL.md`. Show its folder and let users select several skills.
-- [ ] Fetch the exact revision the user saw. Limit archive size and validate paths before extraction. Apply local install checks.
+- [x] Resolve the repository to one commit. Find each `SKILL.md`. Show its folder and let users select several skills.
+- [x] Fetch the exact revision the user saw. Limit archive size and validate paths before extraction. Apply local install checks.
 
 **Try it.** Choose two of five skills. Simulate a new upstream commit after preview. Verify that only the two approved versions install.
 

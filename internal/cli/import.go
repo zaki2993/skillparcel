@@ -69,16 +69,31 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if !interactive() {
-		fmt.Fprintln(stderr, "skillparcel: Skillparcel needs a terminal to let you choose the skills. Nothing was imported.")
-		return 1
-	}
-	options := make([]skillOption, len(found))
+	list := make([]*skills.Skill, len(found))
+	labels := make([]string, len(found))
 	for i, c := range found {
-		options[i] = skillOption{
-			ID:    strconv.Itoa(i),
-			Label: fmt.Sprintf("%s  %s  %s", clean(c.skill.Name), c.skill.Hash[:12], clean(short(s.home, c.paths[0]))),
-		}
+		list[i] = c.skill
+		labels[i] = fmt.Sprintf("%s  %s  %s", clean(c.skill.Name), c.skill.Hash[:12], clean(short(s.home, c.paths[0])))
+	}
+	picked, code := pickSkills(stdout, stderr, "Choose the skills to import", "Import", list, labels)
+	if picked == nil {
+		return code
+	}
+	return s.installAll(stdout, stderr, statePath, picked, "Skillparcel records each skill. The originals stay as they are.", "Import")
+}
+
+// pickSkills lets the user choose skills from list, one version per name.
+// labels holds the text for each entry. verb names the action in messages.
+// If nothing was chosen, picked is nil and code is the exit code.
+func pickSkills(stdout, stderr io.Writer, title, verb string, list []*skills.Skill, labels []string) (picked []*skills.Skill, code int) {
+	done := strings.ToLower(verb) + "ed"
+	if !interactive() {
+		fmt.Fprintf(stderr, "skillparcel: Skillparcel needs a terminal to let you choose the skills. Nothing was %s.\n", done)
+		return nil, 1
+	}
+	options := make([]skillOption, len(list))
+	for i := range list {
+		options[i] = skillOption{ID: strconv.Itoa(i), Label: labels[i]}
 	}
 	check := func(ids []string) error {
 		if len(ids) == 0 {
@@ -87,10 +102,10 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		var names []string
 		for _, id := range ids {
 			i, err := strconv.Atoi(id)
-			if err != nil || i < 0 || i >= len(found) {
+			if err != nil || i < 0 || i >= len(list) {
 				return fmt.Errorf("unknown entry %q", id)
 			}
-			name := found[i].skill.Name
+			name := list[i].Name
 			if slices.Contains(names, name) {
 				return fmt.Errorf("choose one version of %s", name)
 			}
@@ -99,60 +114,64 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		return nil
 	}
 	fmt.Fprintln(stdout)
-	ids, ok, err := chooseImports(options, check)
+	ids, ok, err := chooseList(title, options, check)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot show the skill list: %v\n", err)
-		return 1
+		return nil, 1
 	}
 	if !ok {
-		fmt.Fprintln(stdout, "Canceled. Nothing was imported.")
-		return 0
+		fmt.Fprintf(stdout, "Canceled. Nothing was %s.\n", done)
+		return nil, 0
 	}
 	if err := check(ids); err != nil {
-		fmt.Fprintf(stderr, "skillparcel: %v. Nothing was imported.\n", err)
-		return 1
+		fmt.Fprintf(stderr, "skillparcel: %v. Nothing was %s.\n", err, done)
+		return nil, 1
 	}
-
-	var picked []candidate
-	var names []string
-	for i, c := range found {
+	for i, skill := range list {
 		if slices.Contains(ids, strconv.Itoa(i)) {
-			picked = append(picked, c)
-			names = append(names, c.skill.Name)
+			picked = append(picked, skill)
 		}
 	}
+	return picked, 0
+}
+
+// installAll shows the preview of each skill and asks once. Then it
+// installs and records each skill. note follows the previews.
+func (s *session) installAll(stdout, stderr io.Writer, statePath string, picked []*skills.Skill, note, verb string) int {
+	done := strings.ToLower(verb) + "ed"
+	var names []string
 	allPlans := make([][]plan, len(picked))
-	for i, c := range picked {
+	for i, skill := range picked {
 		fmt.Fprintln(stdout)
-		allPlans[i], _, _ = s.plans(c.skill)
-		s.writePreview(stdout, c.skill, allPlans[i])
+		allPlans[i], _, _ = s.plans(skill)
+		s.writePreview(stdout, skill, allPlans[i])
+		names = append(names, skill.Name)
 	}
-	fmt.Fprintln(stdout, "\nSkillparcel records each skill. The originals stay as they are.")
-	fmt.Fprintln(stdout)
-	ok, err = confirm(fmt.Sprintf("Import %s?", clean(strings.Join(names, ", "))), "Import")
+	fmt.Fprintf(stdout, "\n%s\n\n", note)
+	ok, err := confirm(fmt.Sprintf("%s %s?", verb, clean(strings.Join(names, ", "))), verb)
 	if err != nil {
-		fmt.Fprintf(stderr, "skillparcel: cannot ask for your approval: %v\nNothing was imported.\n", err)
+		fmt.Fprintf(stderr, "skillparcel: cannot ask for your approval: %v\nNothing was %s.\n", err, done)
 		return 1
 	}
 	if !ok {
-		fmt.Fprintln(stdout, "Canceled. Nothing was imported.")
+		fmt.Fprintf(stdout, "Canceled. Nothing was %s.\n", done)
 		return 0
 	}
 
 	failed := false
-	for i, c := range picked {
-		results, f := s.apply(stdout, c.skill, allPlans[i])
+	for i, skill := range picked {
+		results, f := s.apply(stdout, skill, allPlans[i])
 		failed = failed || f
 		// A record without any copy would only list skips.
 		if !slices.ContainsFunc(results, func(r store.Result) bool { return r.Installed }) {
-			fmt.Fprintf(stdout, "No agent got %s, so Skillparcel did not record it.\n", clean(c.skill.Name))
+			fmt.Fprintf(stdout, "No agent got %s, so Skillparcel did not record it.\n", clean(skill.Name))
 			continue
 		}
-		if err := saveResults(statePath, c.skill, allPlans[i], results, true); err != nil {
+		if err := saveResults(statePath, skill, allPlans[i], results, true); err != nil {
 			fmt.Fprintf(stderr, "skillparcel: the files are in place, but Skillparcel cannot save its install records: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Added %s to Skillparcel's records.\n", clean(c.skill.Name))
+		fmt.Fprintf(stdout, "Added %s to Skillparcel's records.\n", clean(skill.Name))
 	}
 	if failed {
 		return 1
