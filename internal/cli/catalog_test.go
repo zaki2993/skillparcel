@@ -13,6 +13,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
 )
 
 // hashOf returns the hash that skills.Read gives the skill with files.
@@ -27,6 +28,16 @@ func hashOf(t *testing.T, name string, files map[string]string) string {
 		t.Fatal(err)
 	}
 	return skill.Hash
+}
+
+// cacheDir returns the test cache folder. Its place depends on the OS.
+func cacheDir(t *testing.T) string {
+	t.Helper()
+	dir, err := store.CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func fakeCatalog(t *testing.T, entries ...catalog.Entry) {
@@ -141,7 +152,7 @@ func TestBrowseInstallsReviewedCommit(t *testing.T) {
 				t.Errorf("%s in %s = %q, %v, want the reviewed version", n, folder, data, err)
 			}
 		}
-		if !exists(filepath.Join(home, ".cache", "skillparcel", map[string]string{"alpha": alpha.Hash, "beta": beta.Hash}[n], n, "SKILL.md")) {
+		if !exists(filepath.Join(cacheDir(t), map[string]string{"alpha": alpha.Hash, "beta": beta.Hash}[n], n, "SKILL.md")) {
 			t.Errorf("%s is not in the cache", n)
 		}
 	}
@@ -191,18 +202,18 @@ func TestBrowseRefusesOtherFiles(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "cannot get alpha: the files at commit 111111111111 differ from the reviewed files. Nothing was installed.") {
 		t.Errorf("exit code = %d, stderr = %q", code, errOut)
 	}
-	if *asked != 0 || exists(filepath.Join(home, ".agents", "skills", "alpha")) || exists(filepath.Join(home, ".cache", "skillparcel")) {
+	if *asked != 0 || exists(filepath.Join(home, ".agents", "skills", "alpha")) || exists(cacheDir(t)) {
 		t.Error("the changed files were offered, installed, or cached")
 	}
 
 	// A changed copy in the cache is replaced by the reviewed files.
 	fakeCatalog(t, testEntry("alpha", "Frontend", good))
-	writeFile(t, filepath.Join(home, ".cache", "skillparcel", good, "alpha", "SKILL.md"), skillMD("alpha", "changed"))
+	writeFile(t, filepath.Join(cacheDir(t), good, "alpha", "SKILL.md"), skillMD("alpha", "changed"))
 	code, out, errOut := runCmd(t, "add")
 	if code != 0 || strings.Contains(out, "Using the cached copy") {
 		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
-	for _, path := range []string{filepath.Join(home, ".agents", "skills", "alpha", "SKILL.md"), filepath.Join(home, ".cache", "skillparcel", good, "alpha", "SKILL.md")} {
+	for _, path := range []string{filepath.Join(home, ".agents", "skills", "alpha", "SKILL.md"), filepath.Join(cacheDir(t), good, "alpha", "SKILL.md")} {
 		if data, _ := os.ReadFile(path); string(data) != skillMD("alpha", "v1") {
 			t.Errorf("%s = %q, want the reviewed version", path, data)
 		}
@@ -274,7 +285,7 @@ func TestBrowseCancelWritesNothing(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Canceled. Nothing was installed.") {
 		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
-	if exists(filepath.Join(home, ".cache", "skillparcel")) || exists(filepath.Join(home, ".agents", "skills", "alpha")) {
+	if exists(cacheDir(t)) || exists(filepath.Join(home, ".agents", "skills", "alpha")) {
 		t.Error("a canceled install wrote files")
 	}
 	// The same holds when the records already have the skill.
@@ -284,7 +295,7 @@ func TestBrowseCancelWritesNothing(t *testing.T) {
 	}
 	fakeConfirm(t, false)
 	runCmd(t, "add")
-	if exists(filepath.Join(home, ".cache", "skillparcel")) {
+	if exists(cacheDir(t)) {
 		t.Error("a canceled install wrote to the cache")
 	}
 }
