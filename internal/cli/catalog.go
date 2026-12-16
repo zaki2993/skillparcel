@@ -115,7 +115,51 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "skillparcel: cannot get %v. Nothing was installed.\n", err)
 		return 1
 	}
-	return s.installAll(stdout, stderr, statePath, list, "Skillparcel installs the reviewed files, from the commits shown above.", "Install")
+	code = s.installAll(stdout, stderr, statePath, list, "Skillparcel installs the reviewed files, from the commits shown above.", "Install")
+	saveCache(statePath, list)
+	return code
+}
+
+// saveCache keeps a copy of each skill that the user installed, so that a
+// later install needs no download. The cache holds only Skillparcel's
+// copies. A failed write costs only a later download.
+func saveCache(statePath string, list []*skills.Skill) {
+	cacheDir, err := store.CacheDir()
+	if err != nil {
+		return
+	}
+	state, err := store.LoadState(statePath)
+	if err != nil {
+		return
+	}
+	for _, skill := range list {
+		if !slices.ContainsFunc(state.Skills, func(r store.SkillRecord) bool {
+			return r.Name == skill.Name && r.Source == skill.Source && r.Hash == skill.Hash
+		}) {
+			continue // Canceled, or no copy was installed.
+		}
+		cached := filepath.Join(cacheDir, skill.Hash)
+		if readCache(cached, skill.Name, skill.Hash) != nil {
+			continue
+		}
+		os.RemoveAll(cached)
+		if err := skills.Install(skill, cached); err != nil {
+			os.RemoveAll(cached)
+		}
+	}
+}
+
+// readCache returns the cached copy of a skill, or nil if the cache holds no
+// real folder with the reviewed files.
+func readCache(cached, name, hash string) *skills.Skill {
+	dir := filepath.Join(cached, name)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return nil
+	}
+	if skill, err := skills.Read(dir); err == nil && skill.Hash == hash {
+		return skill
+	}
+	return nil
 }
 
 // writeCategory lists the entries of one category with the facts that
@@ -144,7 +188,7 @@ func (s *session) have(e catalog.Entry, state store.State) string {
 	source := reviewedSource(e)
 	other := false
 	for _, r := range state.Skills {
-		if r.Name == e.Name && r.Source == source {
+		if r.Name == e.Name && r.Source == source && copiesExist(r) {
 			if r.Hash == e.Hash {
 				return "installed"
 			}
@@ -162,6 +206,22 @@ func (s *session) have(e catalog.Entry, state store.State) string {
 		}
 	}
 	return ""
+}
+
+// copiesExist tells whether every recorded copy of r is still in place.
+func copiesExist(r store.SkillRecord) bool {
+	found := false
+	for _, res := range r.Results {
+		if !res.Installed {
+			continue
+		}
+		state, err := skills.Compare(res.Path, r.Hash)
+		if err != nil || state == skills.Missing || state == skills.Link {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // reviewedSource returns the source that the records keep for e. It is the
@@ -201,10 +261,8 @@ func fetchReviewed(ctx context.Context, stdout io.Writer, entries []catalog.Entr
 }
 
 func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, tmp string, roots map[string]string) (*skills.Skill, error) {
-	cached := ""
 	if cacheDir != "" {
-		cached = filepath.Join(cacheDir, e.Hash)
-		if skill, err := skills.Read(filepath.Join(cached, e.Name)); err == nil && skill.Hash == e.Hash {
+		if skill := readCache(filepath.Join(cacheDir, e.Hash), e.Name, e.Hash); skill != nil {
 			fmt.Fprintf(stdout, "Using the cached copy of %s.\n", e.Name)
 			return skill, nil
 		}
@@ -230,7 +288,16 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(filepath.Join(root, filepath.FromSlash(e.Path)), dir); err != nil {
+	// A link in the archive could point outside the folder, and a rename
+	// would then move a folder of the user.
+	src := root
+	for _, part := range strings.Split(e.Path, "/") {
+		src = filepath.Join(src, part)
+		if info, err := os.Lstat(src); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("commit %s has no folder %s", e.Commit[:12], e.Path)
+		}
+	}
+	if err := os.Rename(src, dir); err != nil {
 		return nil, fmt.Errorf("commit %s has no folder %s", e.Commit[:12], e.Path)
 	}
 	skill, err := skills.Read(dir)
@@ -240,14 +307,6 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 	}
 	if skill.Hash != e.Hash {
 		return nil, fmt.Errorf("the files at commit %s differ from the reviewed files", e.Commit[:12])
-	}
-	if cached != "" {
-		// The cache holds only Skillparcel's copies. A failed write costs
-		// only a later download.
-		os.RemoveAll(cached)
-		if err := skills.Install(skill, cached); err != nil {
-			os.RemoveAll(cached)
-		}
 	}
 	return skill, nil
 }

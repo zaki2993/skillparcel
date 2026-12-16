@@ -27,6 +27,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: go run ./internal/catalog/stars internal/catalog/catalog.json
+      # Pull requests from this job do not start the CI workflow.
+      - name: Check the catalog
+        run: go test ./internal/catalog
       - name: Propose the change
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

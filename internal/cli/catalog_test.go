@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"archive/zip"
+	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +72,11 @@ func TestBrowseOffline(t *testing.T) {
 	github.BaseURL = "http://127.0.0.1:1" // Any request fails.
 	t.Cleanup(func() { github.BaseURL = "https://api.github.com" })
 	putSkill(t, filepath.Join(home, ".claude", "skills"), "frontend-design", "")
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := cat.Skills[0] // The weekly job changes the star counts.
 
 	code, out, errOut := runCmd(t, "add")
 	if code != 0 || errOut != "" {
@@ -80,7 +88,7 @@ func TestBrowseOffline(t *testing.T) {
 		"  frontend-design  (a skill with this name is in ~/.claude/skills)\n",
 		"    Source:    https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/frontend-design\n",
 		"    License:   Apache-2.0\n",
-		"    Stars:     208,569 on 2026-12-16\n",
+		"    Stars:     " + thousands(first.Stars) + " on " + first.StarsDate + "\n",
 		"    Reviewed:  2026-12-16, commit c82f95bc9d46\n",
 		"  supabase-postgres-best-practices\n",
 		"Run 'skillparcel add' in a terminal to install a skill.",
@@ -247,5 +255,89 @@ func TestMenuBrowse(t *testing.T) {
 	code, out, _ := runCmd(t)
 	if code != 0 || calls != 2 || !strings.Contains(out, "Canceled. Nothing was installed.") {
 		t.Errorf("exit code = %d, menu calls = %d, output:\n%s", code, calls, out)
+	}
+}
+
+// A canceled install writes nothing, not even to the cache.
+func TestBrowseCancelWritesNothing(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex")
+	saveAgents(t, "codex")
+	head := sha1
+	fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", map[string]string{"skills/alpha/SKILL.md": skillMD("alpha", "v1")})})
+	fakeCatalog(t, testEntry("alpha", "Frontend", hashOf(t, "alpha", map[string]string{"SKILL.md": skillMD("alpha", "v1")})))
+	fakeCategory(t, "Frontend")
+	fakeImports(t, pickEntries("alpha"))
+	fakeConfirm(t, false)
+
+	code, out, errOut := runCmd(t, "add")
+	if code != 0 || !strings.Contains(out, "Canceled. Nothing was installed.") {
+		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	if exists(filepath.Join(home, ".cache", "skillparcel")) || exists(filepath.Join(home, ".agents", "skills", "alpha")) {
+		t.Error("a canceled install wrote files")
+	}
+}
+
+// A link in the archive cannot make Skillparcel move a folder of the user.
+func TestBrowseRefusesArchiveLinks(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex")
+	saveAgents(t, "codex")
+	outside := filepath.Join(home, "outside")
+	writeFile(t, filepath.Join(outside, "alpha", "SKILL.md"), skillMD("alpha", "v1"))
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fh := &zip.FileHeader{Name: "o-r-1/skills"}
+	fh.SetMode(fs.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(fh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte(outside))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	head := sha1
+	fakeGitHub(t, &head, map[string][]byte{sha1: buf.Bytes()})
+	fakeCatalog(t, testEntry("alpha", "Frontend", hashOf(t, "alpha", map[string]string{"SKILL.md": skillMD("alpha", "v1")})))
+	fakeCategory(t, "Frontend")
+	fakeImports(t, pickEntries("alpha"))
+	asked := fakeConfirm(t, true)
+
+	code, _, errOut := runCmd(t, "add")
+	if code != 1 || !strings.Contains(errOut, "commit 111111111111 has no folder skills/alpha") {
+		t.Errorf("exit code = %d, stderr = %q", code, errOut)
+	}
+	if *asked != 0 || !exists(filepath.Join(outside, "alpha", "SKILL.md")) {
+		t.Error("the folder behind the link was moved, or the install went on")
+	}
+}
+
+// A record whose copy is gone does not count as installed.
+func TestBrowseMarksMissingCopies(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex")
+	saveAgents(t, "codex")
+	head := sha1
+	fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", map[string]string{"skills/alpha/SKILL.md": skillMD("alpha", "v1")})})
+	fakeCatalog(t, testEntry("alpha", "Frontend", hashOf(t, "alpha", map[string]string{"SKILL.md": skillMD("alpha", "v1")})))
+	fakeCategory(t, "Frontend")
+	fakeImports(t, pickEntries("alpha"))
+	fakeConfirm(t, true)
+	if code, out, errOut := runCmd(t, "add"); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+
+	interactive = func() bool { return false }
+	t.Cleanup(func() { interactive = func() bool { return true } })
+	if _, out, _ := runCmd(t, "add"); !strings.Contains(out, "  alpha  (installed)\n") {
+		t.Errorf("alpha is not marked as installed:\n%s", out)
+	}
+	if err := os.RemoveAll(filepath.Join(home, ".agents", "skills", "alpha")); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ := runCmd(t, "add"); !strings.Contains(out, "  alpha\n") {
+		t.Errorf("alpha is still marked after its copy was removed:\n%s", out)
 	}
 }
