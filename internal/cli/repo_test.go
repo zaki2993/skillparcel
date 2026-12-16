@@ -1,0 +1,172 @@
+package cli
+
+import (
+	"archive/zip"
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zaki2993/skillparcel/internal/github"
+)
+
+const (
+	sha1 = "1111111111111111111111111111111111111111"
+	sha2 = "2222222222222222222222222222222222222222"
+)
+
+// repoZip returns a GitHub-style archive that holds files under the top
+// folder of the commit version.
+func repoZip(t *testing.T, version string, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range files {
+		w, err := zw.Create("o-r-" + version + "/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte(data))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func skillMD(name, version string) string {
+	return "---\nname: " + name + "\ndescription: Test skill.\n---\n# " + name + " " + version + "\n"
+}
+
+// fakeGitHub serves the repository o/r. head is the commit that HEAD
+// resolves to. zips maps each commit to its archive. *fetched counts the
+// archive downloads.
+func fakeGitHub(t *testing.T, head *string, zips map[string][]byte) (fetched *[]string) {
+	t.Helper()
+	fetched = new([]string)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/o/r/commits/HEAD":
+			w.Write([]byte(*head))
+		case strings.HasPrefix(r.URL.Path, "/repos/o/r/zipball/"):
+			sha := strings.TrimPrefix(r.URL.Path, "/repos/o/r/zipball/")
+			*fetched = append(*fetched, sha)
+			w.Write(zips[sha])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := github.BaseURL
+	github.BaseURL = srv.URL
+	t.Cleanup(func() { github.BaseURL = old })
+	return fetched
+}
+
+// pickNames selects the options for the skills in names.
+func pickNames(names ...string) func([]skillOption) []string {
+	return func(options []skillOption) []string {
+		var ids []string
+		for _, o := range options {
+			for _, n := range names {
+				if strings.HasPrefix(o.Label, n+"  ") {
+					ids = append(ids, o.ID)
+				}
+			}
+		}
+		return ids
+	}
+}
+
+// The phase example: choose two of five skills. A new upstream commit
+// after the preview does not change what installs.
+func TestAddRepoInstallsApprovedVersion(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude")
+	saveAgents(t, "codex", "claude")
+	names := []string{"alpha", "beta", "gamma", "delta", "epsilon"}
+	v1, v2 := map[string]string{}, map[string]string{}
+	for _, n := range names {
+		v1["skills/"+n+"/SKILL.md"] = skillMD(n, "v1")
+		v2["skills/"+n+"/SKILL.md"] = skillMD(n, "v2")
+	}
+	head := sha1
+	fetched := fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", v1), sha2: repoZip(t, "2", v2)})
+	fakeImports(t, pickNames("beta", "delta"))
+	oldInteractive, oldConfirm := interactive, confirm
+	t.Cleanup(func() { interactive, confirm = oldInteractive, oldConfirm })
+	interactive = func() bool { return true }
+	confirm = func(question, _ string) (bool, error) {
+		if question != "Install beta, delta?" {
+			t.Errorf("question = %q", question)
+		}
+		head = sha2 // The repository changes after the preview.
+		return true, nil
+	}
+
+	code, out, errOut := runCmd(t, "add", "https://github.com/o/r")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	for _, want := range []string{
+		"Commit:      " + sha1,
+		"  alpha    skills/alpha\n",
+		"Source:       https://github.com/o/r/tree/" + sha1 + "/skills/beta\n",
+		"Added delta to Skillparcel's records.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if len(*fetched) != 1 || (*fetched)[0] != sha1 {
+		t.Errorf("archive downloads = %v, want only %s", *fetched, sha1)
+	}
+	for _, n := range names {
+		for _, folder := range []string{filepath.Join(home, ".agents", "skills"), filepath.Join(home, ".claude", "skills")} {
+			data, err := os.ReadFile(filepath.Join(folder, n, "SKILL.md"))
+			switch {
+			case n == "beta" || n == "delta":
+				if string(data) != skillMD(n, "v1") {
+					t.Errorf("%s in %s = %q, %v, want version 1", n, folder, data, err)
+				}
+			case err == nil:
+				t.Errorf("%s was installed in %s", n, folder)
+			}
+		}
+	}
+	state, _ := loadState(t)
+	if len(state.Skills) != 2 || len(state.Skills[0].Owned) != 2 {
+		t.Errorf("records = %+v", state.Skills)
+	}
+}
+
+// Invalid skills and a skill at the top folder are listed. Without a
+// terminal nothing is installed.
+func TestAddRepoListsSkills(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex")
+	saveAgents(t, "codex")
+	head := sha1
+	fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", map[string]string{
+		"SKILL.md":            skillMD("r", "v1"),
+		"skills/bad/SKILL.md": skillMD("other", "v1"),
+	})})
+
+	code, out, errOut := runCmd(t, "add", "o/r")
+	if code != 1 || !strings.Contains(out, "  r  (top folder)\n") ||
+		!strings.Contains(out, `skills/bad: the name "other" must match the folder name "bad"`) ||
+		!strings.Contains(errOut, "needs a terminal") {
+		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	if exists(filepath.Join(home, ".agents", "skills", "r")) {
+		t.Error("add installed without approval")
+	}
+
+	code, _, errOut = runCmd(t, "add", "o/missing")
+	if code != 1 || !strings.Contains(errOut, "GitHub has no public repository o/missing. Nothing was installed.") {
+		t.Errorf("missing repository: exit code = %d, stderr = %q", code, errOut)
+	}
+}

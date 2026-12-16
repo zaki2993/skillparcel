@@ -1,0 +1,240 @@
+// Package github resolves a public GitHub repository to one commit and
+// fetches the archive of that exact commit.
+package github
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// BaseURL is the GitHub API address. Tests replace it.
+var BaseURL = "https://api.github.com"
+
+// Limits for one repository archive. They stop a huge download or a zip
+// bomb. Tests lower them.
+var (
+	maxArchive   int64 = 100 << 20
+	maxExtracted int64 = 200 << 20
+	maxEntries         = 20000
+)
+
+var client = &http.Client{Timeout: 2 * time.Minute}
+
+var (
+	ownerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+	namePattern  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	shaPattern   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+// Repo is a public GitHub repository.
+type Repo struct {
+	Owner, Name string
+}
+
+func (r Repo) String() string { return r.Owner + "/" + r.Name }
+
+// URL returns the repository's web address.
+func (r Repo) URL() string { return "https://github.com/" + r.String() }
+
+// Parse returns the repository in arg, which is owner/repo or the
+// repository's https://github.com URL. ok is false for any other text.
+func Parse(arg string) (r Repo, ok bool) {
+	s := arg
+	if rest, found := strings.CutPrefix(s, "https://github.com/"); found {
+		s = strings.TrimSuffix(strings.TrimSuffix(rest, "/"), ".git")
+	}
+	owner, name, found := strings.Cut(s, "/")
+	if !found || !ownerPattern.MatchString(owner) || !namePattern.MatchString(name) || name == "." || name == ".." {
+		return Repo{}, false
+	}
+	return Repo{owner, name}, true
+}
+
+// Resolve returns the commit SHA of the repository's default branch now.
+func Resolve(ctx context.Context, r Repo) (string, error) {
+	resp, err := get(ctx, r, "/commits/HEAD", "application/vnd.github.sha")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 100))
+	if err != nil {
+		return "", err
+	}
+	sha := strings.TrimSpace(string(body))
+	if !shaPattern.MatchString(sha) {
+		return "", errors.New("GitHub did not return a commit")
+	}
+	return sha, nil
+}
+
+// Download fetches the archive of commit sha and extracts it into dest,
+// which must not exist yet. It refuses unsafe paths and large archives.
+func Download(ctx context.Context, r Repo, sha, dest string) error {
+	if !shaPattern.MatchString(sha) {
+		return fmt.Errorf("%q is not a commit SHA", sha)
+	}
+	resp, err := get(ctx, r, "/zipball/"+sha, "application/vnd.github+json")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArchive+1))
+	if err != nil {
+		return fmt.Errorf("cannot download the archive: %w", err)
+	}
+	if int64(len(data)) > maxArchive {
+		return fmt.Errorf("the repository archive is larger than %d MB", maxArchive>>20)
+	}
+	return extract(data, dest)
+}
+
+// get sends a GET request for the repository path p and checks the status.
+func get(ctx context.Context, r Repo, p, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/repos/"+r.Owner+"/"+r.Name+p, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", "skillparcel")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach GitHub: %w", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("GitHub has no public repository %s", r)
+	case http.StatusConflict, http.StatusUnprocessableEntity:
+		return nil, fmt.Errorf("the repository %s has no commits", r)
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return nil, errors.New("GitHub refused the request. It allows 60 requests per hour without an account, so try again later")
+	default:
+		return nil, fmt.Errorf("GitHub answered %s", resp.Status)
+	}
+}
+
+// extract writes the archive into dest. GitHub puts every entry under one
+// top folder, which extract leaves out.
+func extract(data []byte, dest string) error {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return fmt.Errorf("the archive is not a valid ZIP file: %w", err)
+	}
+	if len(zr.File) > maxEntries {
+		return fmt.Errorf("the archive has more than %d entries", maxEntries)
+	}
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		return err
+	}
+	var links []*zip.File
+	var top string
+	var total int64
+	for _, f := range zr.File {
+		first, rest, _ := strings.Cut(f.Name, "/")
+		if top == "" {
+			top = first
+		}
+		rel := strings.TrimSuffix(rest, "/")
+		if first != top || first == "" || first == "." || first == ".." || !safe(rel) {
+			return fmt.Errorf("the archive has an unsafe path %q", f.Name)
+		}
+		if rel == "" {
+			continue
+		}
+		target := filepath.Join(dest, filepath.FromSlash(rel))
+		mode := f.Mode()
+		switch {
+		case mode.IsDir():
+			err = os.MkdirAll(target, 0o755)
+		case mode&fs.ModeSymlink != 0:
+			links = append(links, f)
+		case mode.IsRegular():
+			var n int64
+			n, err = writeFile(f, target, maxExtracted-total)
+			total += n
+		default:
+			err = fmt.Errorf("the archive has a special file %q", f.Name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// Make the links last, so that no file above is written through one.
+	// The skill checks refuse a skill that holds a link.
+	for _, f := range links {
+		rel := strings.TrimSuffix(strings.SplitN(f.Name, "/", 2)[1], "/")
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		link, err := io.ReadAll(io.LimitReader(rc, 4096))
+		rc.Close()
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.Symlink(string(link), target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeFile writes the archive entry f to a new file at target. It writes
+// at most limit bytes and returns the number written.
+func writeFile(f *zip.File, target string, limit int64) (int64, error) {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return 0, err
+	}
+	perm := fs.FileMode(0o644)
+	if f.Mode()&0o111 != 0 {
+		perm = 0o755
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close()
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return 0, err
+	}
+	n, err := io.Copy(out, io.LimitReader(rc, limit+1))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n > limit {
+		err = fmt.Errorf("the archive holds more than %d MB", maxExtracted>>20)
+	}
+	return n, err
+}
+
+// safe reports whether rel stays inside the archive's top folder. An empty
+// rel is the top folder itself.
+func safe(rel string) bool {
+	if rel == "" {
+		return true
+	}
+	return !strings.ContainsAny(rel, "\\\x00") && !path.IsAbs(rel) && path.Clean(rel) == rel &&
+		rel != ".." && !strings.HasPrefix(rel, "../")
+}

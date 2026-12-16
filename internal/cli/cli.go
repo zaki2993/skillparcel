@@ -22,6 +22,7 @@ Usage:
 Commands:
   agents           Choose your agents, or show them without a terminal.
   add <folder>     Install a skill from a local folder for your agents.
+  add <owner/repo> Install skills from a public GitHub repository.
   import           Share skills from your agents' folders with your other agents.
   list             Show your skills and what each agent can use.
   remove [name]    Remove skills and the unchanged copies Skillparcel made.

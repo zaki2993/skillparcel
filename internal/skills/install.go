@@ -280,3 +280,28 @@ func Scan(folders []string) []Found {
 	}
 	return found
 }
+
+// Find reads each folder under root that holds a SKILL.md file. Path in
+// each result is relative to root, with forward slashes, and "." for root.
+func Find(root string) []Found {
+	var found []Found
+	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			rel, _ := filepath.Rel(root, path)
+			found = append(found, Found{Path: filepath.ToSlash(rel), Real: path, Err: err})
+			return nil
+		}
+		if d.Name() != "SKILL.md" || d.IsDir() {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			return err
+		}
+		skill, err := Read(dir)
+		found = append(found, Found{Path: filepath.ToSlash(rel), Real: dir, Skill: skill, Err: err})
+		return nil
+	})
+	return found
+}

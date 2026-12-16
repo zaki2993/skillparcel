@@ -1,0 +1,197 @@
+package github
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const sha = "0123456789abcdef0123456789abcdef01234567"
+
+// entry is one file in a test archive. A mode with fs.ModeSymlink makes a
+// link to data.
+type entry struct {
+	name string
+	data string
+	mode fs.FileMode
+}
+
+func makeZip(t *testing.T, entries ...entry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		h := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
+		mode := e.mode
+		if mode == 0 {
+			mode = 0o644
+			if strings.HasSuffix(e.name, "/") {
+				mode = fs.ModeDir | 0o755
+			}
+		}
+		h.SetMode(mode)
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestParse(t *testing.T) {
+	for arg, want := range map[string]string{
+		"owner/repo":                         "owner/repo",
+		"https://github.com/owner/repo":      "owner/repo",
+		"https://github.com/owner/repo/":     "owner/repo",
+		"https://github.com/owner/repo.git":  "owner/repo",
+		"my-org/skills.v2":                   "my-org/skills.v2",
+		"owner":                              "",
+		"owner/repo/extra":                   "",
+		"https://github.com/owner/repo/tree": "",
+		"http://github.com/owner/repo":       "",
+		"-owner/repo":                        "",
+		"owner/..":                           "",
+		"react forms":                        "",
+	} {
+		r, ok := Parse(arg)
+		if got := r.String(); ok != (want != "") || (ok && got != want) {
+			t.Errorf("Parse(%q) = %q, %v, want %q", arg, got, ok, want)
+		}
+	}
+}
+
+func TestExtract(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "repo")
+	data := makeZip(t,
+		entry{name: "o-r-abc/"},
+		entry{name: "o-r-abc/skills/demo/SKILL.md", data: "hello"},
+		entry{name: "o-r-abc/skills/demo/run.sh", data: "echo", mode: 0o755},
+		entry{name: "o-r-abc/skills/demo/link", data: "/etc/passwd", mode: fs.ModeSymlink | 0o777},
+	)
+	if err := extract(data, dest); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "skills", "demo", "SKILL.md")); err != nil || string(b) != "hello" {
+		t.Errorf("SKILL.md = %q, %v", b, err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "skills", "demo", "run.sh")); err != nil || info.Mode().Perm() != 0o755 {
+		t.Errorf("run.sh mode = %v, %v", info, err)
+	}
+	if target, err := os.Readlink(filepath.Join(dest, "skills", "demo", "link")); err != nil || target != "/etc/passwd" {
+		t.Errorf("link = %q, %v", target, err)
+	}
+}
+
+func TestExtractRefusesUnsafeArchives(t *testing.T) {
+	for name, entries := range map[string][]entry{
+		"parent path":     {{name: "o-r-abc/"}, {name: "o-r-abc/../evil", data: "x"}},
+		"inner parent":    {{name: "o-r-abc/a/../../evil", data: "x"}},
+		"absolute path":   {{name: "/etc/evil", data: "x"}},
+		"parent top":      {{name: "../evil", data: "x"}},
+		"backslash":       {{name: "o-r-abc/a\\..\\evil", data: "x"}},
+		"two top folders": {{name: "o-r-abc/a", data: "x"}, {name: "other/b", data: "x"}},
+		"same file twice": {{name: "o-r-abc/a", data: "x"}, {name: "o-r-abc/a", data: "y"}},
+		"file under link": {{name: "o-r-abc/d", data: "/tmp", mode: fs.ModeSymlink | 0o777}, {name: "o-r-abc/d", data: "x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dest := filepath.Join(root, "repo")
+			if err := extract(makeZip(t, entries...), dest); err == nil {
+				t.Error("extract succeeded")
+			}
+			if _, err := os.Lstat(filepath.Join(root, "evil")); err == nil {
+				t.Error("extract wrote outside the folder")
+			}
+		})
+	}
+}
+
+func TestExtractLimits(t *testing.T) {
+	oldEntries, oldExtracted := maxEntries, maxExtracted
+	t.Cleanup(func() { maxEntries, maxExtracted = oldEntries, oldExtracted })
+
+	maxEntries = 2
+	data := makeZip(t, entry{name: "o-r-abc/a", data: "x"}, entry{name: "o-r-abc/b", data: "x"}, entry{name: "o-r-abc/c", data: "x"})
+	if err := extract(data, filepath.Join(t.TempDir(), "repo")); err == nil || !strings.Contains(err.Error(), "more than 2 entries") {
+		t.Errorf("entries: err = %v", err)
+	}
+
+	maxEntries, maxExtracted = oldEntries, 10
+	data = makeZip(t, entry{name: "o-r-abc/a", data: "123456"}, entry{name: "o-r-abc/b", data: "123456"})
+	if err := extract(data, filepath.Join(t.TempDir(), "repo")); err == nil || !strings.Contains(err.Error(), "holds more than") {
+		t.Errorf("size: err = %v", err)
+	}
+}
+
+func TestResolveAndDownload(t *testing.T) {
+	archive := makeZip(t, entry{name: "o-r-abc/SKILL.md", data: "hi"})
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		switch r.URL.Path {
+		case "/repos/o/r/commits/HEAD":
+			if r.Header.Get("Accept") != "application/vnd.github.sha" {
+				t.Errorf("Accept = %q", r.Header.Get("Accept"))
+			}
+			w.Write([]byte(sha))
+		case "/repos/o/r/zipball/" + sha:
+			w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	ctx := context.Background()
+	repo := Repo{"o", "r"}
+	got, err := Resolve(ctx, repo)
+	if err != nil || got != sha {
+		t.Fatalf("Resolve = %q, %v", got, err)
+	}
+	dest := filepath.Join(t.TempDir(), "r")
+	if err := Download(ctx, repo, sha, dest); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dest, "SKILL.md")); string(b) != "hi" {
+		t.Errorf("SKILL.md = %q", b)
+	}
+
+	oldArchive := maxArchive
+	maxArchive = 10
+	err = Download(ctx, repo, sha, filepath.Join(t.TempDir(), "r"))
+	maxArchive = oldArchive
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("large archive: err = %v", err)
+	}
+
+	for code, want := range map[int]string{
+		http.StatusNotFound:            "no public repository o/r",
+		http.StatusForbidden:           "60 requests per hour",
+		http.StatusConflict:            "has no commits",
+		http.StatusInternalServerError: "GitHub answered 500",
+	} {
+		status = code
+		if _, err := Resolve(ctx, repo); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("status %d: err = %v, want %q", code, err, want)
+		}
+	}
+}
