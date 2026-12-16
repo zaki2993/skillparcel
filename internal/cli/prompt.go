@@ -150,7 +150,7 @@ var confirm = func(question, action string) (bool, error) {
 	var yes bool
 	field := huh.NewConfirm().
 		Title(question).
-		Description("Enter confirms. Esc cancels.").
+		Description("Left and right choose. Enter accepts. Esc cancels.").
 		Affirmative(action).
 		Negative("Cancel").
 		Value(&yes)

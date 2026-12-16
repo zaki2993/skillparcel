@@ -259,7 +259,8 @@ func TestAddArguments(t *testing.T) {
 	}
 }
 
-// A new agent that reads an existing copy gets a record without a question.
+// A new agent that reads an existing copy gets a record without a question,
+// but only in a terminal.
 func TestAddRecordsAgentOfExistingCopy(t *testing.T) {
 	newHome(t)
 	saveAgents(t, "codex")
@@ -269,6 +270,14 @@ func TestAddRecordsAgentOfExistingCopy(t *testing.T) {
 		t.Fatalf("first add: exit code = %d, stderr = %q", code, errOut)
 	}
 	saveAgents(t, "codex", "pi")
+	interactive = func() bool { return false }
+	if code, _, errOut := runAddCmd(t, dir); code != 0 {
+		t.Errorf("add without a terminal: exit code = %d, stderr = %q", code, errOut)
+	}
+	if state, _ := loadState(t); len(state.Skills[0].Agents) != 1 {
+		t.Errorf("add without a terminal changed the record: %+v", state.Skills[0])
+	}
+	interactive = func() bool { return true }
 	code, out, _ := runAddCmd(t, dir)
 	if code != 0 || !strings.Contains(out, "Nothing to install.") || *asked != 1 {
 		t.Errorf("second add: exit code = %d, asked %d times, output:\n%s", code, *asked, out)
