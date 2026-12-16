@@ -242,3 +242,75 @@ func TestRemoveTwoPathsToOneFolder(t *testing.T) {
 		t.Errorf("state has %d records, want 0", len(state.Skills))
 	}
 }
+
+// A skills folder that became a link to another copy of the skill keeps
+// that copy, even when its content matches.
+func TestRemoveKeepsCopyBehindNewLink(t *testing.T) {
+	home := newHome(t)
+	saveAgents(t, "codex")
+	dir := installDemo(t)
+	shared := filepath.Join(home, ".agents", "skills")
+	theirs := filepath.Join(home, "dotfiles", "skills")
+	if err := os.CopyFS(filepath.Join(theirs, "demo"), os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(shared); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(theirs, shared); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, _ := runCmd(t, "remove", "demo")
+	if code != 0 || !strings.Contains(out, "For Codex: keep, Skillparcel did not make this copy") {
+		t.Errorf("exit code = %d, output:\n%s", code, out)
+	}
+	if !exists(filepath.Join(theirs, "demo", "SKILL.md")) {
+		t.Error("remove deleted a copy that Skillparcel did not make")
+	}
+}
+
+// A SKILL.md that links into the deleted copy gives no access after.
+func TestRemoveLinkedFileLosesAccess(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "pi")
+	saveAgents(t, "codex", "pi")
+	installDemo(t)
+	piCopy := filepath.Join(home, ".pi", "agent", "skills", "demo")
+	if err := os.MkdirAll(piCopy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".agents", "skills", "demo", "SKILL.md"), filepath.Join(piCopy, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	fakeConfirm(t, false)
+	if _, out, _ := runCmd(t, "remove", "demo"); !strings.Contains(out, "Agents that lose access: Codex, Pi.") {
+		t.Errorf("preview:\n%s", out)
+	}
+}
+
+// A failed deletion keeps the record and says that the copy is still there.
+func TestRemoveCannotDelete(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores folder permissions")
+	}
+	home := newHome(t)
+	saveAgents(t, "codex")
+	installDemo(t)
+	shared := filepath.Join(home, ".agents", "skills")
+	if err := os.Chmod(shared, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(shared, 0o755) })
+
+	code, out, errOut := runCmd(t, "remove", "demo")
+	if code != 1 || !strings.Contains(out, "Could not delete ~/.agents/skills/demo: ") || !strings.Contains(errOut, "could not delete every copy") {
+		t.Errorf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	if !exists(filepath.Join(shared, "demo", "SKILL.md")) {
+		t.Error("the copy is gone")
+	}
+	if state, _ := loadState(t); len(state.Skills) != 1 {
+		t.Errorf("state has %d records, want 1", len(state.Skills))
+	}
+}

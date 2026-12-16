@@ -61,7 +61,8 @@ type SkillRecord struct {
 	Hash   string `json:"hash"`
 	// Agents lists the agents that should have this skill.
 	Agents []string `json:"agents"`
-	// Owned lists the folders where Skillparcel made the copy. Only these
+	// Owned lists the real paths of the folders where Skillparcel made the
+	// copy. Older records can hold the path without links resolved. Only these
 	// copies are Skillparcel's to change or remove.
 	Owned []string `json:"owned"`
 	// Results holds the last install result for each agent.

@@ -186,7 +186,9 @@ func Compare(dest, want string) (CopyState, error) {
 // version whose hash is want. It first moves the copy into a hidden folder
 // beside it and checks it again there. A copy that changed goes back
 // to its place, so a late edit is never lost. A missing copy is no error.
-func Remove(dest, want string) error {
+// real is the real path of the copy that the user approved. If a link now
+// leads dest to another folder, Remove keeps that folder.
+func Remove(dest, want, real string) error {
 	state, err := Compare(dest, want)
 	if err != nil {
 		return err
@@ -196,6 +198,9 @@ func Remove(dest, want string) error {
 	}
 	if state != Same {
 		return errors.New("the copy changed after the preview. Skillparcel left it unchanged")
+	}
+	if now, err := filepath.EvalSymlinks(dest); err != nil || now != real {
+		return errors.New("a link now leads to another folder. Skillparcel left it unchanged")
 	}
 	tmp, err := os.MkdirTemp(filepath.Dir(dest), ".skillparcel-remove-*")
 	if err != nil {

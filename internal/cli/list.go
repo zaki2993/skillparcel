@@ -75,7 +75,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			}
 			symbol, path, note := s.access(r, a)
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", symbol, a.Name, clean(short(s.home, path)), clean(note))
-			if symbol != "✗" && !slices.ContainsFunc(reload, func(x agents.Agent) bool { return x.Name == a.Name }) {
+			if symbol != "✗" && !s.absent(a) && !slices.ContainsFunc(reload, func(x agents.Agent) bool { return x.Name == a.Name }) {
 				reload = append(reload, a)
 			}
 		}
@@ -140,7 +140,7 @@ func (s *session) access(r store.SkillRecord, a agents.Agent) (symbol, path, not
 		case state == skills.Link:
 			symbol = "?"
 			notes = append(notes, "a link replaced the copy")
-		case !present(filepath.Join(res.Path, "SKILL.md")):
+		case !isFile(filepath.Join(res.Path, "SKILL.md")):
 			symbol = "✗"
 			notes = append(notes, "the copy has no SKILL.md")
 		case state == skills.Changed:
@@ -160,26 +160,39 @@ func (s *session) access(r store.SkillRecord, a agents.Agent) (symbol, path, not
 		}
 	}
 
-	// The agent may also find a copy in another folder that it reads.
-	usable := symbol != "✗"
+	// The agent may also find a copy in another folder that it reads. Two
+	// paths to one folder count as one copy.
 	here := agents.Agent{Folders: []string{filepath.Dir(res.Path)}}
+	var seen []string
+	if real, err := filepath.EvalSymlinks(res.Path); err == nil {
+		seen = append(seen, real)
+	}
 	for _, folder := range a.Folders {
 		other := filepath.Join(folder, r.Name)
-		if (res.Path != "" && agents.Reads(here, folder)) || !present(filepath.Join(other, "SKILL.md")) {
+		if (res.Path != "" && agents.Reads(here, folder)) || !isFile(filepath.Join(other, "SKILL.md")) {
 			continue
 		}
-		if usable {
-			notes = append(notes, "another copy is in "+short(s.home, other)+", the agent may load either")
-		} else {
-			notes = append(notes, "another copy is in "+short(s.home, other)+", the agent may load it")
+		if real, err := filepath.EvalSymlinks(other); err == nil {
+			if slices.Contains(seen, real) {
+				continue
+			}
+			seen = append(seen, real)
 		}
+		notes = append(notes, "another copy is in "+short(s.home, other)+", the agent may load it")
 		symbol = "?"
 	}
 	return symbol, res.Path, strings.Join(notes, ", ")
 }
 
-// present reports whether anything exists at path. It does not follow links.
-func present(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
+// absent reports whether detection found no sign of agent a.
+func (s *session) absent(a agents.Agent) bool {
+	return slices.ContainsFunc(s.detections, func(d agents.Detection) bool {
+		return d.Agent.Name == a.Name && d.State == agents.Absent
+	})
+}
+
+// isFile reports whether path leads to a regular file. It follows links.
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }

@@ -116,8 +116,8 @@ Menus and direct commands call the same functions. Keep terminal prompts out of 
 
 ### 5. List and remove
 
-- [ ] Show each agent's access, local edits, conflicts, and any reload step. Label uncertain results.
-- [ ] Preview who loses access. Remove the skill from the saved set and delete only unchanged copies that Skillparcel owns.
+- [x] Show each agent's access, local edits, conflicts, and any reload step. Label uncertain results.
+- [x] Preview who loses access. Remove the skill from the saved set and delete only unchanged copies that Skillparcel owns.
 
 **Try it.** Edit one copy. Remove the skill. Confirm that the edited file survives and the untouched managed copy disappears.
 

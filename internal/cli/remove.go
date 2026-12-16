@@ -36,6 +36,7 @@ type removal struct {
 // copyPlan tells what happens to one copy of a skill.
 type copyPlan struct {
 	path   string
+	real   string         // The path with links resolved, or path if the copy is gone.
 	agents []agents.Agent // The recorded agents that use this copy.
 	delete bool
 	note   string
@@ -143,13 +144,18 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 // only an unchanged copy that Skillparcel made in a known skills folder.
 func (s *session) planRemoval(r store.SkillRecord) removal {
 	rm := removal{record: r}
+	// Two paths can lead to one folder, so compare real paths.
 	add := func(path string) *copyPlan {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			real = path
+		}
 		for i := range rm.copies {
-			if rm.copies[i].path == path {
+			if rm.copies[i].real == real {
 				return &rm.copies[i]
 			}
 		}
-		rm.copies = append(rm.copies, copyPlan{path: path})
+		rm.copies = append(rm.copies, copyPlan{path: path, real: real})
 		return &rm.copies[len(rm.copies)-1]
 	}
 	for _, a := range s.all {
@@ -164,7 +170,22 @@ func (s *session) planRemoval(r store.SkillRecord) removal {
 
 	for i := range rm.copies {
 		c := &rm.copies[i]
-		if !slices.Contains(r.Owned, c.path) {
+		state, err := skills.Compare(c.path, r.Hash)
+		if err == nil && state == skills.Missing {
+			c.note = "already gone"
+			continue
+		}
+		if err == nil && state == skills.Link {
+			c.note = "keep, a link replaced the copy"
+			continue
+		}
+		// A linked skills folder can lead back to the folder the skill came from.
+		if src, err := filepath.EvalSymlinks(r.Source); err == nil && c.real == src {
+			c.note = "keep, it is the original source folder"
+			continue
+		}
+		// A link can lead an owned path to a folder that Skillparcel did not make.
+		if !slices.Contains(r.Owned, c.real) {
 			c.note = "keep, Skillparcel did not make this copy"
 			continue
 		}
@@ -173,26 +194,14 @@ func (s *session) planRemoval(r store.SkillRecord) removal {
 			c.note = "keep, it is not in a known skills folder"
 			continue
 		}
-		// A linked skills folder can lead back to the folder the skill came from.
-		if real, err := filepath.EvalSymlinks(c.path); err == nil {
-			if src, err := filepath.EvalSymlinks(r.Source); err == nil && real == src {
-				c.note = "keep, it is the original source folder"
-				continue
-			}
-		}
-		state, err := skills.Compare(c.path, r.Hash)
 		switch {
 		case err != nil:
 			c.note = "keep, cannot check it: " + err.Error()
-		case state == skills.Missing:
-			c.note = "already gone"
 		case state == skills.Same:
 			c.delete = true
 			c.note = "delete"
 		case state == skills.Changed:
 			c.note = "keep, it has local edits"
-		case state == skills.Link:
-			c.note = "keep, a link replaced the copy"
 		}
 	}
 	return rm
@@ -203,7 +212,7 @@ func (s *session) writeRemovePreview(stdout io.Writer, removals []removal) {
 	for _, rm := range removals {
 		for _, c := range rm.copies {
 			if c.delete {
-				deleted = append(deleted, c.path)
+				deleted = append(deleted, c.real)
 			}
 		}
 	}
@@ -234,17 +243,10 @@ func (s *session) writeRemovePreview(stdout io.Writer, removals []removal) {
 }
 
 // loseAccess returns the agents that read a copy of the skill in r now and
-// read none after the deletion of the copies in deleted. A copy counts only
-// if it has a SKILL.md file. It leaves out agents that are not installed,
-// unless the skill was installed for them.
-func (s *session) loseAccess(r store.SkillRecord, deleted []string) []string {
-	// Compare real paths, so a link to a deleted copy counts as deleted too.
-	var gone []string
-	for _, p := range deleted {
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			gone = append(gone, real)
-		}
-	}
+// read none after the deletion of the copies in gone, which holds real
+// paths. A copy counts only if it has a SKILL.md file. It leaves out agents
+// that are not installed, unless the skill was installed for them.
+func (s *session) loseAccess(r store.SkillRecord, gone []string) []string {
 	var names []string
 	for _, d := range s.detections {
 		if d.State == agents.Absent && !slices.Contains(r.Agents, d.Agent.Command) {
@@ -252,12 +254,16 @@ func (s *session) loseAccess(r store.SkillRecord, deleted []string) []string {
 		}
 		before, after := false, false
 		for _, folder := range d.Agent.Folders {
-			entry := filepath.Join(folder, r.Name)
-			if !present(filepath.Join(entry, "SKILL.md")) {
+			file := filepath.Join(folder, r.Name, "SKILL.md")
+			if !isFile(file) {
 				continue
 			}
 			before = true
-			if real, err := filepath.EvalSymlinks(entry); err != nil || !slices.Contains(gone, real) {
+			// A link to a deleted copy, or to a file in it, gives no access after.
+			real, err := filepath.EvalSymlinks(file)
+			if err != nil || !slices.ContainsFunc(gone, func(g string) bool {
+				return strings.HasPrefix(real, g+string(filepath.Separator))
+			}) {
 				after = true
 			}
 		}
@@ -277,8 +283,8 @@ func (s *session) applyRemovals(stdout io.Writer, removals []removal) (done []st
 			if !c.delete {
 				continue
 			}
-			if err := skills.Remove(c.path, rm.record.Hash); err != nil {
-				fmt.Fprintf(stdout, "Kept %s: %s.\n", clean(short(s.home, c.path)), clean(strings.TrimSuffix(err.Error(), ".")))
+			if err := skills.Remove(c.path, rm.record.Hash, c.real); err != nil {
+				fmt.Fprintf(stdout, "Could not delete %s: %s.\n", clean(short(s.home, c.path)), clean(strings.TrimSuffix(err.Error(), ".")))
 				ok = false
 				continue
 			}

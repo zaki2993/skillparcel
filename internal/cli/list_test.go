@@ -50,7 +50,7 @@ func TestListShowsAccess(t *testing.T) {
 	for name, want := range map[string]string{
 		"Codex":       "✓ Codex ~/.agents/skills/demo",
 		"Claude Code": "✓ Claude Code ~/.claude/skills/demo local edits",
-		"Pi":          "? Pi ~/.agents/skills/demo agent may be installed, another copy is in ~/.pi/agent/skills/demo, the agent may load either",
+		"Pi":          "? Pi ~/.agents/skills/demo agent may be installed, another copy is in ~/.pi/agent/skills/demo, the agent may load it",
 	} {
 		if got[name] != want {
 			t.Errorf("%s line = %q, want %q", name, got[name], want)
@@ -151,5 +151,41 @@ func TestListUnusableCopyAndOtherCopy(t *testing.T) {
 	_, out, _ = runCmd(t, "list")
 	if pi := lines(out)["Pi"]; !strings.HasPrefix(pi, "? Pi") || !strings.HasSuffix(pi, "another copy is in ~/.agents/skills/demo, the agent may load it") {
 		t.Errorf("Pi line = %q", pi)
+	}
+}
+
+// An agent that is not installed gets no reload step. A link to the
+// recorded copy is no other copy, and a folder named SKILL.md is no skill.
+func TestListAbsentAgentAndLinkedCopy(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "pi")
+	saveAgents(t, "codex", "pi")
+	installDemo(t)
+	piCopy := filepath.Join(home, ".pi", "agent", "skills", "demo")
+	if err := os.MkdirAll(filepath.Dir(piCopy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".agents", "skills", "demo"), piCopy); err != nil {
+		t.Fatal(err)
+	}
+
+	_, out, _ := runCmd(t, "list")
+	table, steps, _ := strings.Cut(out, "Reload steps:")
+	got := lines(table)
+	if got["Pi"] != "✓ Pi ~/.agents/skills/demo" {
+		t.Errorf("Pi line = %q", got["Pi"])
+	}
+	if !strings.HasPrefix(got["Codex"], "? Codex") || strings.Contains(steps, "Codex:") || !strings.Contains(steps, "Pi:") {
+		t.Errorf("output:\n%s", out)
+	}
+
+	if err := os.Remove(piCopy); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(piCopy, "SKILL.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ := runCmd(t, "list"); lines(out)["Pi"] != "✓ Pi ~/.agents/skills/demo" {
+		t.Errorf("Pi line = %q", lines(out)["Pi"])
 	}
 }
