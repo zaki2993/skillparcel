@@ -188,6 +188,16 @@ Confirm that each agent lists the skill once. Remove it and verify that unrelate
 **Try it.** Run `skillparcel` in an empty home. Finish the 3 steps with only arrows, Space, and Enter.
 Open the main menu and list, remove, and repair the skills.
 
+### 14. One place for my skills
+
+- [ ] Cut the main menu to 4 items: Add skills, My skills, Agents, and Quit. Keep every command.
+- [ ] Show all skills in My skills, also the skills that the agents had before Skillparcel. Show the state of each.
+- [ ] Share, repair, and remove the selected skills from My skills. Offer only the actions that apply.
+- [ ] After setup, tell the user about skills that the agents had before.
+
+**Try it.** Put a skill in one agent's folder. Run `skillparcel`, open My skills, and share it with the other agents.
+Remove a copy, then repair it from My skills.
+
 ## Verification
 
 Run these checks from the repository root after phase 1 introduces Go files. Use the same checks in GitHub Actions on each pull request.

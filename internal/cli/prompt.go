@@ -48,12 +48,8 @@ var chooseAgents = func(title string, options []agentOption) (ids []string, ok b
 }
 
 const (
-	menuBrowse = "browse"
-	menuSearch = "search"
-	menuList   = "list"
-	menuRemove = "remove"
-	menuSync   = "sync"
-	menuImport = "import"
+	menuAdd    = "add"
+	menuMine   = "mine"
 	menuAgents = "agents"
 	menuQuit   = "quit"
 )
@@ -65,18 +61,30 @@ var mainMenu = func(selected []string) (choice string, ok bool, err error) {
 		Title("Skillparcel").
 		Description("Your agents: "+strings.Join(selected, ", ")+"\nEnter opens. Esc quits.").
 		Options(
-			huh.NewOption("Install skills by category", menuBrowse),
-			huh.NewOption("Search skills by task", menuSearch),
-			huh.NewOption("Show my skills", menuList),
-			huh.NewOption("Remove skills", menuRemove),
-			huh.NewOption("Repair missing copies", menuSync),
-			huh.NewOption("Share skills from one agent with the others", menuImport),
-			huh.NewOption("Change agents", menuAgents),
+			huh.NewOption("Add skills       install reviewed skills by category or task", menuAdd),
+			huh.NewOption("My skills        see, share, repair, or remove your skills", menuMine),
+			huh.NewOption("Agents           choose the agents that get skills", menuAgents),
 			huh.NewOption("Quit", menuQuit),
 		).
 		Value(&choice)
 	ok, err = runField(field)
 	return choice, ok, err
+}
+
+// chooseAction shows the actions under title and returns the ID of the
+// chosen one, or ok false if the user cancels.
+var chooseAction = func(title string, actions []skillOption) (id string, ok bool, err error) {
+	opts := make([]huh.Option[string], len(actions))
+	for i, a := range actions {
+		opts[i] = huh.NewOption(a.Label, a.ID)
+	}
+	field := huh.NewSelect[string]().
+		Title(title).
+		Description("Enter chooses. Esc goes back to the list.").
+		Options(opts...).
+		Value(&id)
+	ok, err = runField(field)
+	return id, ok, err
 }
 
 // chooseSkills shows a list of skill names to remove. It returns the
