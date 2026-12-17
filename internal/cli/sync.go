@@ -149,6 +149,11 @@ func hasEntry(a agents.Agent, name string) (found bool, err error) {
 // once.
 func (s *session) repair(stdout, stderr io.Writer, statePath string, records []store.SkillRecord, ids []string) int {
 	items, problems := s.missing(records, ids)
+	return s.repairItems(stdout, stderr, statePath, items, problems)
+}
+
+// repairItems does the repairs that missing returned.
+func (s *session) repairItems(stdout, stderr io.Writer, statePath string, items []repairItem, problems []string) int {
 	if len(items) == 0 && len(problems) == 0 {
 		fmt.Fprintln(stdout, "Nothing to repair. Each agent has its saved skills.")
 		return 0

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -41,9 +40,13 @@ func (s *session) mySkills(stdout, stderr io.Writer) int {
 			return code
 		}
 		records := state.Skills
-		found := s.unmanaged(records)
+		found, skipped := s.unmanaged(records)
 		if len(records) == 0 && len(found) == 0 {
-			fmt.Fprintln(stdout, "Your agents have no skills yet. Choose Add skills in the menu.")
+			if skipped > 0 {
+				fmt.Fprintf(stdout, "Your agents' folders hold %d entries that Skillparcel cannot use, such as links. Run 'skillparcel import' to see why.\n", skipped)
+			} else {
+				fmt.Fprintln(stdout, "Your agents have no skills yet. Choose Add skills in the menu.")
+			}
 			break
 		}
 
@@ -134,6 +137,10 @@ func (s *session) mySkills(stdout, stderr io.Writer) int {
 			}
 			actions = append(actions, skillOption{ID: actionRemove, Label: label})
 		}
+		if len(actions) == 0 {
+			fmt.Fprintln(stdout, "No action fits the selected skills. The details in the list tell why.")
+			continue
+		}
 		actions = append(actions, skillOption{ID: actionBack, Label: "Back to the list"})
 		action, ok, err := chooseAction("What do you want to do?", actions)
 		if err != nil {
@@ -149,7 +156,16 @@ func (s *session) mySkills(stdout, stderr io.Writer) int {
 		case actionShare:
 			code = s.installAll(stdout, stderr, statePath, share, "Skillparcel records each skill. The originals stay as they are.", "Share")
 		case actionRepair:
-			code = s.repair(stdout, stderr, statePath, fix, s.config.Agents)
+			// Repair only the chosen records, but with the checks of all
+			// records, so that two saved versions stay a problem.
+			mine := func(r store.SkillRecord) bool {
+				return slices.ContainsFunc(fix, func(f store.SkillRecord) bool { return sameRecord(f, r) })
+			}
+			fixItems := slices.DeleteFunc(slices.Clone(items), func(it repairItem) bool { return !mine(it.record) })
+			fixProblems := slices.DeleteFunc(slices.Clone(problems), func(p string) bool {
+				return !slices.ContainsFunc(fix, func(r store.SkillRecord) bool { return problemOf(p, r.Name) })
+			})
+			code = s.repairItems(stdout, stderr, statePath, fixItems, fixProblems)
 		case actionRemove:
 			code = s.removeRecords(stdout, stderr, statePath, chosen)
 		}
@@ -175,7 +191,7 @@ func rowOptions(rows []mineRow) []skillOption {
 	for i, r := range rows {
 		names[i] = clean(r.name)
 		if slices.ContainsFunc(rows, func(o mineRow) bool { return o.name == r.name && o.id != r.id }) {
-			names[i] += " " + r.hash[:min(7, len(r.hash))]
+			names[i] += " " + clean(r.hash[:min(7, len(r.hash))])
 		}
 		width = max(width, lipgloss.Width(names[i]))
 	}
@@ -201,28 +217,35 @@ func (s *session) recordView(r store.SkillRecord, repairable bool, problems []st
 		lines = append(lines, "Commit: "+clean(r.Revision))
 	}
 	lines = append(lines, "Version: "+clean(r.Hash[:min(12, len(r.Hash))]))
-	have, total := 0, 0
+	have, total, unsure := 0, 0, false
 	for _, a := range s.all {
 		if !slices.Contains(r.Agents, a.Command) {
 			continue
 		}
 		total++
 		symbol, path, note := s.access(r, a)
-		if symbol == "✓" {
+		// A "?" agent may still read a good copy. The detail tells why.
+		if symbol != "✗" {
 			have++
 		}
+		unsure = unsure || symbol == "?"
 		line := fmt.Sprintf("%s %s  %s", symbol, a.Name, clean(short(s.home, path)))
 		if note != "" {
 			line += "  (" + clean(note) + ")"
 		}
 		lines = append(lines, line)
 	}
-	for _, p := range problems {
-		if strings.HasPrefix(p, clean(r.Name)+" ") || strings.HasPrefix(p, clean(r.Name)+":") {
-			lines = append(lines, "Cannot repair: "+p)
+	if have < total {
+		// A complete record shows no problem of another version.
+		for _, p := range problems {
+			if problemOf(p, r.Name) {
+				lines = append(lines, "Cannot repair: "+p)
+			}
 		}
 	}
 	switch {
+	case have == total && unsure:
+		status = fmt.Sprintf("✓ %d of %d agents · see details", have, total)
 	case have == total:
 		status = fmt.Sprintf("✓ %d of %d agents", have, total)
 	case repairable:
@@ -237,13 +260,11 @@ func (s *session) recordView(r store.SkillRecord, repairable bool, problems []st
 // Skillparcel did not install. shareable tells that Share gives another
 // agent a new copy. found and records tell when another version exists.
 func (s *session) foundView(c candidate, found []candidate, records []store.SkillRecord) (status, detail string, shareable bool) {
-	var readers, paths []string
+	var paths, reals []string
 	for _, p := range c.paths {
 		paths = append(paths, short(s.home, p))
-		for _, a := range s.all {
-			if slices.Contains(s.config.Agents, a.Command) && agents.Reads(a, filepath.Dir(p)) && !slices.Contains(readers, a.Name) {
-				readers = append(readers, a.Name)
-			}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			reals = append(reals, real)
 		}
 	}
 	lines := []string{
@@ -251,7 +272,20 @@ func (s *session) foundView(c candidate, found []candidate, records []store.Skil
 		"Folder: " + clean(strings.Join(paths, ", ")),
 		"Version: " + c.skill.Hash[:12],
 	}
-	_, newCopies, _ := s.plans(c.skill)
+	plans, newCopies, _ := s.plans(c.skill)
+	var readers []string
+	for _, p := range plans {
+		real, err := filepath.EvalSymlinks(p.dest)
+		switch {
+		case p.status == skills.Present || (err == nil && slices.Contains(reals, real)):
+			// The agents read this version, as a copy or as a link to it.
+			for _, a := range p.target.Agents {
+				readers = append(readers, a.Name)
+			}
+		case p.status == skills.Blocked:
+			lines = append(lines, "Cannot share: "+clean(p.reason)+".")
+		}
+	}
 	shareable = newCopies > 0
 	switch {
 	case shareable && len(readers) > 0:
@@ -259,13 +293,12 @@ func (s *session) foundView(c candidate, found []candidate, records []store.Skil
 	case shareable:
 		status = "not shared · none of your agents reads it"
 	case len(readers) == len(s.config.Agents):
-		status = "✓ all your agents read it"
+		status = "✓ all your agents have it"
 	default:
 		status = "cannot share · see details"
-		lines = append(lines, "Your other agents already have a different skill with this name.")
 	}
-	if slices.ContainsFunc(found, func(o candidate) bool { return o.skill.Name == c.skill.Name && o.skill.Hash != c.skill.Hash }) ||
-		slices.ContainsFunc(records, func(r store.SkillRecord) bool { return r.Name == c.skill.Name && r.Hash != c.skill.Hash }) {
+	if shareable && (slices.ContainsFunc(found, func(o candidate) bool { return o.skill.Name == c.skill.Name && o.skill.Hash != c.skill.Hash }) ||
+		slices.ContainsFunc(records, func(r store.SkillRecord) bool { return r.Name == c.skill.Name && r.Hash != c.skill.Hash })) {
 		// The row shows the version, so only the detail tells.
 		lines = append(lines, "Another folder holds a different version. Share only one.")
 	}
@@ -273,35 +306,56 @@ func (s *session) foundView(c candidate, found []candidate, records []store.Skil
 }
 
 // unmanaged returns the skills in the agents' folders that Skillparcel did
-// not install. It leaves out the folders that a record already names, as
-// its source or as an agent's copy.
-func (s *session) unmanaged(records []store.SkillRecord) []candidate {
-	var known []string
-	add := func(p string) {
+// not install, and counts the entries that are not valid skills. It leaves
+// out the folders that a record names, as its source or as an agent's
+// copy, while they hold the recorded version.
+func (s *session) unmanaged(records []store.SkillRecord) (found []candidate, skipped int) {
+	type entry struct{ path, hash string }
+	var known []entry
+	add := func(p, hash string) {
 		if p == "" {
 			return
 		}
-		known = append(known, filepath.Clean(p))
+		known = append(known, entry{filepath.Clean(p), hash})
 		if real, err := filepath.EvalSymlinks(p); err == nil {
-			known = append(known, real)
+			known = append(known, entry{real, hash})
 		}
 	}
 	for _, r := range records {
-		add(r.Source)
+		add(r.Source, r.Hash)
 		for _, res := range r.Results {
 			if res.Installed {
-				add(res.Path)
+				add(res.Path, r.Hash)
 			}
 		}
 	}
-	isKnown := func(p string) bool {
+	isKnown := func(p, hash string) bool {
 		real, err := filepath.EvalSymlinks(p)
-		return slices.Contains(known, filepath.Clean(p)) || (err == nil && slices.Contains(known, real))
+		return slices.Contains(known, entry{filepath.Clean(p), hash}) || (err == nil && slices.Contains(known, entry{real, hash}))
 	}
-	found, _ := s.findSkills(records)
-	return slices.DeleteFunc(found, func(c candidate) bool {
-		return !slices.ContainsFunc(c.paths, func(p string) bool { return !isKnown(p) })
-	})
+	all, bad := s.findSkills(records)
+	for _, c := range all {
+		var paths []string
+		for _, p := range c.paths {
+			if !isKnown(p, c.skill.Hash) {
+				paths = append(paths, p)
+			}
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		// Share records the first folder as the source, so it must be one
+		// that no record names.
+		skill := *c.skill
+		skill.Source = paths[0]
+		found = append(found, candidate{&skill, paths})
+	}
+	return found, len(bad)
+}
+
+// problemOf reports whether repair problem p is about the skill name.
+func problemOf(p, name string) bool {
+	return strings.HasPrefix(p, clean(name)+" ") || strings.HasPrefix(p, clean(name)+":")
 }
 
 // oneVersion reports an error if list holds two versions of one skill.
@@ -335,16 +389,17 @@ func (s *session) hintFound(stdout io.Writer) {
 	if err != nil {
 		return
 	}
-	n := 0
-	for _, c := range s.unmanaged(state.Skills) {
-		if _, newCopies, _ := s.plans(c.skill); newCopies > 0 {
-			n++
+	var names []string
+	found, _ := s.unmanaged(state.Skills)
+	for _, c := range found {
+		if _, newCopies, _ := s.plans(c.skill); newCopies > 0 && !slices.Contains(names, c.skill.Name) {
+			names = append(names, c.skill.Name)
 		}
 	}
-	switch {
+	switch n := len(names); {
 	case n == 1:
-		fmt.Fprintln(stdout, "One agent already has a skill that your other agents lack. Open My skills to share it.")
+		fmt.Fprintln(stdout, "Your agents have 1 skill that some of your agents lack. Open My skills to share it.")
 	case n > 1:
-		fmt.Fprintf(stdout, "Your agents already have %d skills that your other agents lack. Open My skills to share them.\n", n)
+		fmt.Fprintf(stdout, "Your agents have %d skills that some of your agents lack. Open My skills to share them.\n", n)
 	}
 }
