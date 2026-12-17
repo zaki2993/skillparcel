@@ -645,10 +645,17 @@ func TestMySkillsShareWaitsForTwoSavedVersions(t *testing.T) {
 	lists, _ := fakeMySkills(t, nil, nil)
 
 	runCmd(t)
+	var foundBlocked bool
 	for _, o := range (*lists)[0] {
 		if strings.Contains(o.Label, "not shared") {
 			t.Errorf("labels = %q\n%s", labels((*lists)[0]), o.Detail)
 		}
+		if strings.Contains(o.Label, "cannot share") && strings.Contains(o.Detail, "Repair or remove it first") {
+			foundBlocked = true
+		}
+	}
+	if !foundBlocked {
+		t.Errorf("expected cannot share row, labels = %q", labels((*lists)[0]))
 	}
 }
 
@@ -678,9 +685,16 @@ func TestMySkillsShareWaitsForSameVersionRepair(t *testing.T) {
 	lists, _ := fakeMySkills(t, nil, nil)
 
 	runCmd(t)
+	var foundBlocked bool
 	for _, o := range (*lists)[0] {
 		if strings.Contains(o.Label, "not shared") {
 			t.Errorf("labels = %q\n%s", labels((*lists)[0]), o.Detail)
 		}
+		if strings.Contains(o.Label, "cannot share") && strings.Contains(o.Detail, "Repair or remove it first") {
+			foundBlocked = true
+		}
+	}
+	if !foundBlocked {
+		t.Errorf("expected cannot share row, labels = %q", labels((*lists)[0]))
 	}
 }
