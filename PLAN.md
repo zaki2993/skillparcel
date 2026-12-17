@@ -169,11 +169,11 @@ Review [Frontend Design](https://github.com/anthropics/skills/blob/main/skills/f
 
 ### 12. Public release
 
-- [ ] Confirm the public name, module path, and license. Add a quick start, contribution guide, and license file.
-- [ ] Accept one catalog entry per pull request. Require a source, path, commit, license, tags, sample task, and recommendation.
-- [ ] Check metadata, duplicates, and source links. Keep live link checks separate from unit tests. Require maintainer review of skill files and scripts.
+- [x] Confirm the public name, module path, and license. Add a quick start, contribution guide, and license file.
+- [x] Accept one catalog entry per pull request. Require a source, path, commit, license, tags, sample task, and recommendation.
+- [x] Check metadata, duplicates, and source links. Keep live link checks separate from unit tests. Require maintainer review of skill files and scripts.
 - [ ] Test a full session on all five agents. Publish the verified agent versions and operating systems. Label untested combinations.
-- [ ] Build archives for each supported target. Verify checksums and test a clean install. Prepare a draft release for maintainer approval.
+- [x] Build archives for each supported target. Verify checksums and test a clean install. Prepare a draft release for maintainer approval.
 
 **Try it.** Have a new user find a skill by task and install it for two agents. Add a third without another search.
 Confirm that each agent lists the skill once. Remove it and verify that unrelated files stay intact.

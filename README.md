@@ -16,7 +16,7 @@ mkdir -p ~/.local/bin
 mv skillparcel_v0.1.0_linux_amd64/skillparcel ~/.local/bin/
 ```
 
-Replace `v0.1.0`, `linux`, and `amd64` with your version, OS, and CPU (`amd64` or `arm64`).
+Replace `v0.1.0`, `linux`, and `amd64` with your version, OS (`linux`, or `darwin` for macOS), and CPU (`amd64` or `arm64`).
 Make sure that `~/.local/bin` is in your `PATH`. On macOS, it is not there by default.
 
 With Go 1.26 or later, you can build it instead:
