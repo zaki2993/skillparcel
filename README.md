@@ -32,7 +32,7 @@ A build from `go install` reports its version as `dev`. Only the release archive
 1. Run `skillparcel`. Setup has 3 steps: choose your agents, choose what you build (Frontend or Backend), and pick skills.
 2. Move through the list with the arrow keys. The panel shows why each skill is there. Select skills with Space.
 3. Read the preview of the source, files, and agents. Confirm the install.
-4. Run `skillparcel` again for the main menu. Use it to search, list, remove, or repair skills.
+4. Run `skillparcel` again for the main menu. Choose Add skills to find more, or My skills to see, share, repair, or remove your skills.
 
 Each menu item also has a command, such as `skillparcel add slow postgres queries` to search by task.
 

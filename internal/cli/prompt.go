@@ -48,12 +48,8 @@ var chooseAgents = func(title string, options []agentOption) (ids []string, ok b
 }
 
 const (
-	menuBrowse = "browse"
-	menuSearch = "search"
-	menuList   = "list"
-	menuRemove = "remove"
-	menuSync   = "sync"
-	menuImport = "import"
+	menuAdd    = "add"
+	menuMine   = "mine"
 	menuAgents = "agents"
 	menuQuit   = "quit"
 )
@@ -65,18 +61,30 @@ var mainMenu = func(selected []string) (choice string, ok bool, err error) {
 		Title("Skillparcel").
 		Description("Your agents: "+strings.Join(selected, ", ")+"\nEnter opens. Esc quits.").
 		Options(
-			huh.NewOption("Install skills by category", menuBrowse),
-			huh.NewOption("Search skills by task", menuSearch),
-			huh.NewOption("Show my skills", menuList),
-			huh.NewOption("Remove skills", menuRemove),
-			huh.NewOption("Repair missing copies", menuSync),
-			huh.NewOption("Share skills from one agent with the others", menuImport),
-			huh.NewOption("Change agents", menuAgents),
+			huh.NewOption("Add skills", menuAdd),
+			huh.NewOption("My skills", menuMine),
+			huh.NewOption("Agents", menuAgents),
 			huh.NewOption("Quit", menuQuit),
 		).
 		Value(&choice)
 	ok, err = runField(field)
 	return choice, ok, err
+}
+
+// chooseAction shows the actions under title and returns the ID of the
+// chosen one, or ok false if the user cancels.
+var chooseAction = func(title string, actions []skillOption) (id string, ok bool, err error) {
+	opts := make([]huh.Option[string], len(actions))
+	for i, a := range actions {
+		opts[i] = huh.NewOption(a.Label, a.ID)
+	}
+	field := huh.NewSelect[string]().
+		Title(title).
+		Description("Enter chooses. Esc goes back to the list.").
+		Options(opts...).
+		Value(&id)
+	ok, err = runField(field)
+	return id, ok, err
 }
 
 // chooseSkills shows a list of skill names to remove. It returns the
@@ -182,7 +190,18 @@ func runField(field huh.Field) (ok bool, err error) {
 	keys.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc"))
 	keys.Select.Filter.SetEnabled(false) // In filter mode, Esc would quit.
 	// Huh writes to stderr by default, but interactive checks stdout.
-	form := huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithOutput(os.Stdout)
+	// Huh cancels with an interrupt, and then Bubble Tea skips the last
+	// redraw, so the field stays on the screen. A quit clears it. Huh
+	// still reports the cancel. A signal also sends an interrupt, but it
+	// does not abort the form, so it stays an interrupt.
+	var form *huh.Form
+	quit := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		if _, ok := msg.(tea.InterruptMsg); ok && form.State == huh.StateAborted {
+			return tea.QuitMsg{}
+		}
+		return msg
+	})
+	form = huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithProgramOptions(tea.WithOutput(os.Stdout), quit)
 	// The input reader of an earlier form can stay blocked after the form
 	// ends, and then it takes the next key. A new terminal handle for each
 	// form, closed after it, keeps such a reader away from later keys.

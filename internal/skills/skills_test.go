@@ -247,18 +247,26 @@ func TestInstallAndCheck(t *testing.T) {
 	}
 }
 
+// Check refuses a link, unless it leads to a folder with the same files.
 func TestCheckRefusesLink(t *testing.T) {
 	dir := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL})
 	s, err := Read(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	folder := t.TempDir()
-	if err := os.Symlink(dir, filepath.Join(folder, "demo")); err != nil {
-		t.Fatal(err)
-	}
-	if status, reason := Check(s, folder); status != Blocked || !strings.Contains(reason, "is a link") {
-		t.Errorf("Check = %v, %q, want Blocked for a link", status, reason)
+	same := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL})
+	edited := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL, "notes.md": "edit"})
+	for _, c := range []struct {
+		target string
+		want   Status
+	}{{dir, Present}, {same, Present}, {edited, Blocked}, {filepath.Join(t.TempDir(), "gone"), Blocked}} {
+		folder := t.TempDir()
+		if err := os.Symlink(c.target, filepath.Join(folder, "demo")); err != nil {
+			t.Fatal(err)
+		}
+		if status, reason := Check(s, folder); status != c.want || (c.want == Blocked && !strings.Contains(reason, "is a link")) {
+			t.Errorf("link to %s: Check = %v, %q, want %v", c.target, status, reason, c.want)
+		}
 	}
 }
 

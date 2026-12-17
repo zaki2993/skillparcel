@@ -115,7 +115,7 @@ func (s *session) missing(records []store.SkillRecord, ids []string) (items []re
 		items[i].agents = slices.DeleteFunc(items[i].agents, func(a agents.Agent) bool {
 			key := name + "\x00" + a.Command
 			if len(hashes[key]) > 1 {
-				problem := fmt.Sprintf("%s for %s: Skillparcel saved two versions. Install one with 'skillparcel add'.", clean(name), a.Name)
+				problem := fmt.Sprintf("%s for %s: %s", clean(name), a.Name, twoVersions)
 				if !slices.Contains(problems, problem) {
 					problems = append(problems, problem)
 				}
@@ -127,6 +127,10 @@ func (s *session) missing(records []store.SkillRecord, ids []string) (items []re
 	items = slices.DeleteFunc(items, func(it repairItem) bool { return len(it.agents) == 0 })
 	return items, problems
 }
+
+// twoVersions ends the repair problem of an agent that has two saved
+// versions of one skill. My skills looks for it.
+const twoVersions = "Skillparcel saved two versions. Install one with 'skillparcel add'."
 
 // hasEntry reports whether any folder that agent a reads holds an entry
 // with the given name. err tells that Skillparcel found no entry and
@@ -149,6 +153,11 @@ func hasEntry(a agents.Agent, name string) (found bool, err error) {
 // once.
 func (s *session) repair(stdout, stderr io.Writer, statePath string, records []store.SkillRecord, ids []string) int {
 	items, problems := s.missing(records, ids)
+	return s.repairItems(stdout, stderr, statePath, items, problems)
+}
+
+// repairItems does the repairs that missing returned.
+func (s *session) repairItems(stdout, stderr io.Writer, statePath string, items []repairItem, problems []string) int {
 	if len(items) == 0 && len(problems) == 0 {
 		fmt.Fprintln(stdout, "Nothing to repair. Each agent has its saved skills.")
 		return 0

@@ -259,7 +259,7 @@ func TestMenuBrowse(t *testing.T) {
 	fakeTerminal(t, nil, func([]string) (string, bool, error) {
 		calls++
 		if calls == 1 {
-			return menuBrowse, true, nil
+			return menuAdd, true, nil
 		}
 		return menuQuit, true, nil
 	})
@@ -580,7 +580,7 @@ func TestMenuCommands(t *testing.T) {
 	newHome(t)
 	fakeAgents(t, "codex")
 	saveAgents(t, "codex")
-	choices := []string{menuList, menuSync, menuQuit}
+	choices := []string{menuMine, menuQuit}
 	fakeTerminal(t, nil, func([]string) (string, bool, error) {
 		c := choices[0]
 		choices = choices[1:]
@@ -590,8 +590,8 @@ func TestMenuCommands(t *testing.T) {
 	if code != 0 || len(choices) != 0 {
 		t.Fatalf("exit code = %d, menu choices left = %q, stderr = %q", code, choices, errOut)
 	}
-	if !strings.Contains(out, "has not installed any skills yet") || !strings.Contains(out, "Nothing to repair.") {
-		t.Errorf("output lacks the list and sync results:\n%s", out)
+	if !strings.Contains(out, "Your agents have no skills yet.") {
+		t.Errorf("output lacks the My skills result:\n%s", out)
 	}
 }
 
@@ -609,7 +609,7 @@ func TestFailureReturnsToMenu(t *testing.T) {
 	newHome(t)
 	fakeAgents(t, "codex")
 	fakeCatalog(t, testEntry("alpha", "Frontend", ""))
-	choices := []string{menuBrowse, menuQuit}
+	choices := []string{menuAdd, menuQuit}
 	fakeTerminal(t,
 		func([]agentOption) ([]string, bool, error) { return []string{"codex"}, true, nil },
 		func([]string) (string, bool, error) {

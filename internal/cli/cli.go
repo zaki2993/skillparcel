@@ -103,6 +103,7 @@ func runMenu(stdout, stderr io.Writer) int {
 		failed = s.browse(stdout, stderr) != 0
 		s.setup = false
 		fmt.Fprintln(stdout, "\nSetup is complete. Use the menu to add more skills or to manage them.")
+		s.hintFound(stdout)
 	}
 	for {
 		fmt.Fprintln(stdout)
@@ -119,18 +120,10 @@ func runMenu(stdout, stderr io.Writer) int {
 		}
 		code := 0
 		switch choice {
-		case menuBrowse:
+		case menuAdd:
 			code = s.browse(stdout, stderr)
-		case menuSearch:
-			code = s.askSearch(stdout, stderr)
-		case menuList:
-			code = runList(nil, stdout, stderr)
-		case menuRemove:
-			code = runRemove(nil, stdout, stderr)
-		case menuSync:
-			code = runSync(nil, stdout, stderr)
-		case menuImport:
-			code = runImport(nil, stdout, stderr)
+		case menuMine:
+			code = s.mySkills(stdout, stderr)
 		case menuAgents:
 			_, code = s.changeAgents(stdout, stderr)
 		}
