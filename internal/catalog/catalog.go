@@ -5,6 +5,10 @@ package catalog
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
+	"path"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -89,6 +93,49 @@ func (c Catalog) Find(repo, p string) (Entry, bool) {
 		}
 	}
 	return Entry{}, false
+}
+
+var (
+	namePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
+)
+
+// Safe returns an error if the name, repo, or path of e could lead a
+// download or a folder out of its place.
+func (e Entry) Safe() error {
+	if !namePattern.MatchString(e.Name) || len(e.Name) > 64 {
+		return fmt.Errorf("%q is not a valid skill name", e.Name)
+	}
+	// The path must stay inside the repository.
+	if !repoPattern.MatchString(e.Repo) || e.Path == "" || e.Path == "." || path.Clean(e.Path) != e.Path ||
+		path.IsAbs(e.Path) || e.Path == ".." || strings.HasPrefix(e.Path, "../") || strings.Contains(e.Path, `\`) {
+		return fmt.Errorf("%s: repo %q or path %q is not valid", e.Name, e.Repo, e.Path)
+	}
+	return nil
+}
+
+// Changed returns the names of the entries that next adds, removes, or
+// edits compared with prev. A new star count alone is not an edit.
+func Changed(prev, next Catalog) []string {
+	old := map[string]Entry{}
+	for _, e := range prev.Skills {
+		old[e.Name] = e
+	}
+	var names []string
+	for _, e := range next.Skills {
+		p, ok := old[e.Name]
+		delete(old, e.Name)
+		p.Stars, p.StarsDate, e.Stars, e.StarsDate = 0, "", 0, ""
+		if !ok || !reflect.DeepEqual(p, e) {
+			names = append(names, e.Name)
+		}
+	}
+	for _, e := range prev.Skills {
+		if _, ok := old[e.Name]; ok {
+			names = append(names, e.Name)
+		}
+	}
+	return names
 }
 
 // RefreshStars sets the star count of each repository that stars returns
