@@ -1,0 +1,36 @@
+name: Catalog
+
+# Checks a catalog change. The live step reads entries from GitHub, so it
+# runs here, apart from the offline unit tests in CI.
+on:
+  pull_request:
+    paths:
+      - internal/catalog/catalog.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Allow one entry per pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git show "origin/$BASE:internal/catalog/catalog.json" > "$RUNNER_TEMP/base.json"
+          go run ./internal/catalog/check -base "$RUNNER_TEMP/base.json" internal/catalog/catalog.json
+      - name: Read the changed entry from GitHub
+        if: github.event_name == 'pull_request'
+        run: go run ./internal/catalog/check -base "$RUNNER_TEMP/base.json" -live internal/catalog/catalog.json
+      - name: Read every entry from GitHub
+        if: github.event_name == 'workflow_dispatch'
+        run: go run ./internal/catalog/check -live internal/catalog/catalog.json

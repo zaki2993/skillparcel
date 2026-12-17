@@ -25,12 +25,10 @@ func TestEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Categories(); !slices.Equal(got, []string{"Frontend", "Databases"}) {
-		t.Errorf("categories = %q", got)
-	}
+	// A new category needs a maintainer's change here, so a typo cannot add one.
 	for _, category := range c.Categories() {
-		if n := len(c.In(category)); n != 5 {
-			t.Errorf("%s has %d skills, want 5", category, n)
+		if !slices.Contains([]string{"Frontend", "Databases"}, category) {
+			t.Errorf("unknown category %q", category)
 		}
 	}
 	var names, sources []string
@@ -77,6 +75,25 @@ func TestEmbedded(t *testing.T) {
 	}
 	if !bytes.Equal(b, data) {
 		t.Error("catalog.json is not in the form that Marshal writes")
+	}
+}
+
+func TestChanged(t *testing.T) {
+	prev := Catalog{Skills: []Entry{
+		{Name: "a", Commit: "1", Stars: 10, StarsDate: "2026-01-01"},
+		{Name: "b", Commit: "1", Tags: []string{"x"}},
+		{Name: "c", Commit: "1"},
+	}}
+	next := Catalog{Skills: []Entry{
+		{Name: "a", Commit: "1", Stars: 20, StarsDate: "2026-02-01"}, // Only the stars changed.
+		{Name: "b", Commit: "1", Tags: []string{"x", "y"}},
+		{Name: "d", Commit: "1"},
+	}}
+	if got := Changed(prev, next); !slices.Equal(got, []string{"b", "d", "c"}) {
+		t.Errorf("Changed = %q, want [b d c]", got)
+	}
+	if got := Changed(prev, prev); got != nil {
+		t.Errorf("Changed of the same catalog = %q, want nothing", got)
 	}
 }
 

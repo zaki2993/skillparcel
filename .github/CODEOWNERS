@@ -1,0 +1,3 @@
+# A maintainer must approve each change to the catalog and to the release files.
+/internal/catalog/catalog.json @zaki2993
+/.github/ @zaki2993

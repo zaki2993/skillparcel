@@ -5,6 +5,7 @@ package catalog
 import (
 	_ "embed"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -89,6 +90,30 @@ func (c Catalog) Find(repo, p string) (Entry, bool) {
 		}
 	}
 	return Entry{}, false
+}
+
+// Changed returns the names of the entries that next adds, removes, or
+// edits compared with prev. A new star count alone is not an edit.
+func Changed(prev, next Catalog) []string {
+	old := map[string]Entry{}
+	for _, e := range prev.Skills {
+		old[e.Name] = e
+	}
+	var names []string
+	for _, e := range next.Skills {
+		p, ok := old[e.Name]
+		delete(old, e.Name)
+		p.Stars, p.StarsDate, e.Stars, e.StarsDate = 0, "", 0, ""
+		if !ok || !reflect.DeepEqual(p, e) {
+			names = append(names, e.Name)
+		}
+	}
+	for _, e := range prev.Skills {
+		if _, ok := old[e.Name]; ok {
+			names = append(names, e.Name)
+		}
+	}
+	return names
 }
 
 // RefreshStars sets the star count of each repository that stars returns

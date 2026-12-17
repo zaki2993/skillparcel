@@ -1,0 +1,92 @@
+name: Release
+
+# A v* tag builds the archives, tests them on clean machines, and prepares a
+# draft release. A maintainer publishes the draft by hand. A pull request that
+# changes this file runs the build and the tests without a release.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: Build the archives
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=$GITHUB_REF_NAME; else version=dev-${GITHUB_SHA::7}; fi
+          echo "$version" > version.txt
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*} arch=${target#*/}
+            name=skillparcel_${version}_${os}_${arch}
+            mkdir "$name"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X github.com/zaki2993/skillparcel/internal/cli.Version=$version" \
+              -o "$name/skillparcel" ./cmd/skillparcel
+            cp LICENSE README.md "$name/"
+            tar -czf "dist/$name.tar.gz" "$name"
+          done
+          cd dist && sha256sum *.tar.gz > checksums.txt && cat checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/
+            version.txt
+
+  test:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, target: linux_arm64 }
+          - { runner: macos-latest, target: darwin_arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+      - name: Verify the checksum and run the binary in a clean home
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          version=$(cat version.txt)
+          name=skillparcel_${version}_${TARGET}
+          cd dist
+          if command -v sha256sum >/dev/null; then sum="sha256sum -c"; else sum="shasum -a 256 -c"; fi
+          grep " $name.tar.gz\$" checksums.txt | $sum
+          tar -xzf "$name.tar.gz"
+          home=$(mktemp -d)
+          run() { env HOME="$home" XDG_CONFIG_HOME= XDG_CACHE_HOME= PI_CODING_AGENT_DIR= "$name/skillparcel" "$@" </dev/null; }
+          test "$(run --version)" = "skillparcel $version"
+          run --help
+          run agents
+          run list
+
+  release:
+    needs: test
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --generate-notes dist/*

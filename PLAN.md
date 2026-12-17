@@ -51,7 +51,7 @@ If a source fails, explain the error. Never substitute a different skill.
 
 Ask before adding Huh in phase 3 or YAML in phase 4. Pin approved versions in `go.mod` and commit `go.sum`.
 Use the standard library for the rest. Support Linux and macOS on amd64 and arm64 first.
-Use the MIT license for Skillparcel, subject to maintainer approval before publication. Each upstream skill retains its own license.
+Use the MIT license for Skillparcel. The maintainer approved it on 2026-12-17. Each upstream skill retains its own license.
 
 ## Code layout
 
