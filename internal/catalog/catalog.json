@@ -128,6 +128,7 @@
         "http",
         "versioning",
         "pagination",
+        "paging",
         "openapi"
       ],
       "task": "Design a REST API for my app.",
@@ -152,6 +153,7 @@
         "login",
         "jwt",
         "oauth",
+        "oauth2",
         "session",
         "rbac",
         "security"

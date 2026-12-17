@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -284,21 +285,63 @@ func TestInvalidConfig(t *testing.T) {
 	}
 }
 
-// The skill list shows the detail of the entry under the cursor.
-func TestDetailSelectFollowsCursor(t *testing.T) {
-	field := huh.NewMultiSelect[string]().Options(huh.NewOption("a", "0"), huh.NewOption("b", "1"))
-	d := &detailSelect{MultiSelect: field, details: map[string]string{"0": "first", "1": "second"}}
-	d.WithKeyMap(huh.NewDefaultKeyMap())
-	d.showDetail()
-	d.Focus()
-	if !strings.Contains(d.View(), "first") {
-		t.Fatalf("view lacks the first detail:\n%s", d.View())
+// The skill list shows the detail of the entry under the cursor, keeps
+// its height, and drops the detail if the terminal is too short.
+func TestListFieldDetail(t *testing.T) {
+	long := strings.Repeat("second detail is longer ", 8)
+	newField := func() *listField {
+		opts := []huh.Option[string]{huh.NewOption("a", "0"), huh.NewOption("b", "1")}
+		var ids []string
+		l := newListField("Title", "Hint", opts, &ids, 2, map[string]string{"0": "first", "1": long}, nil)
+		l.WithKeyMap(huh.NewDefaultKeyMap())
+		l.WithWidth(40)
+		l.Focus()
+		return l
 	}
-	m, _ := d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if m != d {
+	l := newField()
+	before := plain(l.View())
+	if !strings.Contains(before, "first") {
+		t.Fatalf("view lacks the first detail:\n%s", before)
+	}
+	m, _ := l.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m != l {
 		t.Fatal("Update returned another model, so Huh would drop the wrapper")
 	}
-	if view := d.View(); !strings.Contains(view, "second") || strings.Contains(view, "first") {
-		t.Errorf("view after Down:\n%s", view)
+	after := plain(l.View())
+	if !strings.Contains(after, "second") || strings.Contains(after, "first") {
+		t.Errorf("view after Down:\n%s", after)
+	}
+	if a, b := strings.Count(before, "\n"), strings.Count(after, "\n"); a != b {
+		t.Errorf("view has %d lines before Down and %d after", a+1, b+1)
+	}
+	if !strings.Contains(after, "> • b") {
+		t.Errorf("view after Down lacks the cursor row:\n%s", after)
+	}
+
+	l = newField()
+	l.WithHeight(6)
+	if view := plain(l.View()); strings.Contains(view, "first") || !strings.Contains(view, "• a") || !strings.Contains(view, "• b") {
+		t.Errorf("view in a short terminal:\n%s", view)
+	}
+}
+
+// plain removes the colors from a view.
+func plain(view string) string {
+	return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(view, "")
+}
+
+// The list opens without an error, and shows one after a key press.
+func TestListFieldQuietError(t *testing.T) {
+	var ids []string
+	l := newListField("Title", "Hint", []huh.Option[string]{huh.NewOption("a", "0")}, &ids, 1, nil,
+		func(v []string) error { return errors.New("select at least one") })
+	l.WithKeyMap(huh.NewDefaultKeyMap())
+	l.Focus()
+	if err := l.Error(); err != nil {
+		t.Errorf("error before a key press: %v", err)
+	}
+	l.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if l.Error() == nil {
+		t.Error("no error after Enter with nothing selected")
 	}
 }

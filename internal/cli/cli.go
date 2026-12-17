@@ -102,8 +102,9 @@ func runMenu(stdout, stderr io.Writer) int {
 		if code != 0 {
 			return code
 		}
-		fmt.Fprintln(stdout, "\nSetup is done. Use the menu to install more skills or to manage them.")
+		fmt.Fprintln(stdout, "\nYour agents are saved. Use the menu to install skills or to manage them.")
 	}
+	failed := false
 	for {
 		fmt.Fprintln(stdout)
 		choice, ok, err := mainMenu(s.names(s.config.Agents))
@@ -112,6 +113,9 @@ func runMenu(stdout, stderr io.Writer) int {
 			return 1
 		}
 		if !ok || choice == menuQuit {
+			if failed {
+				return 1
+			}
 			return 0
 		}
 		code := 0
@@ -131,8 +135,10 @@ func runMenu(stdout, stderr io.Writer) int {
 		case menuAgents:
 			_, code = s.changeAgents(stdout, stderr)
 		}
+		// The action printed its error. Return to the menu, so that the
+		// user can try something else.
 		if code != 0 {
-			return code
+			failed = true
 		}
 	}
 }

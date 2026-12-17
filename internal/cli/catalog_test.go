@@ -556,7 +556,7 @@ func TestFirstUseGuide(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, errOut)
 	}
-	want := []string{"Step 1 of 3 · Choose your agents", "Step 2 of 3 · What do you build?", "Step 3 of 3 · Pick the skills to install. The best come first."}
+	want := []string{"Step 1 of 3 · Choose your agents", "Step 2 of 3 · What do you build?", "Step 3 of 3 · Pick the skills to install."}
 	if !slices.Equal(titles, want) {
 		t.Errorf("titles = %q, want %q", titles, want)
 	}
@@ -567,7 +567,7 @@ func TestFirstUseGuide(t *testing.T) {
 		!strings.Contains(offered[1].Detail, "Helps with beta.\nWhy: It fits.\no/r · MIT · 1,234 stars · reviewed 2026-12-16") {
 		t.Errorf("offered = %+v", offered)
 	}
-	for _, s := range []string{"Setup has 3 steps", "Setup is done."} {
+	for _, s := range []string{"Setup has 3 steps", "Your agents are saved."} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}

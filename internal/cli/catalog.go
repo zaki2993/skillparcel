@@ -82,9 +82,9 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 		return 0
 	}
 	if category == allChoice {
-		return s.offer(stdout, stderr, statePath, state, cat.Skills)
+		return s.offer(stdout, stderr, statePath, state, cat.Skills, "Pick the skills to install.")
 	}
-	return s.offer(stdout, stderr, statePath, state, cat.In(category))
+	return s.offer(stdout, stderr, statePath, state, cat.In(category), "Pick the "+category+" skills to install.")
 }
 
 // askSearch asks for a task and shows the reviewed skills that fit it.
@@ -144,21 +144,32 @@ func (s *session) search(stdout, stderr io.Writer, query string, byStars bool) i
 		fmt.Fprintln(stderr, "skillparcel: choose your agents first. Run 'skillparcel agents' in a terminal.")
 		return 1
 	}
-	return s.offer(stdout, stderr, statePath, state, found)
+	return s.offer(stdout, stderr, statePath, state, found, fmt.Sprintf("Pick the skills for %q.", query))
 }
 
 // offer lets the user choose skills from entries, and installs the
 // reviewed version of each. The list shows the facts of the skill under
 // the cursor.
-func (s *session) offer(stdout, stderr io.Writer, statePath string, state store.State, entries []catalog.Entry) int {
+func (s *session) offer(stdout, stderr io.Writer, statePath string, state store.State, entries []catalog.Entry, title string) int {
 	width := 0
+	mixed := false
 	for _, e := range entries {
 		width = max(width, len(e.Name))
+		mixed = mixed || e.Category != entries[0].Category
 	}
 	options := make([]skillOption, len(entries))
 	for i, e := range entries {
-		label := fmt.Sprintf("%-*s  %-8s  ★ %-7s  %s", width, e.Name, e.Category, compact(e.Stars), s.have(e, state))
-		options[i] = skillOption{ID: strconv.Itoa(i), Label: strings.TrimRight(label, " "), Detail: detail(e)}
+		label := fmt.Sprintf("%-*s  ", width, e.Name)
+		if mixed {
+			label += fmt.Sprintf("%-8s  ", e.Category)
+		}
+		have := s.have(e, state)
+		label += fmt.Sprintf("★ %-4s  %s", compact(e.Stars), shortStatus(have))
+		info := detail(e)
+		if have != "" {
+			info += "\nStatus: " + have
+		}
+		options[i] = skillOption{ID: strconv.Itoa(i), Label: strings.TrimRight(label, " "), Detail: info}
 	}
 	check := func(ids []string) error {
 		if len(ids) == 0 {
@@ -166,7 +177,7 @@ func (s *session) offer(stdout, stderr io.Writer, statePath string, state store.
 		}
 		return nil
 	}
-	ids, ok, err := chooseList(s.step(3, "Pick the skills to install. The best come first."), options, check)
+	ids, ok, err := chooseList(s.step(3, title), options, check)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot show the skill list: %v\n", err)
 		return 1
@@ -401,13 +412,23 @@ func detail(e catalog.Entry) string {
 		fmt.Sprintf("%s · %s · %s stars · reviewed %s", e.Repo, e.License, thousands(e.Stars), e.Reviewed)
 }
 
-// compact writes n in short form, such as 208k or 3.2k.
+// shortStatus fits a status from have into a list row. The detail shows
+// the full status.
+func shortStatus(status string) string {
+	if strings.HasPrefix(status, "a skill with this name") {
+		return "name in use"
+	}
+	return status
+}
+
+// compact writes n in short form, such as 208k or 3.2k. It rounds down,
+// so that 9999 is 9.9k.
 func compact(n int) string {
 	switch {
 	case n >= 10000:
 		return strconv.Itoa(n/1000) + "k"
 	case n >= 1000:
-		return strconv.FormatFloat(float64(n)/1000, 'f', 1, 64) + "k"
+		return strconv.Itoa(n/1000) + "." + strconv.Itoa(n/100%10) + "k"
 	}
 	return strconv.Itoa(n)
 }

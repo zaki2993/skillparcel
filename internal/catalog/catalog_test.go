@@ -170,6 +170,9 @@ func TestSearch(t *testing.T) {
 		"design a rest api":         "api-design-principles",
 		"go worker pool":            "go-concurrency-patterns",
 		"fastify routes":            "fastify-best-practices",
+		"oauth2":                    "auth-implementation-patterns",
+		"paging":                    "api-design-principles",
+		"node streams":              "node",
 	} {
 		got := names(c.Search(q))
 		if len(got) == 0 || got[0] != want {

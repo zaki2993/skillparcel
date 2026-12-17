@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -35,14 +36,8 @@ var chooseAgents = func(title string, options []agentOption) (ids []string, ok b
 			ids = append(ids, o.ID)
 		}
 	}
-	field := huh.NewMultiSelect[string]().
-		Title(title).
-		Description("Space selects. Enter saves. Esc cancels.").
-		Value(&ids). // Set before Options, so the saved choices start selected.
-		Options(opts...).
-		Filterable(false).
-		Height(len(options) + 3). // Title, hint, and one spare line if the hint wraps.
-		Validate(func(v []string) error {
+	field := newListField(title, "Space selects. Enter saves. Esc cancels.", opts, &ids, len(options), nil,
+		func(v []string) error {
 			if len(v) == 0 {
 				return errors.New("select at least one agent")
 			}
@@ -87,14 +82,9 @@ var mainMenu = func(selected []string) (choice string, ok bool, err error) {
 // chooseSkills shows a list of skill names to remove. It returns the
 // selected names, or ok false if the user cancels.
 var chooseSkills = func(names []string) (picked []string, ok bool, err error) {
-	field := huh.NewMultiSelect[string]().
-		Title("Choose the skills to remove").
-		Description("Space selects. Enter continues. Esc cancels.").
-		Options(huh.NewOptions(names...)...).
-		Value(&picked).
-		Filterable(false).
-		Height(min(len(names), 10) + 3). // Title, hint, and one spare line if the hint wraps.
-		Validate(func(v []string) error {
+	field := newListField("Choose the skills to remove", "Space selects. Enter continues. Esc cancels.",
+		huh.NewOptions(names...), &picked, min(len(names), 10), nil,
+		func(v []string) error {
 			if len(v) == 0 {
 				return errors.New("select at least one skill")
 			}
@@ -218,52 +208,103 @@ type skillOption struct {
 // selection that cannot work.
 var chooseList = func(title string, options []skillOption, check func(ids []string) error) (ids []string, ok bool, err error) {
 	opts := make([]huh.Option[string], len(options))
+	details := map[string]string{}
 	for i, o := range options {
 		opts[i] = huh.NewOption(o.Label, o.ID)
-	}
-	const hint = "Space selects. Enter continues. Esc cancels."
-	field := huh.NewMultiSelect[string]().
-		Title(title).
-		Description(hint).
-		Options(opts...).
-		Value(&ids).
-		Filterable(false).
-		Height(min(len(options), 10) + 3). // Title, hint, and one spare line if the hint wraps.
-		Validate(check)
-	details := map[string]string{}
-	for _, o := range options {
 		if o.Detail != "" {
-			details[o.ID] = hint + "\n\n" + o.Detail
+			details[o.ID] = o.Detail
 		}
 	}
-	if len(details) == 0 {
-		ok, err = runField(field)
-		return ids, ok, err
-	}
-	// Room for a blank line and a detail of up to 7 lines after wrapping.
-	field.Height(min(len(options), 10) + 3 + 8)
-	d := &detailSelect{MultiSelect: field, details: details}
-	d.showDetail()
-	ok, err = runField(d)
+	field := newListField(title, "Space selects. Enter continues. Esc cancels.", opts, &ids, min(len(options), 10), details, check)
+	ok, err = runField(field)
 	return ids, ok, err
 }
 
-// detailSelect is a multi-select that shows the detail of the entry under
-// the cursor in place of its description.
-type detailSelect struct {
+// listField is a multi-select that fits the terminal. It shows the detail
+// of the entry under the cursor below the hint, and hides its error until
+// the first key press.
+type listField struct {
 	*huh.MultiSelect[string]
-	details map[string]string
+	title, hint string
+	details     map[string]string // The detail of each option ID, if any.
+	rows        int               // The option rows to show.
+	width       int               // The field width, or 0 until Huh sets it.
+	limit       int               // The height limit from Huh, or 0.
+	pressed     bool
 }
 
-func (d *detailSelect) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
-	_, cmd := d.MultiSelect.Update(msg)
-	d.showDetail()
-	// Huh keeps the model that Update returns, so return the wrapper.
-	return d, cmd
+func newListField(title, hint string, opts []huh.Option[string], value *[]string, rows int, details map[string]string, check func([]string) error) *listField {
+	l := &listField{title: title, hint: hint, details: details, rows: rows}
+	l.MultiSelect = huh.NewMultiSelect[string]().
+		Title(title).
+		Value(value). // Set before Options, so the given values start selected.
+		Options(opts...).
+		Filterable(false).
+		Validate(func(v []string) error {
+			// Huh also validates when the list opens. Wait for a key, so
+			// that the list does not open with an error.
+			if !l.pressed || check == nil {
+				return nil
+			}
+			return check(v)
+		})
+	l.fit()
+	return l
 }
 
-func (d *detailSelect) showDetail() {
-	if id, ok := d.Hovered(); ok {
-		d.Description(d.details[id])
+func (l *listField) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
+	if _, ok := msg.(tea.KeyPressMsg); ok {
+		l.pressed = true
 	}
+	_, cmd := l.MultiSelect.Update(msg)
+	l.fit()
+	// Huh keeps the model that Update returns, so return the wrapper.
+	return l, cmd
+}
+
+// WithWidth and WithHeight let Huh fit the field to the terminal.
+
+func (l *listField) WithWidth(width int) huh.Field {
+	l.width = width
+	l.MultiSelect.WithWidth(width)
+	l.fit()
+	return l
+}
+
+func (l *listField) WithHeight(height int) huh.Field {
+	// Huh puts a blank line above its help, but leaves it out of height.
+	l.limit = max(height-1, 1)
+	l.fit()
+	return l
+}
+
+// fit sets the description and the height. Huh sizes the list only when
+// the height is set, so fit sets it again after each change.
+func (l *listField) fit() {
+	desc := l.hint
+	height := l.rows + 3 // Title, hint, and one spare line if the hint wraps.
+	if l.width > 0 {
+		frame := huh.ThemeCharm(false).Focused.Base.GetHorizontalFrameSize()
+		lines := func(s string) int { return lipgloss.Height(lipgloss.Wrap(s, l.width-frame, ",.-; ")) }
+		height = lines(l.title) + lines(l.hint) + l.rows
+		most := 0
+		for _, d := range l.details {
+			most = max(most, lines(d))
+		}
+		// Show the detail only if 3 rows of the list still fit below it.
+		if most > 0 && (l.limit == 0 || height-l.rows+1+most+min(l.rows, 3) <= l.limit) {
+			id, _ := l.Hovered()
+			d := l.details[id]
+			// Each detail takes the same lines, so the list stays in place.
+			desc += "\n\n" + d + strings.Repeat("\n", most-lines(d))
+			height += 1 + most
+		}
+	} else if len(l.details) > 0 {
+		height += 8 // Until Huh sets the width: a blank line and up to 7 detail lines.
+	}
+	if l.limit > 0 {
+		height = min(height, l.limit)
+	}
+	l.Description(desc)
+	l.MultiSelect.Height(height)
 }
