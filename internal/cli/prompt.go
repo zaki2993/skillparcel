@@ -253,8 +253,14 @@ func newListField(title, hint string, opts []huh.Option[string], value *[]string
 }
 
 func (l *listField) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
-	if _, ok := msg.(tea.KeyPressMsg); ok {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
 		l.pressed = true
+	case tea.WindowSizeMsg:
+		// Huh shrinks a field only if it is too tall, and it leaves out the
+		// blank line above its help. Keep 2 lines for the blank line and
+		// the help.
+		l.limit = max(msg.Height-2, 1)
 	}
 	_, cmd := l.MultiSelect.Update(msg)
 	l.fit()
@@ -262,7 +268,8 @@ func (l *listField) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
 	return l, cmd
 }
 
-// WithWidth and WithHeight let Huh fit the field to the terminal.
+// WithWidth and WithHeight let Huh fit the field to the terminal. The
+// height limit comes from the terminal size in Update.
 
 func (l *listField) WithWidth(width int) huh.Field {
 	l.width = width
@@ -271,9 +278,7 @@ func (l *listField) WithWidth(width int) huh.Field {
 	return l
 }
 
-func (l *listField) WithHeight(height int) huh.Field {
-	// Huh puts a blank line above its help, but leaves it out of height.
-	l.limit = max(height-1, 1)
+func (l *listField) WithHeight(int) huh.Field {
 	l.fit()
 	return l
 }
@@ -285,7 +290,11 @@ func (l *listField) fit() {
 	height := l.rows + 3 // Title, hint, and one spare line if the hint wraps.
 	if l.width > 0 {
 		frame := huh.ThemeCharm(false).Focused.Base.GetHorizontalFrameSize()
-		lines := func(s string) int { return lipgloss.Height(lipgloss.Wrap(s, l.width-frame, ",.-; ")) }
+		// Wrap the text before Huh does, so that each line count here is
+		// the count that Huh shows.
+		wrap := func(s string) string { return lipgloss.Wrap(s, l.width-frame, "") }
+		lines := func(s string) int { return lipgloss.Height(wrap(s)) }
+		desc = wrap(l.hint)
 		height = lines(l.title) + lines(l.hint) + l.rows
 		most := 0
 		for _, d := range l.details {
@@ -296,7 +305,7 @@ func (l *listField) fit() {
 			id, _ := l.Hovered()
 			d := l.details[id]
 			// Each detail takes the same lines, so the list stays in place.
-			desc += "\n\n" + d + strings.Repeat("\n", most-lines(d))
+			desc += "\n\n" + wrap(d) + strings.Repeat("\n", most-lines(d))
 			height += 1 + most
 		}
 	} else if len(l.details) > 0 {

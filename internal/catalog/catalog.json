@@ -183,7 +183,7 @@
         "async",
         "testing"
       ],
-      "task": "Run TypeScript files in Node.js with no compile step.",
+      "task": "Handle errors and shutdown in a Node.js server in TypeScript.",
       "repo": "mcollina/skills",
       "path": "skills/node",
       "commit": "3a0074d0e7b404a57990e9270bf4ddbe787823fb",

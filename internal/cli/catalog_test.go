@@ -3,6 +3,7 @@ package cli
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -567,7 +568,7 @@ func TestFirstUseGuide(t *testing.T) {
 		!strings.Contains(offered[1].Detail, "Helps with beta.\nWhy: It fits.\no/r · MIT · 1,234 stars · reviewed 2026-12-16") {
 		t.Errorf("offered = %+v", offered)
 	}
-	for _, s := range []string{"Setup has 3 steps", "Your agents are saved."} {
+	for _, s := range []string{"Setup has 3 steps", "Setup is complete."} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
@@ -595,9 +596,40 @@ func TestMenuCommands(t *testing.T) {
 }
 
 func TestCompact(t *testing.T) {
-	for n, want := range map[int]string{76: "76", 1234: "1.2k", 35989: "35k", 208569: "208k"} {
+	for n, want := range map[int]string{76: "76", 1234: "1.2k", 1992: "1.9k", 9999: "9.9k", 35989: "35k", 208569: "208k"} {
 		if got := compact(n); got != want {
 			t.Errorf("compact(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// A failed step 3 in the first use, and a failed menu action, return to
+// the menu. The exit code at quit is then 1.
+func TestFailureReturnsToMenu(t *testing.T) {
+	newHome(t)
+	fakeAgents(t, "codex")
+	fakeCatalog(t, testEntry("alpha", "Frontend", ""))
+	choices := []string{menuBrowse, menuQuit}
+	fakeTerminal(t,
+		func([]agentOption) ([]string, bool, error) { return []string{"codex"}, true, nil },
+		func([]string) (string, bool, error) {
+			c := choices[0]
+			choices = choices[1:]
+			return c, true, nil
+		})
+	chooseCategory = func(string, []string) (string, bool, error) { return allChoice, true, nil }
+	lists := 0
+	old := chooseList
+	t.Cleanup(func() { chooseList = old })
+	chooseList = func(string, []skillOption, func([]string) error) ([]string, bool, error) {
+		lists++
+		return nil, false, errors.New("broken terminal")
+	}
+	code, out, _ := runCmd(t)
+	if code != 1 || lists != 2 || len(choices) != 0 {
+		t.Errorf("exit code = %d, lists = %d, menu choices left = %q", code, lists, choices)
+	}
+	if !strings.Contains(out, "Setup is complete.") {
+		t.Errorf("output lacks the setup end:\n%s", out)
 	}
 }

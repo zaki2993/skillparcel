@@ -12,6 +12,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -319,9 +321,42 @@ func TestListFieldDetail(t *testing.T) {
 	}
 
 	l = newField()
-	l.WithHeight(6)
+	l.Update(tea.WindowSizeMsg{Width: 40, Height: 8})
 	if view := plain(l.View()); strings.Contains(view, "first") || !strings.Contains(view, "• a") || !strings.Contains(view, "• b") {
 		t.Errorf("view in a short terminal:\n%s", view)
+	}
+}
+
+// With the real catalog, the skill list keeps one height for each skill
+// and leaves 2 lines for the help in the terminal.
+func TestListFieldFitsCatalog(t *testing.T) {
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := make([]huh.Option[string], len(cat.Skills))
+	details := map[string]string{}
+	for i, e := range cat.Skills {
+		opts[i] = huh.NewOption(e.Name, e.Name)
+		details[e.Name] = detail(e)
+	}
+	for _, width := range []int{48, 60, 80, 120} {
+		for _, height := range []int{14, 19, 20, 24} {
+			var ids []string
+			l := newListField("Step 3 of 3 · Pick the Backend skills to install.", "Space selects. Enter continues. Esc cancels.",
+				opts, &ids, 10, details, nil)
+			l.WithKeyMap(huh.NewDefaultKeyMap())
+			l.WithWidth(width)
+			l.Update(tea.WindowSizeMsg{Width: width, Height: height})
+			l.Focus()
+			first := lipgloss.Height(l.View())
+			for i := range cat.Skills {
+				if got := lipgloss.Height(l.View()); got != first || got > height-2 {
+					t.Fatalf("%dx%d, skill %d: view has %d lines, first had %d", width, height, i, got, first)
+				}
+				l.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			}
+		}
 	}
 }
 

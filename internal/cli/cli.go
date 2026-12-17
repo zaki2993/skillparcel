@@ -87,6 +87,7 @@ func runMenu(stdout, stderr io.Writer) int {
 	if code != 0 {
 		return code
 	}
+	failed := false
 	if !s.chosen() {
 		fmt.Fprintln(stdout, "Welcome to Skillparcel. It installs reviewed skills for your AI coding agents.")
 		fmt.Fprintln(stdout, "Setup has 3 steps: choose your agents, choose what you build, and pick skills.")
@@ -97,14 +98,12 @@ func runMenu(stdout, stderr io.Writer) int {
 			return code
 		}
 		fmt.Fprintln(stdout)
-		code = s.browse(stdout, stderr)
+		// If step 3 fails, it prints the error. Show the menu anyway, so
+		// that the user can try again.
+		failed = s.browse(stdout, stderr) != 0
 		s.setup = false
-		if code != 0 {
-			return code
-		}
-		fmt.Fprintln(stdout, "\nYour agents are saved. Use the menu to install skills or to manage them.")
+		fmt.Fprintln(stdout, "\nSetup is complete. Use the menu to add more skills or to manage them.")
 	}
-	failed := false
 	for {
 		fmt.Fprintln(stdout)
 		choice, ok, err := mainMenu(s.names(s.config.Agents))
