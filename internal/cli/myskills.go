@@ -316,12 +316,13 @@ func (s *session) foundView(c candidate, found []candidate, records []store.Skil
 	}
 	shareable = newCopies > 0
 	if shareable && (slices.ContainsFunc(items, func(it repairItem) bool {
-		return it.record.Name == c.skill.Name && it.record.Hash != c.skill.Hash
+		return it.record.Name == c.skill.Name
 	}) || slices.ContainsFunc(problems, func(p string) bool {
 		// missing drops two saved versions of one skill from items.
-		return strings.HasPrefix(p, clean(c.skill.Name)+" for ") && strings.HasSuffix(p, "Skillparcel saved two versions. Install one with 'skillparcel add'.")
+		return strings.HasPrefix(p, clean(c.skill.Name)+" for ") && strings.HasSuffix(p, twoVersions)
 	})) {
-		// Share would fill the missing copy of the saved version.
+		// Share would fill the missing copy of the saved version, or save
+		// a second record of it.
 		shareable = false
 		lines = append(lines, "Cannot share: a saved version of this skill needs repair. Repair or remove it first.")
 	}

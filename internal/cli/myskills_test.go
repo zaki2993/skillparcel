@@ -651,3 +651,36 @@ func TestMySkillsShareWaitsForTwoSavedVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestMySkillsShareWaitsForSameVersionRepair(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude")
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	if err := os.RemoveAll(filepath.Join(home, ".claude", "skills", "demo")); err != nil {
+		t.Fatal(err)
+	}
+	// The identical Codex copy becomes a skill that no record names.
+	path, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Skills[0].Agents = []string{"claude"}
+	delete(state.Skills[0].Results, "codex")
+	state.Skills[0].Owned = slices.DeleteFunc(state.Skills[0].Owned, func(p string) bool { return strings.Contains(p, ".agents") })
+	if err := store.SaveState(path, state); err != nil {
+		t.Fatal(err)
+	}
+	lists, _ := fakeMySkills(t, nil, nil)
+
+	runCmd(t)
+	for _, o := range (*lists)[0] {
+		if strings.Contains(o.Label, "not shared") {
+			t.Errorf("labels = %q\n%s", labels((*lists)[0]), o.Detail)
+		}
+	}
+}
