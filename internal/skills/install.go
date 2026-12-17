@@ -83,6 +83,11 @@ func Check(s *Skill, folder string) (status Status, reason string) {
 		return Blocked, fmt.Sprintf("cannot check %s: %v", dest, err)
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
+		// A link to the skill's own folder already gives the agent this skill.
+		real, err := filepath.EvalSymlinks(dest)
+		if source, e := filepath.EvalSymlinks(s.Source); err == nil && e == nil && real == source {
+			return Present, ""
+		}
 		return Blocked, fmt.Sprintf("%s is a link, not a copy. Skillparcel left it unchanged", s.Name)
 	}
 	if files, err := readTree(dest); err == nil && hash(files) == s.Hash {

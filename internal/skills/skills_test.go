@@ -247,18 +247,28 @@ func TestInstallAndCheck(t *testing.T) {
 	}
 }
 
+// Check refuses a link, unless it leads to the skill's own folder.
 func TestCheckRefusesLink(t *testing.T) {
 	dir := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL})
 	s, err := Read(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL})
 	folder := t.TempDir()
-	if err := os.Symlink(dir, filepath.Join(folder, "demo")); err != nil {
+	if err := os.Symlink(other, filepath.Join(folder, "demo")); err != nil {
 		t.Fatal(err)
 	}
 	if status, reason := Check(s, folder); status != Blocked || !strings.Contains(reason, "is a link") {
 		t.Errorf("Check = %v, %q, want Blocked for a link", status, reason)
+	}
+
+	own := t.TempDir()
+	if err := os.Symlink(dir, filepath.Join(own, "demo")); err != nil {
+		t.Fatal(err)
+	}
+	if status, reason := Check(s, own); status != Present {
+		t.Errorf("Check = %v, %q, want Present for a link to the source", status, reason)
 	}
 }
 

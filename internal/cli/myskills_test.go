@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/zaki2993/skillparcel/internal/store"
 )
 
 // fakeMySkills opens My skills from the menu, then quits. Each call of
@@ -98,7 +100,7 @@ func TestMySkillsShare(t *testing.T) {
 	if code != 0 || len(*lists) != 2 {
 		t.Fatalf("exit code = %d, lists = %d, stderr = %q, output:\n%s", code, len(*lists), errOut, out)
 	}
-	if got := labels((*shown)[0]); !slices.Equal(got, []string{"Share 1 skill with your other agents", "Back to the list"}) {
+	if got := labels((*shown)[0]); !slices.Equal(got, []string{"Share 1 skill with your agents", "Back to the list"}) {
 		t.Errorf("actions = %q", got)
 	}
 	if !exists(filepath.Join(home, ".agents", "skills", "other", "SKILL.md")) || !exists(filepath.Join(original, "SKILL.md")) {
@@ -153,7 +155,7 @@ func TestMySkillsOneVersion(t *testing.T) {
 	}
 	got := labels((*lists)[0])
 	if len(got) != 2 || got[0] == got[1] || !strings.Contains((*lists)[0][0].Detail, "Share only one.") ||
-		!strings.Contains((*lists)[0][0].Detail, "Cannot share: a different copy of demo is already there") {
+		!strings.Contains((*lists)[0][0].Detail, "Cannot share with Pi: a different copy of demo is already there") {
 		t.Errorf("labels = %q", got)
 	}
 }
@@ -267,7 +269,7 @@ func TestMySkillsMixedSelection(t *testing.T) {
 	if got := labels((*lists)[0]); !slices.Equal(got, want) {
 		t.Errorf("labels = %q, want %q", got, want)
 	}
-	want = []string{"Share 1 skill with your other agents", "Remove 1 skill that Skillparcel installed", "Back to the list"}
+	want = []string{"Share 1 skill with your agents", "Remove 1 skill that Skillparcel installed", "Back to the list"}
 	if got := labels((*shown)[0]); !slices.Equal(got, want) {
 		t.Errorf("actions = %q, want %q", got, want)
 	}
@@ -371,7 +373,7 @@ func TestMySkillsOnlyInvalidEntries(t *testing.T) {
 	fakeMySkills(t, nil, nil)
 
 	_, out, _ := runCmd(t)
-	if !strings.Contains(out, "hold 1 entries that Skillparcel cannot use") || strings.Contains(out, "no skills yet") {
+	if !strings.Contains(out, "hold 1 entry that Skillparcel cannot use") || strings.Contains(out, "no skills yet") {
 		t.Errorf("output:\n%s", out)
 	}
 }
@@ -446,5 +448,123 @@ func TestFirstUseHintCountsNames(t *testing.T) {
 	_, out, _ := runCmd(t)
 	if !strings.Contains(out, "Your agents have 1 skill that some of your agents lack.") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+// An agent with no install result and no copy does not count, and Repair
+// is offered.
+func TestMySkillsNoResultNeedsRepair(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude")
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	path, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(state.Skills[0].Results, "claude")
+	if err := store.SaveState(path, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(home, ".claude", "skills", "demo")); err != nil {
+		t.Fatal(err)
+	}
+	lists, _ := fakeMySkills(t, nil, nil)
+
+	runCmd(t)
+	if got := labels((*lists)[0]); !slices.Equal(got, []string{"demo 1 of 2 agents · repair needed"}) {
+		t.Errorf("labels = %q", got)
+	}
+}
+
+// A link to a missing folder is no copy.
+func TestMySkillsDanglingLink(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude")
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	copy := filepath.Join(home, ".claude", "skills", "demo")
+	if err := os.RemoveAll(copy); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "gone"), copy); err != nil {
+		t.Fatal(err)
+	}
+	lists, _ := fakeMySkills(t, nil, nil)
+
+	runCmd(t)
+	if got := labels((*lists)[0]); !slices.Equal(got, []string{"demo 1 of 2 agents · see details"}) {
+		t.Errorf("labels = %q", got)
+	}
+}
+
+// Share succeeds when another agent reads the skill through a link to it.
+func TestMySkillsShareWithLinkedAgent(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude", "pi")
+	saveAgents(t, "codex", "claude", "pi")
+	real := putSkill(t, filepath.Join(home, ".claude", "skills"), "other", "")
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(home, ".pi", "agent", "skills", "other")); err != nil {
+		t.Fatal(err)
+	}
+	fakeConfirm(t, true)
+	lists, _ := fakeMySkills(t, [][]string{{"other"}}, []string{actionShare})
+
+	code, out, errOut := runCmd(t)
+	if code != 0 || len(*lists) != 2 {
+		t.Fatalf("exit code = %d, lists = %d, stderr = %q, output:\n%s", code, len(*lists), errOut, out)
+	}
+	if got := labels((*lists)[0]); !slices.Equal(got, []string{"other not shared · only Claude Code, Pi"}) {
+		t.Errorf("labels before share = %q", got)
+	}
+	if got := labels((*lists)[1]); len(got) != 1 || !strings.HasPrefix(got[0], "other ✓ 3 of 3 agents") {
+		t.Errorf("labels after share = %q\n%s", got, (*lists)[1][0].Detail)
+	}
+}
+
+// Repair puts back only the copies of the selected records.
+func TestMySkillsRepairsOnlySelected(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude")
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	if code, _, errOut := runAddCmd(t, skillDir(t, "other")); code != 0 {
+		t.Fatalf("add other: exit code = %d, stderr = %q", code, errOut)
+	}
+	for _, name := range []string{"demo", "other"} {
+		if err := os.RemoveAll(filepath.Join(home, ".agents", "skills", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeMySkills(t, [][]string{{"demo"}}, []string{actionRepair})
+
+	if code, out, errOut := runCmd(t); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
+	}
+	if !exists(filepath.Join(home, ".agents", "skills", "demo", "SKILL.md")) || exists(filepath.Join(home, ".agents", "skills", "other")) {
+		t.Error("repair did not act on the selected record only")
+	}
+}
+
+// A recorded skill and another version of it cannot be selected together,
+// so that Share cannot put another version in the record's folders.
+func TestMySkillsRecordAndOtherVersion(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude", "pi")
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	putSkill(t, filepath.Join(home, ".pi", "agent", "skills"), "demo", "pi notes")
+	lists, _ := fakeMySkills(t, [][]string{{"demo"}}, nil)
+
+	code, _, errOut := runCmd(t)
+	if code != 0 || len(*lists) != 2 || !strings.Contains(errOut, "choose one version of demo") {
+		t.Errorf("exit code = %d, lists = %d, stderr = %q", code, len(*lists), errOut)
 	}
 }

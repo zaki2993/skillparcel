@@ -43,7 +43,11 @@ func (s *session) mySkills(stdout, stderr io.Writer) int {
 		found, skipped := s.unmanaged(records)
 		if len(records) == 0 && len(found) == 0 {
 			if skipped > 0 {
-				fmt.Fprintf(stdout, "Your agents' folders hold %d entries that Skillparcel cannot use, such as links. Run 'skillparcel import' to see why.\n", skipped)
+				entries := "1 entry"
+				if skipped > 1 {
+					entries = strconv.Itoa(skipped) + " entries"
+				}
+				fmt.Fprintf(stdout, "Your agents' folders hold %s that Skillparcel cannot use, such as links. Run 'skillparcel import' to see why.\n", entries)
 			} else {
 				fmt.Fprintln(stdout, "Your agents have no skills yet. Choose Add skills in the menu.")
 			}
@@ -86,9 +90,19 @@ func (s *session) mySkills(stdout, stderr io.Writer) int {
 				return errors.New("select at least one skill")
 			}
 			var list []*skills.Skill
+			var recs []store.SkillRecord
 			for _, id := range ids {
-				if _, c, _ := parse(id); c != nil {
+				switch r, c, _ := parse(id); {
+				case r != nil:
+					recs = append(recs, *r)
+				case c != nil:
 					list = append(list, c.skill)
+				}
+			}
+			// Share must not give a selected record's folders another version.
+			for _, skill := range list {
+				if slices.ContainsFunc(recs, func(r store.SkillRecord) bool { return r.Name == skill.Name && r.Hash != skill.Hash }) {
+					return fmt.Errorf("choose one version of %s", clean(skill.Name))
 				}
 			}
 			return oneVersion(list)
@@ -125,7 +139,7 @@ func (s *session) mySkills(stdout, stderr io.Writer) int {
 
 		var actions []skillOption
 		if len(share) > 0 {
-			actions = append(actions, skillOption{ID: actionShare, Label: "Share " + count(len(share)) + " with your other agents"})
+			actions = append(actions, skillOption{ID: actionShare, Label: "Share " + count(len(share)) + " with your agents"})
 		}
 		if len(fix) > 0 {
 			actions = append(actions, skillOption{ID: actionRepair, Label: "Repair the missing copies of " + count(len(fix))})
@@ -218,38 +232,48 @@ func (s *session) recordView(r store.SkillRecord, repairable bool, problems []st
 	}
 	lines = append(lines, "Version: "+clean(r.Hash[:min(12, len(r.Hash))]))
 	have, total, unsure := 0, 0, false
+	for _, p := range problems {
+		if strings.HasPrefix(p, clean(r.Name)+":") {
+			lines = append(lines, "Cannot repair: "+p)
+		}
+	}
 	for _, a := range s.all {
 		if !slices.Contains(r.Agents, a.Command) {
 			continue
 		}
 		total++
 		symbol, path, note := s.access(r, a)
-		// A "?" agent may still read a good copy. The detail tells why.
-		if symbol != "✗" {
+		// A "?" agent counts only if it reads a copy. The detail tells why.
+		ok := symbol == "✓" || (symbol == "?" && slices.ContainsFunc(a.Folders, func(f string) bool {
+			return isFile(filepath.Join(f, r.Name, "SKILL.md"))
+		}))
+		if ok {
 			have++
 		}
 		unsure = unsure || symbol == "?"
-		line := fmt.Sprintf("%s %s  %s", symbol, a.Name, clean(short(s.home, path)))
+		line := symbol + " " + a.Name
+		if path != "" {
+			line += "  " + clean(short(s.home, path))
+		}
 		if note != "" {
 			line += "  (" + clean(note) + ")"
 		}
 		lines = append(lines, line)
-	}
-	if have < total {
-		// A complete record shows no problem of another version.
-		for _, p := range problems {
-			if problemOf(p, r.Name) {
-				lines = append(lines, "Cannot repair: "+p)
+		if !ok {
+			for _, p := range problems {
+				if strings.HasPrefix(p, clean(r.Name)+" for "+a.Name+":") {
+					lines = append(lines, "Cannot repair: "+p)
+				}
 			}
 		}
 	}
 	switch {
-	case have == total && unsure:
-		status = fmt.Sprintf("✓ %d of %d agents · see details", have, total)
-	case have == total:
-		status = fmt.Sprintf("✓ %d of %d agents", have, total)
 	case repairable:
 		status = fmt.Sprintf("%d of %d agents · repair needed", have, total)
+	case total > 0 && have == total && !unsure:
+		status = fmt.Sprintf("✓ %d of %d agents", have, total)
+	case total > 0 && have == total:
+		status = fmt.Sprintf("✓ %d of %d agents · see details", have, total)
 	default:
 		status = fmt.Sprintf("%d of %d agents · see details", have, total)
 	}
@@ -260,12 +284,9 @@ func (s *session) recordView(r store.SkillRecord, repairable bool, problems []st
 // Skillparcel did not install. shareable tells that Share gives another
 // agent a new copy. found and records tell when another version exists.
 func (s *session) foundView(c candidate, found []candidate, records []store.SkillRecord) (status, detail string, shareable bool) {
-	var paths, reals []string
+	var paths []string
 	for _, p := range c.paths {
 		paths = append(paths, short(s.home, p))
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			reals = append(reals, real)
-		}
 	}
 	lines := []string{
 		"Skillparcel did not install this skill. It never changes or removes it.",
@@ -275,15 +296,16 @@ func (s *session) foundView(c candidate, found []candidate, records []store.Skil
 	plans, newCopies, _ := s.plans(c.skill)
 	var readers []string
 	for _, p := range plans {
-		real, err := filepath.EvalSymlinks(p.dest)
-		switch {
-		case p.status == skills.Present || (err == nil && slices.Contains(reals, real)):
+		var names []string
+		for _, a := range p.target.Agents {
+			names = append(names, a.Name)
+		}
+		switch p.status {
+		case skills.Present:
 			// The agents read this version, as a copy or as a link to it.
-			for _, a := range p.target.Agents {
-				readers = append(readers, a.Name)
-			}
-		case p.status == skills.Blocked:
-			lines = append(lines, "Cannot share: "+clean(p.reason)+".")
+			readers = append(readers, names...)
+		case skills.Blocked:
+			lines = append(lines, "Cannot share with "+strings.Join(names, ", ")+": "+clean(p.reason)+".")
 		}
 	}
 	shareable = newCopies > 0
@@ -292,7 +314,7 @@ func (s *session) foundView(c candidate, found []candidate, records []store.Skil
 		status = "not shared · only " + strings.Join(readers, ", ")
 	case shareable:
 		status = "not shared · none of your agents reads it"
-	case len(readers) == len(s.config.Agents):
+	case len(readers) == len(s.names(s.config.Agents)):
 		status = "✓ all your agents have it"
 	default:
 		status = "cannot share · see details"
@@ -355,7 +377,7 @@ func (s *session) unmanaged(records []store.SkillRecord) (found []candidate, ski
 
 // problemOf reports whether repair problem p is about the skill name.
 func problemOf(p, name string) bool {
-	return strings.HasPrefix(p, clean(name)+" ") || strings.HasPrefix(p, clean(name)+":")
+	return strings.HasPrefix(p, clean(name)+" for ") || strings.HasPrefix(p, clean(name)+":")
 }
 
 // oneVersion reports an error if list holds two versions of one skill.
