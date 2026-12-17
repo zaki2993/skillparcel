@@ -66,7 +66,7 @@ func (s *session) mySkills(stdout, stderr io.Writer) int {
 		shareable := make([]bool, len(found))
 		for i, c := range found {
 			var status, detail string
-			status, detail, shareable[i] = s.foundView(c, found, records, items)
+			status, detail, shareable[i] = s.foundView(c, found, records, items, problems)
 			rows = append(rows, mineRow{"f" + strconv.Itoa(i), c.skill.Name, c.skill.Hash, status, detail})
 		}
 
@@ -289,7 +289,7 @@ func (s *session) recordView(r store.SkillRecord, repairable bool, problems []st
 // Skillparcel did not install. shareable tells that Share gives another
 // agent a new copy. found and records tell when another version exists.
 // items are the records that Repair can complete.
-func (s *session) foundView(c candidate, found []candidate, records []store.SkillRecord, items []repairItem) (status, detail string, shareable bool) {
+func (s *session) foundView(c candidate, found []candidate, records []store.SkillRecord, items []repairItem, problems []string) (status, detail string, shareable bool) {
 	var paths []string
 	for _, p := range c.paths {
 		paths = append(paths, short(s.home, p))
@@ -315,9 +315,12 @@ func (s *session) foundView(c candidate, found []candidate, records []store.Skil
 		}
 	}
 	shareable = newCopies > 0
-	if shareable && slices.ContainsFunc(items, func(it repairItem) bool {
+	if shareable && (slices.ContainsFunc(items, func(it repairItem) bool {
 		return it.record.Name == c.skill.Name && it.record.Hash != c.skill.Hash
-	}) {
+	}) || slices.ContainsFunc(problems, func(p string) bool {
+		// missing drops two saved versions of one skill from items.
+		return strings.HasPrefix(p, clean(c.skill.Name)+" for ") && strings.HasSuffix(p, "Skillparcel saved two versions. Install one with 'skillparcel add'.")
+	})) {
 		// Share would fill the missing copy of the saved version.
 		shareable = false
 		lines = append(lines, "Cannot share: a saved version of this skill needs repair. Repair or remove it first.")

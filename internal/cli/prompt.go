@@ -211,7 +211,8 @@ func runField(field huh.Field) (ok bool, err error) {
 	if errors.Is(err, huh.ErrUserAborted) {
 		return false, nil
 	}
-	return err == nil, err
+	// A signal also ends the form, but it is not an answer.
+	return err == nil && form.State == huh.StateCompleted, err
 }
 
 // skillOption is one entry in a skill list. Detail, if set, shows while

@@ -618,3 +618,36 @@ func TestProblemsForRecordAgents(t *testing.T) {
 		t.Errorf("problemsFor = %q, want %q", got, want)
 	}
 }
+
+func TestMySkillsShareWaitsForTwoSavedVersions(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude", "pi")
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	path, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := state.Skills[0]
+	other.Hash = strings.Repeat("0", len(other.Hash))
+	state.Skills = append(state.Skills, other)
+	if err := store.SaveState(path, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(home, ".claude", "skills", "demo")); err != nil {
+		t.Fatal(err)
+	}
+	putSkill(t, filepath.Join(home, ".pi", "agent", "skills"), "demo", "pi notes")
+	lists, _ := fakeMySkills(t, nil, nil)
+
+	runCmd(t)
+	for _, o := range (*lists)[0] {
+		if strings.Contains(o.Label, "not shared") {
+			t.Errorf("labels = %q\n%s", labels((*lists)[0]), o.Detail)
+		}
+	}
+}
