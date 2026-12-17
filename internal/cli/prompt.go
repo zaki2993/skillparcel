@@ -190,7 +190,16 @@ func runField(field huh.Field) (ok bool, err error) {
 	keys.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc"))
 	keys.Select.Filter.SetEnabled(false) // In filter mode, Esc would quit.
 	// Huh writes to stderr by default, but interactive checks stdout.
-	form := huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithOutput(os.Stdout)
+	// Huh cancels with an interrupt, and then Bubble Tea skips the last
+	// redraw, so the field stays on the screen. A quit clears it. Huh
+	// still reports the cancel.
+	quit := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		if _, ok := msg.(tea.InterruptMsg); ok {
+			return tea.QuitMsg{}
+		}
+		return msg
+	})
+	form := huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithProgramOptions(tea.WithOutput(os.Stdout), quit)
 	// The input reader of an earlier form can stay blocked after the form
 	// ends, and then it takes the next key. A new terminal handle for each
 	// form, closed after it, keeps such a reader away from later keys.

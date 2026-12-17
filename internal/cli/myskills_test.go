@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -74,7 +75,7 @@ func TestMySkillsShowsAll(t *testing.T) {
 		t.Fatalf("exit code = %d, lists = %d, stderr = %q, output:\n%s", code, len(*lists), errOut, out)
 	}
 	options := (*lists)[0]
-	want := []string{"demo ✓ 2 of 2 agents", "other not shared · only Claude Code"}
+	want := []string{"demo ✓ 2 of 2 agents", "other not shared · 1 of 2 agents"}
 	if got := labels(options); !slices.Equal(got, want) {
 		t.Errorf("labels = %q, want %q", got, want)
 	}
@@ -265,7 +266,7 @@ func TestMySkillsMixedSelection(t *testing.T) {
 	if code, out, errOut := runCmd(t); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q, output:\n%s", code, errOut, out)
 	}
-	want := []string{"demo ✓ 2 of 2 agents", "everyone ✓ all your agents have it", "other not shared · none of your agents reads it"}
+	want := []string{"demo ✓ 2 of 2 agents", "everyone ✓ all your agents have it", "other not shared · 0 of 2 agents"}
 	if got := labels((*lists)[0]); !slices.Equal(got, want) {
 		t.Errorf("labels = %q, want %q", got, want)
 	}
@@ -521,7 +522,7 @@ func TestMySkillsShareWithLinkedAgent(t *testing.T) {
 	if code != 0 || len(*lists) != 2 {
 		t.Fatalf("exit code = %d, lists = %d, stderr = %q, output:\n%s", code, len(*lists), errOut, out)
 	}
-	if got := labels((*lists)[0]); !slices.Equal(got, []string{"other not shared · only Claude Code, Pi"}) {
+	if got := labels((*lists)[0]); !slices.Equal(got, []string{"other not shared · 2 of 3 agents"}) {
 		t.Errorf("labels before share = %q", got)
 	}
 	if got := labels((*lists)[1]); len(got) != 1 || !strings.HasPrefix(got[0], "other ✓ 3 of 3 agents") {
@@ -566,5 +567,54 @@ func TestMySkillsRecordAndOtherVersion(t *testing.T) {
 	code, _, errOut := runCmd(t)
 	if code != 0 || len(*lists) != 2 || !strings.Contains(errOut, "choose one version of demo") {
 		t.Errorf("exit code = %d, lists = %d, stderr = %q", code, len(*lists), errOut)
+	}
+}
+
+func TestMySkillsShareWaitsForRepair(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "codex", "claude", "pi")
+	saveAgents(t, "codex", "claude")
+	installDemo(t)
+	if err := os.RemoveAll(filepath.Join(home, ".claude", "skills", "demo")); err != nil {
+		t.Fatal(err)
+	}
+	putSkill(t, filepath.Join(home, ".pi", "agent", "skills"), "demo", "pi notes")
+	lists, _ := fakeMySkills(t, nil, nil)
+
+	runCmd(t)
+	var other *skillOption
+	for i, o := range (*lists)[0] {
+		if !strings.Contains(o.Label, "repair needed") {
+			other = &(*lists)[0][i]
+		}
+	}
+	if other == nil || !strings.Contains(other.Label, "cannot share") || !strings.Contains(other.Detail, "Repair or remove it first") {
+		t.Errorf("labels = %q", labels((*lists)[0]))
+	}
+}
+
+func TestMySkillsSkippedWithRows(t *testing.T) {
+	home := newHome(t)
+	fakeAgents(t, "claude")
+	saveAgents(t, "claude")
+	installDemo(t)
+	if err := os.MkdirAll(filepath.Join(home, ".claude", "skills", "broken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeMySkills(t, nil, nil)
+
+	_, out, _ := runCmd(t)
+	if strings.Count(out, "also hold 1 entry that Skillparcel cannot use") != 1 {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestProblemsForRecordAgents(t *testing.T) {
+	s := &session{all: agents.Known(t.TempDir(), func(string) string { return "" })}
+	r := store.SkillRecord{Name: "demo", Agents: []string{"codex"}}
+	problems := []string{"demo for Claude Code: no copy", "demo for Codex: no copy", "demo: no source", "other: no source"}
+	got := s.problemsFor(r, problems)
+	if want := []string{"demo for Codex: no copy", "demo: no source"}; !slices.Equal(got, want) {
+		t.Errorf("problemsFor = %q, want %q", got, want)
 	}
 }
