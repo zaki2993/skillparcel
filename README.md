@@ -29,11 +29,12 @@ A build from `go install` reports its version as `dev`. Only the release archive
 
 ## Quick start
 
-1. Run `skillparcel agents`. Confirm the agents it found, or select them by hand.
-2. Run `skillparcel add slow postgres queries` to search the reviewed skills by task.
-3. Select a skill. Read the preview of its source, files, and agents. Confirm the install.
-4. Run `skillparcel list` to see each skill and its status for each agent.
-5. Run `skillparcel remove` to remove a skill. Skillparcel removes only the unchanged copies it made.
+1. Run `skillparcel`. Setup has 3 steps: choose your agents, choose what you build (Frontend or Backend), and pick skills.
+2. Move through the list with the arrow keys. The panel shows why each skill is there. Select skills with Space.
+3. Read the preview of the source, files, and agents. Confirm the install.
+4. Run `skillparcel` again for the main menu. Use it to search, list, remove, or repair skills.
+
+Each menu item also has a command, such as `skillparcel add slow postgres queries` to search by task.
 
 ## Commands
 

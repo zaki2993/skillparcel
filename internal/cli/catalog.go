@@ -19,8 +19,12 @@ import (
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
-// searchChoice is the last entry of the category list. It asks for a task.
-const searchChoice = "Search by task"
+// The last entries of the category list. allChoice shows every category,
+// and searchChoice asks for a task.
+const (
+	allChoice    = "All skills"
+	searchChoice = "Search by task"
+)
 
 // loadCatalog returns the reviewed skills. Tests replace it.
 var loadCatalog = catalog.Load
@@ -61,27 +65,40 @@ func (s *session) browse(stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	category, ok, err := chooseCategory(append(cat.Categories(), searchChoice))
+	choices := cat.Categories()
+	if len(choices) > 1 {
+		choices = append(choices, allChoice)
+	}
+	category, ok, err := chooseCategory(s.step(2, "What do you build?"), append(choices, searchChoice))
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot show the categories: %v\n", err)
 		return 1
 	}
 	if ok && category == searchChoice {
-		var query string
-		query, ok, err = askTask()
-		if err != nil {
-			fmt.Fprintf(stderr, "skillparcel: cannot ask for the task: %v\n", err)
-			return 1
-		}
-		if ok {
-			return s.search(stdout, stderr, query, false)
-		}
+		return s.askSearch(stdout, stderr)
 	}
 	if !ok {
 		fmt.Fprintln(stdout, "Canceled. Nothing was installed.")
 		return 0
 	}
-	return s.offer(stdout, stderr, statePath, state, category, cat.In(category))
+	if category == allChoice {
+		return s.offer(stdout, stderr, statePath, state, cat.Skills)
+	}
+	return s.offer(stdout, stderr, statePath, state, cat.In(category))
+}
+
+// askSearch asks for a task and shows the reviewed skills that fit it.
+func (s *session) askSearch(stdout, stderr io.Writer) int {
+	query, ok, err := askTask()
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot ask for the task: %v\n", err)
+		return 1
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "Canceled. Nothing was installed.")
+		return 0
+	}
+	return s.search(stdout, stderr, query, false)
 }
 
 func runSearch(query string, byStars bool, stdout, stderr io.Writer) int {
@@ -118,9 +135,8 @@ func (s *session) search(stdout, stderr io.Writer, query string, byStars bool) i
 	if byStars {
 		slices.SortStableFunc(found, func(a, b catalog.Entry) int { return b.Stars - a.Stars })
 	}
-	title := fmt.Sprintf("Skills for %q", query)
 	if !interactive() {
-		s.writeCategory(stdout, title, found, state)
+		s.writeCategory(stdout, fmt.Sprintf("Skills for %q", query), found, state)
 		fmt.Fprintln(stdout, "\nRun this command in a terminal to install a skill.")
 		return 0
 	}
@@ -128,17 +144,21 @@ func (s *session) search(stdout, stderr io.Writer, query string, byStars bool) i
 		fmt.Fprintln(stderr, "skillparcel: choose your agents first. Run 'skillparcel agents' in a terminal.")
 		return 1
 	}
-	return s.offer(stdout, stderr, statePath, state, title, found)
+	return s.offer(stdout, stderr, statePath, state, found)
 }
 
-// offer lists entries under title, lets the user choose skills, and
-// installs the reviewed version of each.
-func (s *session) offer(stdout, stderr io.Writer, statePath string, state store.State, title string, entries []catalog.Entry) int {
-	s.writeCategory(stdout, title, entries, state)
-
+// offer lets the user choose skills from entries, and installs the
+// reviewed version of each. The list shows the facts of the skill under
+// the cursor.
+func (s *session) offer(stdout, stderr io.Writer, statePath string, state store.State, entries []catalog.Entry) int {
+	width := 0
+	for _, e := range entries {
+		width = max(width, len(e.Name))
+	}
 	options := make([]skillOption, len(entries))
 	for i, e := range entries {
-		options[i] = skillOption{ID: strconv.Itoa(i), Label: strings.TrimRight(e.Name+"  "+s.have(e, state), " ")}
+		label := fmt.Sprintf("%-*s  %-8s  ★ %-7s  %s", width, e.Name, e.Category, compact(e.Stars), s.have(e, state))
+		options[i] = skillOption{ID: strconv.Itoa(i), Label: strings.TrimRight(label, " "), Detail: detail(e)}
 	}
 	check := func(ids []string) error {
 		if len(ids) == 0 {
@@ -146,8 +166,7 @@ func (s *session) offer(stdout, stderr io.Writer, statePath string, state store.
 		}
 		return nil
 	}
-	fmt.Fprintln(stdout)
-	ids, ok, err := chooseList("Choose the skills to install", options, check)
+	ids, ok, err := chooseList(s.step(3, "Pick the skills to install. The best come first."), options, check)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot show the skill list: %v\n", err)
 		return 1
@@ -373,6 +392,24 @@ func reviewed(ctx context.Context, stdout io.Writer, e catalog.Entry, cacheDir, 
 		return nil, fmt.Errorf("the files at commit %s differ from the approved files", e.Commit[:12])
 	}
 	return skill, nil
+}
+
+// detail returns the facts that help the user choose e.
+func detail(e catalog.Entry) string {
+	return e.Purpose + "\n" +
+		"Why: " + e.Why + "\n" +
+		fmt.Sprintf("%s · %s · %s stars · reviewed %s", e.Repo, e.License, thousands(e.Stars), e.Reviewed)
+}
+
+// compact writes n in short form, such as 208k or 3.2k.
+func compact(n int) string {
+	switch {
+	case n >= 10000:
+		return strconv.Itoa(n/1000) + "k"
+	case n >= 1000:
+		return strconv.FormatFloat(float64(n)/1000, 'f', 1, 64) + "k"
+	}
+	return strconv.Itoa(n)
 }
 
 // thousands writes n with commas, such as 208,569.

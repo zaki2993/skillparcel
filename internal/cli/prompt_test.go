@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -22,10 +24,15 @@ func TestMain(m *testing.M) {
 // and menu in place of the real menus.
 func fakeTerminal(t *testing.T, choose func([]agentOption) ([]string, bool, error), menu func([]string) (string, bool, error)) {
 	t.Helper()
-	oldInteractive, oldChoose, oldMenu := interactive, chooseAgents, mainMenu
-	t.Cleanup(func() { interactive, chooseAgents, mainMenu = oldInteractive, oldChoose, oldMenu })
+	oldInteractive, oldChoose, oldMenu, oldCategory := interactive, chooseAgents, mainMenu, chooseCategory
+	t.Cleanup(func() {
+		interactive, chooseAgents, mainMenu, chooseCategory = oldInteractive, oldChoose, oldMenu, oldCategory
+	})
 	interactive = func() bool { return true }
-	chooseAgents, mainMenu = choose, menu
+	chooseAgents = func(_ string, options []agentOption) ([]string, bool, error) { return choose(options) }
+	mainMenu = menu
+	// The guided first use asks for a category after the agents. Cancel it.
+	chooseCategory = func(string, []string) (string, bool, error) { return "", false, nil }
 }
 
 // newHome sets an empty home and config folder and returns the home path.
@@ -274,5 +281,24 @@ func TestInvalidConfig(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "Fix or delete "+path) {
 		t.Errorf("stderr = %q, want the config path", stderr.String())
+	}
+}
+
+// The skill list shows the detail of the entry under the cursor.
+func TestDetailSelectFollowsCursor(t *testing.T) {
+	field := huh.NewMultiSelect[string]().Options(huh.NewOption("a", "0"), huh.NewOption("b", "1"))
+	d := &detailSelect{MultiSelect: field, details: map[string]string{"0": "first", "1": "second"}}
+	d.WithKeyMap(huh.NewDefaultKeyMap())
+	d.showDetail()
+	d.Focus()
+	if !strings.Contains(d.View(), "first") {
+		t.Fatalf("view lacks the first detail:\n%s", d.View())
+	}
+	m, _ := d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m != d {
+		t.Fatal("Update returned another model, so Huh would drop the wrapper")
+	}
+	if view := d.View(); !strings.Contains(view, "second") || strings.Contains(view, "first") {
+		t.Errorf("view after Down:\n%s", view)
 	}
 }

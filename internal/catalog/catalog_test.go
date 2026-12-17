@@ -24,7 +24,7 @@ func TestEmbedded(t *testing.T) {
 	}
 	// A new category needs a maintainer's change here, so a typo cannot add one.
 	for _, category := range c.Categories() {
-		if !slices.Contains([]string{"Frontend", "Databases"}, category) {
+		if !slices.Contains([]string{"Frontend", "Backend"}, category) {
 			t.Errorf("unknown category %q", category)
 		}
 	}
@@ -159,13 +159,17 @@ func TestSearch(t *testing.T) {
 		}
 	}
 	for q, want := range map[string]string{
-		"react performance":   "vercel-react-best-practices",
-		"mongo schema":        "mongodb-schema-design",
-		"mongodb performance": "mongodb-schema-design",
-		"prisma schema":       "prisma-orm-setup",
-		"nextjs":              "vercel-react-best-practices",
-		"rls":                 "supabase-postgres-best-practices",
-		"migrations":          "supabase-postgres-best-practices",
+		"react performance":         "vercel-react-best-practices",
+		"mongo schema":              "mongodb-schema-design",
+		"mongodb performance":       "mongodb-schema-design",
+		"prisma schema":             "prisma-orm-setup",
+		"nextjs":                    "vercel-react-best-practices",
+		"rls":                       "supabase-postgres-best-practices",
+		"migrations":                "supabase-postgres-best-practices",
+		"this needs authentication": "auth-implementation-patterns",
+		"design a rest api":         "api-design-principles",
+		"go worker pool":            "go-concurrency-patterns",
+		"fastify routes":            "fastify-best-practices",
 	} {
 		got := names(c.Search(q))
 		if len(got) == 0 || got[0] != want {
@@ -181,7 +185,7 @@ func TestSearch(t *testing.T) {
 	for _, q := range []string{
 		"bake sourdough bread", "how does bread rise", "why does my build fail", "use this skill",
 		"how do I", "", "!!!", "write a cover letter", "add a form", "fix a bug", "rust skills",
-		"mobile apps", "this needs authentication", "help with docker", "helps",
+		"mobile apps", "help with docker", "helps",
 	} {
 		if got := c.Search(q); got != nil {
 			t.Errorf("Search(%q) = %v, want nothing", q, names(got))

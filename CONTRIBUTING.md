@@ -38,7 +38,7 @@ Each entry needs these fields:
 | Field | Value |
 | --- | --- |
 | `name` | The skill's name from its `SKILL.md`. |
-| `category` | `Frontend` or `Databases`. |
+| `category` | `Frontend` or `Backend`. |
 | `purpose` | One sentence about what the skill does. |
 | `tags` | Words that a search can match. |
 | `task` | A sample task that the skill helps with. A search for it must find the entry. |

@@ -21,16 +21,17 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      # The repository owner can change several entries in one pull request.
       - name: Allow one entry per pull request
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != github.repository_owner
         env:
           BASE: ${{ github.base_ref }}
         run: |
           git show "origin/$BASE:internal/catalog/catalog.json" > "$RUNNER_TEMP/base.json"
           go run ./internal/catalog/check -base "$RUNNER_TEMP/base.json" internal/catalog/catalog.json
       - name: Read the changed entry from GitHub
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != github.repository_owner
         run: go run ./internal/catalog/check -base "$RUNNER_TEMP/base.json" -live internal/catalog/catalog.json
       - name: Read every entry from GitHub
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == github.repository_owner
         run: go run ./internal/catalog/check -live internal/catalog/catalog.json
