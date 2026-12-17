@@ -64,6 +64,9 @@ type session struct {
 	detections []agents.Detection
 	configPath string
 	config     store.Config
+	// setup is true during the guided first use. The prompts then show
+	// their step number.
+	setup bool
 	// recorded lists the skills that the last installAll added to the
 	// install records.
 	recorded []*skills.Skill
@@ -126,6 +129,14 @@ func (s *session) writeReport(stdout io.Writer) {
 	}
 }
 
+// step returns title, with the step number during the guided first use.
+func (s *session) step(n int, title string) string {
+	if !s.setup {
+		return title
+	}
+	return fmt.Sprintf("Step %d of 3 · %s", n, title)
+}
+
 // chosen reports whether the user has saved at least one known agent.
 func (s *session) chosen() bool {
 	return len(s.names(s.config.Agents)) > 0
@@ -147,7 +158,7 @@ func (s *session) changeAgents(stdout, stderr io.Writer) (saved bool, code int) 
 		}
 	}
 
-	ids, ok, err := chooseAgents(options)
+	ids, ok, err := chooseAgents(s.step(1, "Choose your agents"), options)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot show the agent menu: %v\n", err)
 		return false, 1

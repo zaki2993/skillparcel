@@ -80,36 +80,64 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return runMenu(stdout, stderr)
 }
 
-// runMenu asks for agents on first use, then shows the main menu until
-// the user quits.
+// runMenu guides the user through the first use, then shows the main menu
+// until the user quits.
 func runMenu(stdout, stderr io.Writer) int {
 	s, code := loadSession(stderr)
 	if code != 0 {
 		return code
 	}
+	failed := false
 	if !s.chosen() {
-		fmt.Fprintln(stdout, "Welcome to Skillparcel. Choose the agents that should get your skills.")
-		if saved, code := s.changeAgents(stdout, stderr); !saved || code != 0 {
+		fmt.Fprintln(stdout, "Welcome to Skillparcel. It installs reviewed skills for your AI coding agents.")
+		fmt.Fprintln(stdout, "Setup has 3 steps: choose your agents, choose what you build, and pick skills.")
+		fmt.Fprintln(stdout)
+		s.setup = true
+		saved, code := s.changeAgents(stdout, stderr)
+		if !saved || code != 0 {
 			return code
 		}
+		fmt.Fprintln(stdout)
+		// If step 3 fails, it prints the error. Show the menu anyway, so
+		// that the user can try again.
+		failed = s.browse(stdout, stderr) != 0
+		s.setup = false
+		fmt.Fprintln(stdout, "\nSetup is complete. Use the menu to add more skills or to manage them.")
 	}
 	for {
+		fmt.Fprintln(stdout)
 		choice, ok, err := mainMenu(s.names(s.config.Agents))
 		if err != nil {
 			fmt.Fprintf(stderr, "skillparcel: cannot show the menu: %v\n", err)
 			return 1
 		}
 		if !ok || choice == menuQuit {
+			if failed {
+				return 1
+			}
 			return 0
 		}
 		code := 0
-		if choice == menuBrowse {
+		switch choice {
+		case menuBrowse:
 			code = s.browse(stdout, stderr)
-		} else {
+		case menuSearch:
+			code = s.askSearch(stdout, stderr)
+		case menuList:
+			code = runList(nil, stdout, stderr)
+		case menuRemove:
+			code = runRemove(nil, stdout, stderr)
+		case menuSync:
+			code = runSync(nil, stdout, stderr)
+		case menuImport:
+			code = runImport(nil, stdout, stderr)
+		case menuAgents:
 			_, code = s.changeAgents(stdout, stderr)
 		}
+		// The action printed its error. Return to the menu, so that the
+		// user can try something else.
 		if code != 0 {
-			return code
+			failed = true
 		}
 	}
 }

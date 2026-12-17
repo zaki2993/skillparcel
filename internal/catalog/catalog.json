@@ -117,8 +117,136 @@
       "why": "It lets an agent check its UI work, read browser logs, and take screenshots. It holds Python scripts that the agent runs."
     },
     {
+      "name": "api-design-principles",
+      "category": "Backend",
+      "purpose": "Guides the design of REST and GraphQL APIs: resources, errors, paging, and versions.",
+      "tags": [
+        "api",
+        "rest",
+        "graphql",
+        "endpoints",
+        "http",
+        "versioning",
+        "pagination",
+        "paging",
+        "openapi"
+      ],
+      "task": "Design a REST API for my app.",
+      "repo": "wshobson/agents",
+      "path": "plugins/backend-development/skills/api-design-principles",
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "hash": "630e171e90ee5dcd37e57db7448ddaaf6fbf56a719372b74c8dbe77987659403",
+      "license": "MIT",
+      "stars": 43870,
+      "stars_date": "2026-12-17",
+      "reviewed": "2026-12-17",
+      "why": "It gives a checklist to review an API before you ship it. It holds a sample Python app that the agent can read."
+    },
+    {
+      "name": "auth-implementation-patterns",
+      "category": "Backend",
+      "purpose": "Shows how to build login and access control with JWT, OAuth2, sessions, and roles.",
+      "tags": [
+        "auth",
+        "authentication",
+        "authorization",
+        "login",
+        "jwt",
+        "oauth",
+        "oauth2",
+        "session",
+        "rbac",
+        "security"
+      ],
+      "task": "Add login and roles to my API.",
+      "repo": "wshobson/agents",
+      "path": "plugins/developer-essentials/skills/auth-implementation-patterns",
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "hash": "dc1404f1970a10ca75830c0a97680f560eedaf18c191b900e249514d24c73e69",
+      "license": "MIT",
+      "stars": 43870,
+      "stars_date": "2026-12-17",
+      "reviewed": "2026-12-17",
+      "why": "It covers tokens, sessions, and roles in one place, with secure defaults. It has no scripts."
+    },
+    {
+      "name": "node",
+      "category": "Backend",
+      "purpose": "Gives best practices for Node.js servers in TypeScript: errors, streams, tests, and shutdown.",
+      "tags": [
+        "node",
+        "nodejs",
+        "typescript",
+        "javascript",
+        "server",
+        "streams",
+        "async",
+        "testing"
+      ],
+      "task": "Handle errors and shutdown in a Node.js server in TypeScript.",
+      "repo": "mcollina/skills",
+      "path": "skills/node",
+      "commit": "3a0074d0e7b404a57990e9270bf4ddbe787823fb",
+      "hash": "2346fdc7df912759bdcb8ad619d3d61739494b2a0dab0f8470463c915301cc29",
+      "license": "MIT",
+      "stars": 1992,
+      "stars_date": "2026-12-17",
+      "reviewed": "2026-12-17",
+      "why": "Matteo Collina, a Node.js core maintainer, wrote it. It holds a sample TypeScript server that the agent can read."
+    },
+    {
+      "name": "fastify-best-practices",
+      "category": "Backend",
+      "purpose": "Guides Fastify servers: routes, plugins, schemas, hooks, errors, and deployment.",
+      "tags": [
+        "fastify",
+        "node",
+        "nodejs",
+        "api",
+        "server",
+        "routes",
+        "plugins",
+        "json schema"
+      ],
+      "task": "Create a REST API with Fastify.",
+      "repo": "mcollina/skills",
+      "path": "skills/fastify",
+      "commit": "3a0074d0e7b404a57990e9270bf4ddbe787823fb",
+      "hash": "a9c0909b0dec5de9fd04cecd303e134521dece2dfd16f809ea8d58cbbebff8a1",
+      "license": "MIT",
+      "stars": 1992,
+      "stars_date": "2026-12-17",
+      "reviewed": "2026-12-17",
+      "why": "The lead maintainer of Fastify wrote it. Each rule file covers one part of a Fastify app. It has no scripts."
+    },
+    {
+      "name": "go-concurrency-patterns",
+      "category": "Backend",
+      "purpose": "Shows Go concurrency patterns: goroutines, channels, worker pools, and context.",
+      "tags": [
+        "go",
+        "golang",
+        "concurrency",
+        "goroutines",
+        "channels",
+        "worker pool",
+        "context",
+        "race condition"
+      ],
+      "task": "Add a worker pool to my Go service.",
+      "repo": "wshobson/agents",
+      "path": "plugins/systems-programming/skills/go-concurrency-patterns",
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "hash": "f8d2db291bbfa76a3167cdb8753bd0bbef3f8f9b1ddddce1ef719c90f814aa56",
+      "license": "MIT",
+      "stars": 43870,
+      "stars_date": "2026-12-17",
+      "reviewed": "2026-12-17",
+      "why": "It helps an agent avoid leaks and races in Go code. It has no scripts."
+    },
+    {
       "name": "supabase-postgres-best-practices",
-      "category": "Databases",
+      "category": "Backend",
       "purpose": "Gives Postgres rules for schema design, indexes, row level security, and migrations.",
       "tags": [
         "postgres",
@@ -145,7 +273,7 @@
     },
     {
       "name": "postgres-best-practices",
-      "category": "Databases",
+      "category": "Backend",
       "purpose": "Gives general Postgres advice on schema, indexes, queries, and migrations.",
       "tags": [
         "postgres",
@@ -172,7 +300,7 @@
     },
     {
       "name": "neon-postgres",
-      "category": "Databases",
+      "category": "Backend",
       "purpose": "Helps with Postgres on Neon: connections, branches, and costs.",
       "tags": [
         "postgres",
@@ -194,7 +322,7 @@
     },
     {
       "name": "prisma-orm-setup",
-      "category": "Databases",
+      "category": "Backend",
       "purpose": "Sets up Prisma ORM and fixes database connection problems.",
       "tags": [
         "prisma",
@@ -216,7 +344,7 @@
     },
     {
       "name": "mongodb-schema-design",
-      "category": "Databases",
+      "category": "Backend",
       "purpose": "Gives MongoDB data model patterns and the mistakes to avoid.",
       "tags": [
         "mongodb",

@@ -6,9 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -22,10 +27,15 @@ func TestMain(m *testing.M) {
 // and menu in place of the real menus.
 func fakeTerminal(t *testing.T, choose func([]agentOption) ([]string, bool, error), menu func([]string) (string, bool, error)) {
 	t.Helper()
-	oldInteractive, oldChoose, oldMenu := interactive, chooseAgents, mainMenu
-	t.Cleanup(func() { interactive, chooseAgents, mainMenu = oldInteractive, oldChoose, oldMenu })
+	oldInteractive, oldChoose, oldMenu, oldCategory := interactive, chooseAgents, mainMenu, chooseCategory
+	t.Cleanup(func() {
+		interactive, chooseAgents, mainMenu, chooseCategory = oldInteractive, oldChoose, oldMenu, oldCategory
+	})
 	interactive = func() bool { return true }
-	chooseAgents, mainMenu = choose, menu
+	chooseAgents = func(_ string, options []agentOption) ([]string, bool, error) { return choose(options) }
+	mainMenu = menu
+	// The guided first use asks for a category after the agents. Cancel it.
+	chooseCategory = func(string, []string) (string, bool, error) { return "", false, nil }
 }
 
 // newHome sets an empty home and config folder and returns the home path.
@@ -274,5 +284,99 @@ func TestInvalidConfig(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "Fix or delete "+path) {
 		t.Errorf("stderr = %q, want the config path", stderr.String())
+	}
+}
+
+// The skill list shows the detail of the entry under the cursor, keeps
+// its height, and drops the detail if the terminal is too short.
+func TestListFieldDetail(t *testing.T) {
+	long := strings.Repeat("second detail is longer ", 8)
+	newField := func() *listField {
+		opts := []huh.Option[string]{huh.NewOption("a", "0"), huh.NewOption("b", "1")}
+		var ids []string
+		l := newListField("Title", "Hint", opts, &ids, 2, map[string]string{"0": "first", "1": long}, nil)
+		l.WithKeyMap(huh.NewDefaultKeyMap())
+		l.WithWidth(40)
+		l.Focus()
+		return l
+	}
+	l := newField()
+	before := plain(l.View())
+	if !strings.Contains(before, "first") {
+		t.Fatalf("view lacks the first detail:\n%s", before)
+	}
+	m, _ := l.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m != l {
+		t.Fatal("Update returned another model, so Huh would drop the wrapper")
+	}
+	after := plain(l.View())
+	if !strings.Contains(after, "second") || strings.Contains(after, "first") {
+		t.Errorf("view after Down:\n%s", after)
+	}
+	if a, b := strings.Count(before, "\n"), strings.Count(after, "\n"); a != b {
+		t.Errorf("view has %d lines before Down and %d after", a+1, b+1)
+	}
+	if !strings.Contains(after, "> • b") {
+		t.Errorf("view after Down lacks the cursor row:\n%s", after)
+	}
+
+	l = newField()
+	l.Update(tea.WindowSizeMsg{Width: 40, Height: 8})
+	if view := plain(l.View()); strings.Contains(view, "first") || !strings.Contains(view, "• a") || !strings.Contains(view, "• b") {
+		t.Errorf("view in a short terminal:\n%s", view)
+	}
+}
+
+// With the real catalog, the skill list keeps one height for each skill
+// and leaves 2 lines for the help in the terminal.
+func TestListFieldFitsCatalog(t *testing.T) {
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := make([]huh.Option[string], len(cat.Skills))
+	details := map[string]string{}
+	for i, e := range cat.Skills {
+		opts[i] = huh.NewOption(e.Name, e.Name)
+		details[e.Name] = detail(e)
+	}
+	for _, width := range []int{48, 60, 80, 120} {
+		for _, height := range []int{14, 19, 20, 24} {
+			var ids []string
+			l := newListField("Step 3 of 3 · Pick the Backend skills to install.", "Space selects. Enter continues. Esc cancels.",
+				opts, &ids, 10, details, nil)
+			l.WithKeyMap(huh.NewDefaultKeyMap())
+			l.WithWidth(width)
+			l.Update(tea.WindowSizeMsg{Width: width, Height: height})
+			l.Focus()
+			first := lipgloss.Height(l.View())
+			for i := range cat.Skills {
+				if got := lipgloss.Height(l.View()); got != first || got > height-2 {
+					t.Fatalf("%dx%d, skill %d: view has %d lines, first had %d", width, height, i, got, first)
+				}
+				l.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			}
+		}
+	}
+}
+
+// plain removes the colors from a view.
+func plain(view string) string {
+	return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(view, "")
+}
+
+// The list opens without an error, and shows one after a key press.
+func TestListFieldQuietError(t *testing.T) {
+	var ids []string
+	l := newListField("Title", "Hint", []huh.Option[string]{huh.NewOption("a", "0")}, &ids, 1, nil,
+		func(v []string) error { return errors.New("select at least one") })
+	l.WithKeyMap(huh.NewDefaultKeyMap())
+	l.Focus()
+	if err := l.Error(); err != nil {
+		t.Errorf("error before a key press: %v", err)
+	}
+	l.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if l.Error() == nil {
+		t.Error("no error after Enter with nothing selected")
 	}
 }

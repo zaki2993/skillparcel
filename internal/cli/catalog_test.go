@@ -3,6 +3,7 @@ package cli
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -51,7 +52,7 @@ func fakeCategory(t *testing.T, choice string) {
 	t.Helper()
 	old := chooseCategory
 	t.Cleanup(func() { chooseCategory = old })
-	chooseCategory = func([]string) (string, bool, error) { return choice, choice != "", nil }
+	chooseCategory = func(string, []string) (string, bool, error) { return choice, choice != "", nil }
 }
 
 // pickEntries selects the catalog options for the skills in names.
@@ -95,7 +96,7 @@ func TestBrowseOffline(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Frontend\n",
-		"Databases\n",
+		"Backend\n",
 		"  frontend-design  (a skill with this name is in ~/.claude/skills)\n",
 		"    Source:    https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/frontend-design\n",
 		"    License:   Apache-2.0\n",
@@ -122,7 +123,7 @@ func TestBrowseInstallsReviewedCommit(t *testing.T) {
 	fetched := fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", v1), sha2: repoZip(t, "2", v2)})
 	alpha := testEntry("alpha", "Frontend", hashOf(t, "alpha", map[string]string{"SKILL.md": skillMD("alpha", "v1")}))
 	beta := testEntry("beta", "Frontend", hashOf(t, "beta", map[string]string{"SKILL.md": skillMD("beta", "v1")}))
-	fakeCatalog(t, alpha, beta, testEntry("gamma", "Databases", strings.Repeat("0", 64)))
+	fakeCatalog(t, alpha, beta, testEntry("gamma", "Backend", strings.Repeat("0", 64)))
 	fakeCategory(t, "Frontend")
 	fakeImports(t, pickEntries("alpha", "beta"))
 	asked := fakeConfirm(t, true)
@@ -414,7 +415,7 @@ func TestSearchSortsByStars(t *testing.T) {
 	old := interactive
 	t.Cleanup(func() { interactive = old })
 	interactive = func() bool { return false }
-	few, many := testEntry("few", "Databases", ""), testEntry("many", "Databases", "")
+	few, many := testEntry("few", "Backend", ""), testEntry("many", "Backend", "")
 	few.Tags, few.Task = []string{"postgres"}, "Tune Postgres queries."
 	many.Tags, many.Stars = []string{"postgres"}, 99999
 	fakeCatalog(t, few, many)
@@ -437,7 +438,7 @@ func TestSearchInstalls(t *testing.T) {
 	files := map[string]string{"skills/alpha/SKILL.md": skillMD("alpha", "v1"), "skills/beta/SKILL.md": skillMD("beta", "v1")}
 	head := sha1
 	fakeGitHub(t, &head, map[string][]byte{sha1: repoZip(t, "1", files)})
-	alpha := testEntry("alpha", "Databases", hashOf(t, "alpha", map[string]string{"SKILL.md": skillMD("alpha", "v1")}))
+	alpha := testEntry("alpha", "Backend", hashOf(t, "alpha", map[string]string{"SKILL.md": skillMD("alpha", "v1")}))
 	beta := testEntry("beta", "Frontend", hashOf(t, "beta", map[string]string{"SKILL.md": skillMD("beta", "v1")}))
 	alpha.Tags, beta.Tags = []string{"postgres"}, []string{"react"}
 	fakeCatalog(t, alpha, beta)
@@ -463,15 +464,15 @@ func TestSearchInstalls(t *testing.T) {
 func TestSearchWithoutFitOffersCategories(t *testing.T) {
 	newHome(t)
 	saveAgents(t, "codex")
-	fakeCatalog(t, testEntry("alpha", "Databases", ""))
+	fakeCatalog(t, testEntry("alpha", "Backend", ""))
 	var shown []string
 	oldInteractive, oldCategory := interactive, chooseCategory
 	t.Cleanup(func() { interactive, chooseCategory = oldInteractive, oldCategory })
 	interactive = func() bool { return true }
-	chooseCategory = func(list []string) (string, bool, error) { shown = list; return "", false, nil }
+	chooseCategory = func(_ string, list []string) (string, bool, error) { shown = list; return "", false, nil }
 
 	code, out, _ := runCmd(t, "add", "bake", "bread")
-	if code != 0 || !strings.Contains(out, `No reviewed skill fits "bake bread".`) || !slices.Equal(shown, []string{"Databases", searchChoice}) {
+	if code != 0 || !strings.Contains(out, `No reviewed skill fits "bake bread".`) || !slices.Equal(shown, []string{"Backend", searchChoice}) {
 		t.Errorf("exit code = %d, categories = %v, output:\n%s", code, shown, out)
 	}
 }
@@ -480,12 +481,12 @@ func TestSearchWithoutFitOffersCategories(t *testing.T) {
 // hint and opens no menu.
 func TestSearchWithoutFitNeedsAgents(t *testing.T) {
 	newHome(t)
-	fakeCatalog(t, testEntry("alpha", "Databases", ""))
+	fakeCatalog(t, testEntry("alpha", "Backend", ""))
 	asked := 0
 	oldInteractive, oldCategory := interactive, chooseCategory
 	t.Cleanup(func() { interactive, chooseCategory = oldInteractive, oldCategory })
 	interactive = func() bool { return true }
-	chooseCategory = func([]string) (string, bool, error) { asked++; return "", false, nil }
+	chooseCategory = func(string, []string) (string, bool, error) { asked++; return "", false, nil }
 
 	code, out, _ := runCmd(t, "add", "bake", "bread")
 	if code != 1 || asked != 0 || !strings.Contains(out, "'skillparcel add owner/repo'") {
@@ -497,7 +498,7 @@ func TestSearchWithoutFitNeedsAgents(t *testing.T) {
 func TestBrowseSearchesByTask(t *testing.T) {
 	newHome(t)
 	saveAgents(t, "codex")
-	alpha, beta := testEntry("alpha", "Databases", ""), testEntry("beta", "Frontend", "")
+	alpha, beta := testEntry("alpha", "Backend", ""), testEntry("beta", "Frontend", "")
 	alpha.Tags = []string{"postgres"}
 	fakeCatalog(t, alpha, beta)
 	fakeCategory(t, searchChoice)
@@ -507,7 +508,8 @@ func TestBrowseSearchesByTask(t *testing.T) {
 	var offered []string
 	fakeImports(t, func(options []skillOption) []string {
 		for _, o := range options {
-			offered = append(offered, o.Label)
+			name, _, _ := strings.Cut(o.Label, "  ")
+			offered = append(offered, name)
 		}
 		return nil // Cancel.
 	})
@@ -516,7 +518,118 @@ func TestBrowseSearchesByTask(t *testing.T) {
 	interactive = func() bool { return true }
 
 	code, out, _ := runCmd(t, "add")
-	if code != 0 || !slices.Equal(offered, []string{"alpha"}) || !strings.Contains(out, "Skills for \"postgres\"") {
+	if code != 0 || !slices.Equal(offered, []string{"alpha"}) {
 		t.Errorf("exit code = %d, offered %v, output:\n%s", code, offered, out)
+	}
+}
+
+// The first use guides the user through three numbered steps, and the skill
+// list shows the facts of each skill.
+func TestFirstUseGuide(t *testing.T) {
+	newHome(t)
+	fakeAgents(t, "codex")
+	fakeCatalog(t, testEntry("alpha", "Frontend", ""), testEntry("beta", "Backend", ""))
+	var titles []string
+	fakeTerminal(t,
+		func([]agentOption) ([]string, bool, error) { return []string{"codex"}, true, nil },
+		func([]string) (string, bool, error) { return menuQuit, true, nil })
+	oldAgents := chooseAgents
+	chooseAgents = func(title string, options []agentOption) ([]string, bool, error) {
+		titles = append(titles, title)
+		return oldAgents(title, options)
+	}
+	var categories []string
+	chooseCategory = func(title string, list []string) (string, bool, error) {
+		titles = append(titles, title)
+		categories = list
+		return allChoice, true, nil
+	}
+	var offered []skillOption
+	old := chooseList
+	t.Cleanup(func() { chooseList = old })
+	chooseList = func(title string, options []skillOption, _ func([]string) error) ([]string, bool, error) {
+		titles = append(titles, title)
+		offered = options
+		return nil, false, nil
+	}
+
+	code, out, errOut := runCmd(t)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, errOut)
+	}
+	want := []string{"Step 1 of 3 · Choose your agents", "Step 2 of 3 · What do you build?", "Step 3 of 3 · Pick the skills to install."}
+	if !slices.Equal(titles, want) {
+		t.Errorf("titles = %q, want %q", titles, want)
+	}
+	if !slices.Equal(categories, []string{"Frontend", "Backend", allChoice, searchChoice}) {
+		t.Errorf("categories = %q", categories)
+	}
+	if len(offered) != 2 || !strings.HasPrefix(offered[1].Label, "beta   Backend") ||
+		!strings.Contains(offered[1].Detail, "Helps with beta.\nWhy: It fits.\no/r · MIT · 1,234 stars · reviewed 2026-12-16") {
+		t.Errorf("offered = %+v", offered)
+	}
+	for _, s := range []string{"Setup has 3 steps", "Setup is complete."} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+}
+
+// The main menu opens the other commands.
+func TestMenuCommands(t *testing.T) {
+	newHome(t)
+	fakeAgents(t, "codex")
+	saveAgents(t, "codex")
+	choices := []string{menuList, menuSync, menuQuit}
+	fakeTerminal(t, nil, func([]string) (string, bool, error) {
+		c := choices[0]
+		choices = choices[1:]
+		return c, true, nil
+	})
+	code, out, errOut := runCmd(t)
+	if code != 0 || len(choices) != 0 {
+		t.Fatalf("exit code = %d, menu choices left = %q, stderr = %q", code, choices, errOut)
+	}
+	if !strings.Contains(out, "has not installed any skills yet") || !strings.Contains(out, "Nothing to repair.") {
+		t.Errorf("output lacks the list and sync results:\n%s", out)
+	}
+}
+
+func TestCompact(t *testing.T) {
+	for n, want := range map[int]string{76: "76", 1234: "1.2k", 1992: "1.9k", 9999: "9.9k", 35989: "35k", 208569: "208k"} {
+		if got := compact(n); got != want {
+			t.Errorf("compact(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+// A failed step 3 in the first use, and a failed menu action, return to
+// the menu. The exit code at quit is then 1.
+func TestFailureReturnsToMenu(t *testing.T) {
+	newHome(t)
+	fakeAgents(t, "codex")
+	fakeCatalog(t, testEntry("alpha", "Frontend", ""))
+	choices := []string{menuBrowse, menuQuit}
+	fakeTerminal(t,
+		func([]agentOption) ([]string, bool, error) { return []string{"codex"}, true, nil },
+		func([]string) (string, bool, error) {
+			c := choices[0]
+			choices = choices[1:]
+			return c, true, nil
+		})
+	chooseCategory = func(string, []string) (string, bool, error) { return allChoice, true, nil }
+	lists := 0
+	old := chooseList
+	t.Cleanup(func() { chooseList = old })
+	chooseList = func(string, []skillOption, func([]string) error) ([]string, bool, error) {
+		lists++
+		return nil, false, errors.New("broken terminal")
+	}
+	code, out, _ := runCmd(t)
+	if code != 1 || lists != 2 || len(choices) != 0 {
+		t.Errorf("exit code = %d, lists = %d, menu choices left = %q", code, lists, choices)
+	}
+	if !strings.Contains(out, "Setup is complete.") {
+		t.Errorf("output lacks the setup end:\n%s", out)
 	}
 }

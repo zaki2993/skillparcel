@@ -38,7 +38,7 @@ Each entry needs these fields:
 | Field | Value |
 | --- | --- |
 | `name` | The skill's name from its `SKILL.md`. |
-| `category` | `Frontend` or `Databases`. |
+| `category` | `Frontend` or `Backend`. |
 | `purpose` | One sentence about what the skill does. |
 | `tags` | Words that a search can match. |
 | `task` | A sample task that the skill helps with. A search for it must find the entry. |
@@ -61,3 +61,4 @@ Then follow these steps:
 
 A maintainer reads every file of the skill at the commit before the merge, and each script with special care.
 The catalog workflow checks the one-entry rule and reads the changed entry from GitHub.
+The repository owner can change several entries in one pull request. Then the workflow reads every entry from GitHub.

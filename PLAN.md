@@ -178,6 +178,16 @@ Review [Frontend Design](https://github.com/anthropics/skills/blob/main/skills/f
 **Try it.** Have a new user find a skill by task and install it for two agents. Add a third without another search.
 Confirm that each agent lists the skill once. Remove it and verify that unrelated files stay intact.
 
+### 13. Guided setup
+
+- [x] Guide the first run in 3 numbered steps: choose agents, choose what you build, and pick skills.
+- [x] Show each skill's purpose, reason, source, license, and stars beside the list, for the skill under the cursor.
+- [x] Add search, list, remove, and repair to the main menu, so that a user never needs a command name.
+- [x] Rename Databases to Backend. Add reviewed skills for APIs, auth, Node.js, Fastify, and Go.
+
+**Try it.** Run `skillparcel` in an empty home. Finish the 3 steps with only arrows, Space, and Enter.
+Open the main menu and list, remove, and repair the skills.
+
 ## Verification
 
 Run these checks from the repository root after phase 1 introduces Go files. Use the same checks in GitHub Actions on each pull request.
