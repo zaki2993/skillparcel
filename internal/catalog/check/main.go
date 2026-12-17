@@ -115,6 +115,11 @@ func load(path string) (catalog.Catalog, error) {
 // read downloads the entry's commit and reads its skill folder, as the CLI
 // does when it installs the entry.
 func read(e catalog.Entry) (*skills.Skill, error) {
+	// The entry comes from a pull request, so its name and path must not
+	// lead out of the temporary folder.
+	if err := e.Safe(); err != nil {
+		return nil, err
+	}
 	repo, ok := github.Parse(e.Repo)
 	if !ok {
 		return nil, fmt.Errorf("%q is not a GitHub repository", e.Repo)

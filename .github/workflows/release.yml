@@ -53,6 +53,7 @@ jobs:
           - { runner: ubuntu-latest, target: linux_amd64 }
           - { runner: ubuntu-24.04-arm, target: linux_arm64 }
           - { runner: macos-latest, target: darwin_arm64 }
+          - { runner: macos-15-intel, target: darwin_amd64 }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/download-artifact@v4

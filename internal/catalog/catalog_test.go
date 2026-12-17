@@ -3,7 +3,6 @@ package catalog
 import (
 	"bytes"
 	"errors"
-	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -13,8 +12,6 @@ import (
 )
 
 var (
-	namePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
 	shaPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -33,8 +30,8 @@ func TestEmbedded(t *testing.T) {
 	}
 	var names, sources []string
 	for _, e := range c.Skills {
-		if !namePattern.MatchString(e.Name) || len(e.Name) > 64 {
-			t.Errorf("%q is not a valid skill name", e.Name)
+		if err := e.Safe(); err != nil {
+			t.Error(err)
 		}
 		if slices.Contains(names, e.Name) {
 			t.Errorf("%s appears twice", e.Name)
@@ -45,11 +42,6 @@ func TestEmbedded(t *testing.T) {
 			t.Errorf("%s: %s appears twice", e.Name, source)
 		}
 		sources = append(sources, source)
-		// The path must stay inside the repository.
-		if !repoPattern.MatchString(e.Repo) || e.Path == "" || e.Path == "." || path.Clean(e.Path) != e.Path ||
-			path.IsAbs(e.Path) || e.Path == ".." || strings.HasPrefix(e.Path, "../") || strings.Contains(e.Path, `\`) {
-			t.Errorf("%s: repo %q or path %q is not valid", e.Name, e.Repo, e.Path)
-		}
 		if !shaPattern.MatchString(e.Commit) || !hashPattern.MatchString(e.Hash) {
 			t.Errorf("%s: commit %q or hash %q is not valid", e.Name, e.Commit, e.Hash)
 		}
@@ -232,6 +224,28 @@ func TestStem(t *testing.T) {
 	} {
 		if got := stem(w); got != want {
 			t.Errorf("stem(%q) = %q, want %q", w, got, want)
+		}
+	}
+}
+
+// A name or path from a pull request must not lead out of a folder.
+func TestSafe(t *testing.T) {
+	good := Entry{Name: "my-skill", Repo: "owner/repo", Path: "skills/my-skill"}
+	if err := good.Safe(); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []Entry{
+		{Name: "../../x", Repo: "owner/repo", Path: "skills/x"},
+		{Name: "x/y", Repo: "owner/repo", Path: "skills/x"},
+		{Name: "x", Repo: "owner/repo", Path: "../../../victim"},
+		{Name: "x", Repo: "owner/repo", Path: "skills/../../victim"},
+		{Name: "x", Repo: "owner/repo", Path: "/etc"},
+		{Name: "x", Repo: "owner/repo", Path: `skills\x`},
+		{Name: "x", Repo: "owner/repo", Path: ""},
+		{Name: "x", Repo: "../repo", Path: "x"},
+	} {
+		if e.Safe() == nil {
+			t.Errorf("Safe accepts name %q, repo %q, path %q", e.Name, e.Repo, e.Path)
 		}
 	}
 }

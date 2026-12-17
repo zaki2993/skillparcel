@@ -6,16 +6,18 @@ It supports Codex, Claude Code, Pi, OpenCode, and Antigravity CLI on Linux and m
 
 ## Install
 
-Download the archive for your system from the [releases page](https://github.com/zaki2993/skillparcel/releases). Then verify it and unpack it:
+Download the archive for your system and `checksums.txt` from the [releases page](https://github.com/zaki2993/skillparcel/releases). Then verify the archive and unpack it:
 
 ```sh
 # Linux. On macOS, use: shasum -a 256 -c
 grep " skillparcel_v0.1.0_linux_amd64.tar.gz$" checksums.txt | sha256sum -c
 tar -xzf skillparcel_v0.1.0_linux_amd64.tar.gz
+mkdir -p ~/.local/bin
 mv skillparcel_v0.1.0_linux_amd64/skillparcel ~/.local/bin/
 ```
 
 Replace `v0.1.0`, `linux`, and `amd64` with your version, OS, and CPU (`amd64` or `arm64`).
+Make sure that `~/.local/bin` is in your `PATH`. On macOS, it is not there by default.
 
 With Go 1.26 or later, you can build it instead:
 
@@ -23,9 +25,11 @@ With Go 1.26 or later, you can build it instead:
 go install github.com/zaki2993/skillparcel/cmd/skillparcel@latest
 ```
 
+A build from `go install` reports its version as `dev`. Only the release archives carry a version number.
+
 ## Quick start
 
-1. Run `skillparcel`. Confirm the agents it found, or select them by hand.
+1. Run `skillparcel agents`. Confirm the agents it found, or select them by hand.
 2. Run `skillparcel add slow postgres queries` to search the reviewed skills by task.
 3. Select a skill. Read the preview of its source, files, and agents. Confirm the install.
 4. Run `skillparcel list` to see each skill and its status for each agent.

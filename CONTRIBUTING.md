@@ -31,7 +31,7 @@ sp --help
 
 ## Add a skill to the catalog
 
-The catalog is `internal/catalog/catalog.json`. Each pull request can add, remove, or edit one entry. A new star count does not count as an edit.
+The catalog is `internal/catalog/catalog.json`. Each pull request can add, remove, or edit one entry. A new star count does not count as an edit. A new name counts as a removal and an addition, so rename an entry in two pull requests.
 
 Each entry needs these fields:
 
