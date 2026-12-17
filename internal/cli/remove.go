@@ -91,18 +91,32 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 
-	var removals []removal
+	var records []store.SkillRecord
 	for _, name := range names {
 		found := false
 		for _, r := range state.Skills {
 			if r.Name == name {
-				removals = append(removals, s.planRemoval(r))
+				records = append(records, r)
 				found = true
 			}
 		}
 		if !found {
 			fmt.Fprintf(stderr, "skillparcel: Skillparcel has no record of a skill named %q. Nothing was removed.\nRun 'skillparcel list' to see your skills.\n", clean(name))
 			return 1
+		}
+	}
+	return s.removeRecords(stdout, stderr, statePath, records)
+}
+
+// removeRecords shows what happens to the copies of each record, asks
+// once, then deletes the copies and forgets the records.
+func (s *session) removeRecords(stdout, stderr io.Writer, statePath string, records []store.SkillRecord) int {
+	var removals []removal
+	var names []string
+	for _, r := range records {
+		removals = append(removals, s.planRemoval(r))
+		if !slices.Contains(names, r.Name) {
+			names = append(names, r.Name)
 		}
 	}
 
@@ -130,7 +144,7 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, name := range names {
 		if slices.ContainsFunc(done, func(r store.SkillRecord) bool { return r.Name == name }) {
-			fmt.Fprintf(stdout, "Removed %s from Skillparcel's records.\n", name)
+			fmt.Fprintf(stdout, "Removed %s from Skillparcel's records.\n", clean(name))
 		}
 	}
 	if failed {

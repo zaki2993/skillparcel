@@ -61,9 +61,9 @@ var mainMenu = func(selected []string) (choice string, ok bool, err error) {
 		Title("Skillparcel").
 		Description("Your agents: "+strings.Join(selected, ", ")+"\nEnter opens. Esc quits.").
 		Options(
-			huh.NewOption("Add skills       install reviewed skills by category or task", menuAdd),
-			huh.NewOption("My skills        see, share, repair, or remove your skills", menuMine),
-			huh.NewOption("Agents           choose the agents that get skills", menuAgents),
+			huh.NewOption("Add skills", menuAdd),
+			huh.NewOption("My skills", menuMine),
+			huh.NewOption("Agents", menuAgents),
 			huh.NewOption("Quit", menuQuit),
 		).
 		Value(&choice)

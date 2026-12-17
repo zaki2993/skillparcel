@@ -138,7 +138,7 @@ func pickSkills(stdout, stderr io.Writer, title, verb string, list []*skills.Ski
 // installAll shows the preview of each skill and asks once. Then it
 // installs and records each skill. note follows the previews.
 func (s *session) installAll(stdout, stderr io.Writer, statePath string, picked []*skills.Skill, note, verb string) int {
-	done := strings.ToLower(verb) + "ed"
+	done := strings.TrimSuffix(strings.ToLower(verb), "e") + "ed"
 	var names []string
 	allPlans := make([][]plan, len(picked))
 	for i, skill := range picked {
