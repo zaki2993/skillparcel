@@ -180,10 +180,10 @@ Confirm that each agent lists the skill once. Remove it and verify that unrelate
 
 ### 13. Guided setup
 
-- [ ] Guide the first run in 3 numbered steps: choose agents, choose what you build, and pick skills.
-- [ ] Show each skill's purpose, reason, source, license, and stars beside the list, for the skill under the cursor.
-- [ ] Add search, list, remove, and repair to the main menu, so that a user never needs a command name.
-- [ ] Rename Databases to Backend. Add reviewed skills for APIs, auth, Node.js, Fastify, and Go.
+- [x] Guide the first run in 3 numbered steps: choose agents, choose what you build, and pick skills.
+- [x] Show each skill's purpose, reason, source, license, and stars beside the list, for the skill under the cursor.
+- [x] Add search, list, remove, and repair to the main menu, so that a user never needs a command name.
+- [x] Rename Databases to Backend. Add reviewed skills for APIs, auth, Node.js, Fastify, and Go.
 
 **Try it.** Run `skillparcel` in an empty home. Finish the 3 steps with only arrows, Space, and Enter.
 Open the main menu and list, remove, and repair the skills.
