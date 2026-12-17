@@ -66,7 +66,10 @@ jobs:
           version=$(cat version.txt)
           name=skillparcel_${version}_${TARGET}
           cd dist
-          if command -v sha256sum >/dev/null; then sum="sha256sum -c"; else sum="shasum -a 256 -c"; fi
+          set -o pipefail
+          # The README gives these commands. macOS has its own sha256sum, which
+          # does not read the list from a pipe.
+          if [ "$(uname)" = Darwin ]; then sum="shasum -a 256 -c"; else sum="sha256sum -c"; fi
           grep " $name.tar.gz\$" checksums.txt | $sum
           tar -xzf "$name.tar.gz"
           home=$(mktemp -d)
