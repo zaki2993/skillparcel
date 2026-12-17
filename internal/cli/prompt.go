@@ -192,14 +192,16 @@ func runField(field huh.Field) (ok bool, err error) {
 	// Huh writes to stderr by default, but interactive checks stdout.
 	// Huh cancels with an interrupt, and then Bubble Tea skips the last
 	// redraw, so the field stays on the screen. A quit clears it. Huh
-	// still reports the cancel.
+	// still reports the cancel. A signal also sends an interrupt, but it
+	// does not abort the form, so it stays an interrupt.
+	var form *huh.Form
 	quit := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-		if _, ok := msg.(tea.InterruptMsg); ok {
+		if _, ok := msg.(tea.InterruptMsg); ok && form.State == huh.StateAborted {
 			return tea.QuitMsg{}
 		}
 		return msg
 	})
-	form := huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithProgramOptions(tea.WithOutput(os.Stdout), quit)
+	form = huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithProgramOptions(tea.WithOutput(os.Stdout), quit)
 	// The input reader of an earlier form can stay blocked after the form
 	// ends, and then it takes the next key. A new terminal handle for each
 	// form, closed after it, keeps such a reader away from later keys.
@@ -211,8 +213,7 @@ func runField(field huh.Field) (ok bool, err error) {
 	if errors.Is(err, huh.ErrUserAborted) {
 		return false, nil
 	}
-	// A signal also ends the form, but it is not an answer.
-	return err == nil && form.State == huh.StateCompleted, err
+	return err == nil, err
 }
 
 // skillOption is one entry in a skill list. Detail, if set, shows while

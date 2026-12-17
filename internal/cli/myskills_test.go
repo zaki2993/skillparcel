@@ -601,11 +601,11 @@ func TestMySkillsSkippedWithRows(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".claude", "skills", "broken"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeMySkills(t, nil, nil)
+	lists, _ := fakeMySkills(t, [][]string{{"demo"}, nil}, []string{actionBack})
 
 	_, out, _ := runCmd(t)
-	if strings.Count(out, "also hold 1 entry that Skillparcel cannot use") != 1 {
-		t.Errorf("output:\n%s", out)
+	if len(*lists) != 2 || strings.Count(out, "also hold 1 entry that Skillparcel cannot use") != 1 {
+		t.Errorf("lists = %d, output:\n%s", len(*lists), out)
 	}
 }
 
