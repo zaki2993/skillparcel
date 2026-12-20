@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"strings"
 	"unicode"
@@ -24,6 +25,38 @@ const (
 )
 
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// IgnoredSkillPath reports whether a SKILL.md repository path should be
+// excluded from the catalog and live lookup results. Standard agent skill
+// dot-folders are allowed; other dot-folders, test/fixture ancestors, and
+// template-skill folders are ignored.
+func IgnoredSkillPath(filePath string) bool {
+	dir := path.Dir(filePath)
+	if dir == "." {
+		return false
+	}
+	parts := strings.Split(dir, "/")
+	for _, seg := range parts {
+		if strings.HasPrefix(seg, ".") && !isAllowedDotFolder(seg) {
+			return true
+		}
+	}
+	for _, parent := range parts[:len(parts)-1] {
+		switch strings.ToLower(parent) {
+		case "test", "tests", "testdata", "fixtures", "__tests__":
+			return true
+		}
+	}
+	return strings.EqualFold(parts[len(parts)-1], "template-skill")
+}
+
+func isAllowedDotFolder(seg string) bool {
+	switch strings.ToLower(seg) {
+	case ".claude", ".agents", ".agent", ".cursor", ".codex", ".opencode", ".gemini", ".pi":
+		return true
+	}
+	return false
+}
 
 // ValidSkillName reports whether name matches the Agent Skills naming rule
 // (lowercase alphanumeric words separated by single hyphens, max 64 chars).
@@ -186,7 +219,7 @@ var categoryRules = []categoryRule{
 		pattern: compileTerms(
 			"security", "auth", "authz", "authn", "cve", "vulnerability", "vulnerabilities",
 			"owasp", "xss", "csrf", "sql injection", "pentest", "pentesting", "security audit",
-			"code audit", "vulnerability audit", "secrets", "encryption", "crypto", "tls", "ssl", "compliance",
+			"code audit", "vulnerability audit", "secrets", "encryption", "crypto", "tls", "ssl", "security compliance", "regulatory compliance",
 			"gdpr", "soc2", "firewall", "malware", "threat", "hardening", "sandbox",
 			"rbac", "appsec", "devsecops",
 		),

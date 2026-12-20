@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -25,9 +27,9 @@ import (
 var BaseURL = "https://skills.sh"
 
 const (
-	defaultSearchLimit    = 20
-	maxSearchBytes        = 4 << 20
-	maxFrontmatterInspect = 25
+	defaultSearchLimit   = 20
+	maxSearchBytes       = 4 << 20
+	frontmatterBatchSize = 6
 )
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
@@ -140,25 +142,24 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 
 	if files, _, err := github.FindSkillFiles(ctx, canonical, meta.DefaultBranch); err == nil && len(files) > 0 {
 		filtered := filterSkillFiles(files)
-		if len(filtered) == 0 {
-			filtered = files
-		}
-		matched, fmName, fmDesc, fetched := findMatchingSkill(ctx, canonical, meta.DefaultBranch, filtered, skillID)
-		if matched != "" {
-			if !fetched {
-				if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched); err == nil {
-					fmName, fmDesc = skills.ParseFrontmatter(raw)
+		if len(filtered) > 0 {
+			matched, fmName, fmDesc, fetched := findMatchingSkill(ctx, canonical, meta.DefaultBranch, filtered, skillID)
+			if matched != "" {
+				if !fetched {
+					if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched); err == nil {
+						fmName, fmDesc = skills.ParseFrontmatter(raw)
+					}
 				}
+				if fmName != "" {
+					detail.Name = fmName
+				}
+				if cleaned := catalog.CleanDescription(fmDesc); cleaned != "" {
+					detail.Description = cleaned
+				}
+				dir := path.Dir(matched)
+				detail.Path = dir
+				detail.GitHubURL = canonical.Tree(meta.DefaultBranch, dir)
 			}
-			if fmName != "" {
-				detail.Name = fmName
-			}
-			if cleaned := catalog.CleanDescription(fmDesc); cleaned != "" {
-				detail.Description = cleaned
-			}
-			dir := path.Dir(matched)
-			detail.Path = dir
-			detail.GitHubURL = canonical.Tree(meta.DefaultBranch, dir)
 		}
 	}
 
@@ -184,15 +185,46 @@ func findMatchingSkill(ctx context.Context, repo github.Repo, ref string, files 
 		return matched, "", "", false
 	}
 
-	limit := min(len(files), maxFrontmatterInspect)
-	for _, f := range files[:limit] {
-		raw, err := github.FetchRawFile(ctx, repo, ref, f)
-		if err != nil {
-			continue
+	ordered := slices.Clone(files)
+	slices.SortFunc(ordered, func(a, b string) int {
+		if n := cmp.Compare(strings.Count(a, "/"), strings.Count(b, "/")); n != 0 {
+			return n
 		}
-		name, desc := skills.ParseFrontmatter(raw)
-		if strings.EqualFold(name, want) {
-			return f, name, desc, true
+		return cmp.Compare(a, b)
+	})
+
+	type fmResult struct {
+		path string
+		name string
+		desc string
+		ok   bool
+	}
+	for start := 0; start < len(ordered); start += frontmatterBatchSize {
+		if ctx.Err() != nil {
+			break
+		}
+		batch := ordered[start:min(start+frontmatterBatchSize, len(ordered))]
+		results := make([]fmResult, len(batch))
+		var wg sync.WaitGroup
+		for i, f := range batch {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				raw, err := github.FetchRawFile(ctx, repo, ref, f)
+				if err != nil {
+					return
+				}
+				name, desc := skills.ParseFrontmatter(raw)
+				if strings.EqualFold(name, want) {
+					results[i] = fmResult{path: f, name: name, desc: desc, ok: true}
+				}
+			}()
+		}
+		wg.Wait()
+		for _, res := range results {
+			if res.ok {
+				return res.path, res.name, res.desc, true
+			}
 		}
 	}
 	return "", "", "", false
@@ -222,26 +254,9 @@ func matchByBase(files []string, repoName, want string) string {
 func filterSkillFiles(files []string) []string {
 	out := make([]string, 0, len(files))
 	for _, f := range files {
-		if !isIgnoredSkillPath(f) {
+		if !catalog.IgnoredSkillPath(f) {
 			out = append(out, f)
 		}
 	}
 	return out
-}
-
-func isIgnoredSkillPath(skillFile string) bool {
-	dir := path.Dir(skillFile)
-	if dir == "." {
-		return false
-	}
-	for _, seg := range strings.Split(dir, "/") {
-		if strings.HasPrefix(seg, ".") {
-			return true
-		}
-		switch strings.ToLower(seg) {
-		case "test", "tests", "testdata", "fixtures", "__tests__":
-			return true
-		}
-	}
-	return strings.EqualFold(path.Base(dir), "template-skill")
 }

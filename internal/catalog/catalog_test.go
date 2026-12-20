@@ -31,12 +31,11 @@ func TestLoadEmbedded(t *testing.T) {
 		if strings.TrimSpace(e.Path) == "" {
 			t.Errorf("entry %d (%q) has empty Path", i, e.Name)
 		}
-		if e.Path != "." {
-			for _, seg := range strings.Split(e.Path, "/") {
-				if strings.HasPrefix(seg, ".") || strings.EqualFold(seg, "tests") {
-					t.Errorf("entry %d (%q) has disallowed path segment %q in %q", i, e.Name, seg, e.Path)
-				}
-			}
+		if e.Path != "." && IgnoredSkillPath(e.Path+"/SKILL.md") {
+			t.Errorf("entry %d (%q) has ignored Path %q", i, e.Name, e.Path)
+		}
+		if strings.EqualFold(e.Name, "template-skill") {
+			t.Errorf("entry %d has disallowed Name %q", i, e.Name)
 		}
 		if !strings.HasPrefix(e.GitHubURL, "https://github.com/") {
 			t.Errorf("entry %d (%q) has invalid GitHubURL %q", i, e.Name, e.GitHubURL)
@@ -76,6 +75,8 @@ func TestClassify(t *testing.T) {
 		{"ui-polish", "Improve typography and accessibility", "org/repo", nil, []string{"Design"}},
 		{"owasp-audit", "Security audit for XSS and CSRF", "org/repo", nil, []string{"Security"}},
 		{"design-audit", "Visual audit for typography and contrast", "org/repo", nil, []string{"Design"}},
+		{"web-design-guidelines", "Review UI code for Web Interface Guidelines compliance", "org/repo", nil, []string{"Design"}},
+		{"security-compliance", "Check regulatory compliance and security compliance controls", "org/repo", nil, []string{"Security"}},
 		{"topic-not-overtagged", "Optimize React rendering", "org/ai-skills", []string{"ai", "security"}, []string{"Frontend"}},
 		{"topic-fallback", "Helpful utilities", "org/repo", []string{"ai"}, []string{"AI"}},
 		{"rag-evals", "Build RAG prompts with LLM embeddings", "org/repo", nil, []string{"Testing", "AI"}},
@@ -94,6 +95,39 @@ func TestClassify(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIgnoredSkillPath(t *testing.T) {
+	tests := []struct {
+		filePath string
+		want     bool
+	}{
+		{"SKILL.md", false},
+		{".claude/skills/ui-ux-pro-max/SKILL.md", false},
+		{".agents/skills/hyperframes/SKILL.md", false},
+		{".AGENT/skills/demo/SKILL.md", false},
+		{".cursor/skills/demo/SKILL.md", false},
+		{".codex/skills/demo/SKILL.md", false},
+		{".opencode/skills/demo/SKILL.md", false},
+		{".gemini/skills/demo/SKILL.md", false},
+		{".pi/skills/demo/SKILL.md", false},
+		{".automations/demo/SKILL.md", true},
+		{".github/skills/demo/SKILL.md", true},
+		{".vc/demo/SKILL.md", true},
+		{"tests/foo/.claude/skills/bar/SKILL.md", true},
+		{"fixtures/demo/SKILL.md", true},
+		{"testdata/demo/SKILL.md", true},
+		{"__tests__/demo/SKILL.md", true},
+		{"test/demo/SKILL.md", true},
+		{"skills/tests/SKILL.md", false},
+		{"skills/template-skill/SKILL.md", true},
+		{"skills/TEMPLATE-SKILL/SKILL.md", true},
+	}
+	for _, tt := range tests {
+		if got := IgnoredSkillPath(tt.filePath); got != tt.want {
+			t.Errorf("IgnoredSkillPath(%q) = %v, want %v", tt.filePath, got, tt.want)
+		}
 	}
 }
 

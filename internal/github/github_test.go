@@ -187,7 +187,8 @@ func TestResolveAndDownload(t *testing.T) {
 
 	for code, want := range map[int]string{
 		http.StatusNotFound:            "no public repository o/r",
-		http.StatusForbidden:           "60 requests per hour",
+		http.StatusForbidden:           "GitHub refused access to o/r",
+		http.StatusTooManyRequests:     "60 requests per hour without a token",
 		http.StatusConflict:            "has no commits",
 		http.StatusInternalServerError: "GitHub answered 500",
 	} {
@@ -255,8 +256,14 @@ func TestUnauthorizedTokenRetry(t *testing.T) {
 }
 
 func TestRateLimitErrorMessages(t *testing.T) {
-	status := http.StatusForbidden
+	var (
+		status  int
+		headers map[string]string
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for k, v := range headers {
+			w.Header().Set(k, v)
+		}
 		w.WriteHeader(status)
 	}))
 	defer srv.Close()
@@ -265,20 +272,46 @@ func TestRateLimitErrorMessages(t *testing.T) {
 	BaseURL = srv.URL
 	t.Cleanup(func() { BaseURL = old })
 
-	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
-		status = code
+	rateLimitedCases := []struct {
+		name    string
+		status  int
+		headers map[string]string
+	}{
+		{"429", http.StatusTooManyRequests, nil},
+		{"403 remaining 0", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}},
+		{"403 retry-after", http.StatusForbidden, map[string]string{"Retry-After": "60"}},
+	}
+	for _, tc := range rateLimitedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, headers = tc.status, tc.headers
+			t.Setenv("GITHUB_TOKEN", "")
+			_, err := Resolve(context.Background(), Repo{"o", "r"})
+			if err == nil || !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "60 requests per hour without a token, try again later") {
+				t.Errorf("anon: err = %v", err)
+			}
+
+			t.Setenv("GITHUB_TOKEN", "valid-token")
+			_, err = Resolve(context.Background(), Repo{"o", "r"})
+			if err == nil || !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "check GITHUB_TOKEN quota or permissions") {
+				t.Errorf("auth: err = %v", err)
+			}
+		})
+	}
+
+	t.Run("plain 403", func(t *testing.T) {
+		status, headers = http.StatusForbidden, nil
 		t.Setenv("GITHUB_TOKEN", "")
 		_, err := Resolve(context.Background(), Repo{"o", "r"})
-		if err == nil || !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "60 requests per hour without an account") {
-			t.Errorf("anon status %d: err = %v", code, err)
+		if err == nil {
+			t.Fatal("expected error for plain 403")
 		}
-
-		t.Setenv("GITHUB_TOKEN", "valid-token")
-		_, err = Resolve(context.Background(), Repo{"o", "r"})
-		if err == nil || !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "authenticated request") {
-			t.Errorf("auth status %d: err = %v", code, err)
+		if errors.Is(err, ErrRateLimited) {
+			t.Errorf("plain 403 wrapped ErrRateLimited: %v", err)
 		}
-	}
+		if !strings.Contains(err.Error(), "GitHub refused access to o/r") {
+			t.Errorf("plain 403 err = %v", err)
+		}
+	})
 }
 
 func TestSafeRejectsControlChars(t *testing.T) {

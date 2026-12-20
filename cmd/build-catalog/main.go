@@ -426,7 +426,7 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 			fallbackName = canonical.Name
 		}
 		name := cmp.Or(ps.fmName, strings.TrimSpace(t.name), strings.TrimSpace(t.skillID), fallbackName)
-		if !catalog.ValidSkillName(name) {
+		if !catalog.ValidSkillName(name) || strings.EqualFold(name, "template-skill") {
 			res.skippedSkills++
 			continue
 		}
@@ -505,28 +505,11 @@ func fetchRawSkills(ctx context.Context, repo github.Repo, ref string, files []s
 func filterSkillFiles(files []string) []string {
 	out := make([]string, 0, len(files))
 	for _, f := range files {
-		if !isIgnoredSkillPath(f) {
+		if !catalog.IgnoredSkillPath(f) {
 			out = append(out, f)
 		}
 	}
 	return out
-}
-
-func isIgnoredSkillPath(skillFile string) bool {
-	dir := path.Dir(skillFile)
-	if dir == "." {
-		return false
-	}
-	for _, seg := range strings.Split(dir, "/") {
-		if strings.HasPrefix(seg, ".") {
-			return true
-		}
-		switch strings.ToLower(seg) {
-		case "test", "tests", "testdata", "fixtures", "__tests__":
-			return true
-		}
-	}
-	return strings.EqualFold(path.Base(dir), "template-skill")
 }
 
 func matchSkillFileByBase(files []string, repoName, skillID, name string) string {

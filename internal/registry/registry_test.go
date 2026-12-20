@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -184,5 +186,73 @@ func TestLookup(t *testing.T) {
 	}
 	if _, err := Lookup(ctx, "acme/missing", "x"); err == nil {
 		t.Error("missing repo succeeded, want error")
+	}
+}
+
+func TestLookupFrontmatterBeyond25(t *testing.T) {
+	type treeEntry struct {
+		Path string `json:"path"`
+		Type string `json:"type"`
+	}
+	tree := make([]treeEntry, 32)
+	for i := range tree {
+		tree[i] = treeEntry{
+			Path: fmt.Sprintf("skills/item-%02d/SKILL.md", i),
+			Type: "blob",
+		}
+	}
+	treeJSON, err := json.Marshal(map[string]any{"tree": tree})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/many":
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"many","default_branch":"main","stargazers_count":42,"description":"Many skills"}`))
+		case "/repos/acme/many/git/trees/main":
+			w.Write(treeJSON)
+		case "/repos/acme/ignored":
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"ignored","default_branch":"main","stargazers_count":5,"description":"Ignored only"}`))
+		case "/repos/acme/ignored/git/trees/main":
+			w.Write([]byte(`{"tree":[{"path":".github/SKILL.md","type":"blob"},{"path":"tests/fake/SKILL.md","type":"blob"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/acme/many/main/skills/item-28/SKILL.md":
+			w.Write([]byte("---\nname: target-beyond-cap\ndescription: Found past index 25.\n---\n"))
+		case "/acme/ignored/main/.github/SKILL.md":
+			w.Write([]byte("---\nname: fake\ndescription: Should stay ignored.\n---\n"))
+		default:
+			w.Write([]byte("---\nname: other\ndescription: Not the target.\n---\n"))
+		}
+	}))
+	defer rawSrv.Close()
+
+	oldBase, oldRaw := github.BaseURL, github.RawBaseURL
+	github.BaseURL, github.RawBaseURL = ghSrv.URL, rawSrv.URL
+	t.Cleanup(func() {
+		github.BaseURL, github.RawBaseURL = oldBase, oldRaw
+	})
+
+	d, err := Lookup(context.Background(), "acme/many", "target-beyond-cap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Name != "target-beyond-cap" || d.Path != "skills/item-28" || d.Description != "Found past index 25." {
+		t.Errorf("Lookup beyond 25 = %+v", d)
+	}
+
+	ignored, err := Lookup(context.Background(), "acme/ignored", "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ignored.Path != "." || ignored.Description != "Ignored only" {
+		t.Errorf("Lookup ignored-only repo = %+v, want repo fallback", ignored)
 	}
 }

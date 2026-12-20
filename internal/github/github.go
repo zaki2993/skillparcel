@@ -20,7 +20,7 @@ import (
 )
 
 // ErrRateLimited reports that GitHub rejected a request due to rate limiting
-// or token permissions (HTTP 403 or 429).
+// (HTTP 429, or HTTP 403 with rate-limit headers).
 var ErrRateLimited = errors.New("GitHub rate limited")
 
 // BaseURL is the GitHub API address. Tests replace it.
@@ -159,14 +159,23 @@ func get(ctx context.Context, r Repo, p, accept string) (*http.Response, error) 
 		return nil, fmt.Errorf("GitHub has no public repository %s", r)
 	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return nil, fmt.Errorf("the repository %s has no commits", r)
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		if usedAuth {
-			return nil, fmt.Errorf("%w: GitHub refused the authenticated request (rate limit or token permissions)", ErrRateLimited)
+	case http.StatusTooManyRequests:
+		return nil, rateLimitError(usedAuth)
+	case http.StatusForbidden:
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" {
+			return nil, rateLimitError(usedAuth)
 		}
-		return nil, fmt.Errorf("%w: GitHub refused the request. It allows 60 requests per hour without an account, so try again later", ErrRateLimited)
+		return nil, fmt.Errorf("GitHub refused access to %s (%s)", r, resp.Status)
 	default:
 		return nil, fmt.Errorf("GitHub answered %s", resp.Status)
 	}
+}
+
+func rateLimitError(usedToken bool) error {
+	if usedToken {
+		return fmt.Errorf("%w: check GITHUB_TOKEN quota or permissions", ErrRateLimited)
+	}
+	return fmt.Errorf("%w: GitHub allows 60 requests per hour without a token, try again later", ErrRateLimited)
 }
 
 // extract writes the archive into dest. GitHub puts every entry under one
