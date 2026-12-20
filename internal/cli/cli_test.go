@@ -16,6 +16,7 @@ func isolateEnv(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv("TERM", "dumb")
 	return home
 }
@@ -43,12 +44,13 @@ func TestRun(t *testing.T) {
 		{"agents bad flag", []string{"agents", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
 		{"list extra arg", []string{"list", "x"}, 2, "", `list takes no arguments, got "x"`},
 		{"list bad flag", []string{"list", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
-		{"add deferred", []string{"add"}, 1, "", "v2 Phases 5-6"},
-		{"add with source deferred", []string{"add", "owner/repo"}, 1, "", "v2 Phases 5-6"},
+		{"add missing source", []string{"add"}, 2, "", "add requires exactly 1 source"},
+		{"add too many args", []string{"add", "a", "b"}, 2, "", "add requires exactly 1 source"},
 		{"add bad flag", []string{"add", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
-		{"remove deferred", []string{"remove", "demo"}, 1, "", "v2 Phases 5-6"},
+		{"remove missing name", []string{"remove"}, 2, "", "remove requires exactly 1 skill name"},
+		{"remove too many args", []string{"remove", "a", "b"}, 2, "", "remove requires exactly 1 skill name"},
 		{"remove bad flag", []string{"remove", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
-		{"sync deferred", []string{"sync"}, 1, "", "v2 Phases 5-6"},
+		{"sync extra arg", []string{"sync", "extra"}, 2, "", `sync takes no arguments, got "extra"`},
 		{"sync bad flag", []string{"sync", "-z"}, 2, "", "flag provided but not defined: -z"},
 	}
 
@@ -94,15 +96,16 @@ func TestRunReadOnlyCommandsCreateNoFiles(t *testing.T) {
 	}
 }
 
-func TestDeferredCommandsHelp(t *testing.T) {
+func TestSubcommandsHelpCreateNoFiles(t *testing.T) {
 	tests := []struct {
 		name      string
 		args      []string
 		wantUsage string
 	}{
-		{"add --help", []string{"add", "--help"}, "Usage: skillparcel add <source>\n"},
-		{"remove -h", []string{"remove", "-h"}, "Usage: skillparcel remove <name>\n"},
-		{"sync --help", []string{"sync", "--help"}, "Usage: skillparcel sync\n"},
+		{"add --help", []string{"add", "--help"}, addHelpText},
+		{"add -h after source", []string{"add", "owner/repo", "-h"}, addHelpText},
+		{"remove -h", []string{"remove", "-h"}, removeHelpText},
+		{"sync --help", []string{"sync", "--help"}, syncHelpText},
 	}
 
 	for _, tt := range tests {
@@ -114,11 +117,8 @@ func TestDeferredCommandsHelp(t *testing.T) {
 			if code != 0 {
 				t.Errorf("exit code = %d, want 0", code)
 			}
-			if !strings.HasPrefix(stdout.String(), tt.wantUsage) {
-				t.Errorf("stdout = %q, want prefix %q", stdout.String(), tt.wantUsage)
-			}
-			if !strings.Contains(stdout.String(), "v2 Phases 5-6") {
-				t.Errorf("stdout = %q, want it to mention v2 Phases 5-6", stdout.String())
+			if stdout.String() != tt.wantUsage {
+				t.Errorf("stdout = %q, want %q", stdout.String(), tt.wantUsage)
 			}
 			if stderr.Len() > 0 {
 				t.Errorf("stderr = %q, want empty", stderr.String())
