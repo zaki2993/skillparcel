@@ -19,14 +19,24 @@ func TestLoadEmbedded(t *testing.T) {
 	}
 	seen := make(map[string]bool, len(cat.Entries))
 	for i, e := range cat.Entries {
-		if strings.TrimSpace(e.Name) == "" {
-			t.Errorf("entry %d has empty Name", i)
+		if !ValidSkillName(e.Name) {
+			t.Errorf("entry %d has invalid Name %q", i, e.Name)
+		}
+		if hasControlChar(e.Name) || hasControlChar(e.Path) || hasControlChar(e.Description) {
+			t.Errorf("entry %d (%q) contains control characters", i, e.Name)
 		}
 		if _, ok := github.Parse(e.Repo); !ok {
 			t.Errorf("entry %d (%q) has invalid Repo %q", i, e.Name, e.Repo)
 		}
 		if strings.TrimSpace(e.Path) == "" {
 			t.Errorf("entry %d (%q) has empty Path", i, e.Name)
+		}
+		if e.Path != "." {
+			for _, seg := range strings.Split(e.Path, "/") {
+				if strings.HasPrefix(seg, ".") || strings.EqualFold(seg, "tests") {
+					t.Errorf("entry %d (%q) has disallowed path segment %q in %q", i, e.Name, seg, e.Path)
+				}
+			}
 		}
 		if !strings.HasPrefix(e.GitHubURL, "https://github.com/") {
 			t.Errorf("entry %d (%q) has invalid GitHubURL %q", i, e.Name, e.GitHubURL)
@@ -65,6 +75,9 @@ func TestClassify(t *testing.T) {
 		{"docker-deploy", "Automate Docker and Kubernetes CI/CD", "org/repo", nil, []string{"DevOps"}},
 		{"ui-polish", "Improve typography and accessibility", "org/repo", nil, []string{"Design"}},
 		{"owasp-audit", "Security audit for XSS and CSRF", "org/repo", nil, []string{"Security"}},
+		{"design-audit", "Visual audit for typography and contrast", "org/repo", nil, []string{"Design"}},
+		{"topic-not-overtagged", "Optimize React rendering", "org/ai-skills", []string{"ai", "security"}, []string{"Frontend"}},
+		{"topic-fallback", "Helpful utilities", "org/repo", []string{"ai"}, []string{"AI"}},
 		{"rag-evals", "Build RAG prompts with LLM embeddings", "org/repo", nil, []string{"Testing", "AI"}},
 		{"openapi-docs", "Generate Markdown documentation and README files", "org/repo", nil, []string{"Docs"}},
 		{"email-helper", "Maintain daily main tasks and detail lists", "org/repo", nil, []string{"General"}},
@@ -84,13 +97,26 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+func TestValidSkillName(t *testing.T) {
+	for _, valid := range []string{"a", "pdf", "react-best-practices", "skill-2", strings.Repeat("a", 64)} {
+		if !ValidSkillName(valid) {
+			t.Errorf("ValidSkillName(%q) = false, want true", valid)
+		}
+	}
+	for _, invalid := range []string{"", "Nia", "bad_name", "bad--name", "-leading", "trailing-", "has space", strings.Repeat("a", 65)} {
+		if ValidSkillName(invalid) {
+			t.Errorf("ValidSkillName(%q) = true, want false", invalid)
+		}
+	}
+}
+
 func TestCleanDescription(t *testing.T) {
 	got := CleanDescription("  Hello\x00\tworld\r\n\n  from\x1b   Skillparcel.  ")
 	if got != "Hello world from Skillparcel." {
 		t.Errorf("CleanDescription = %q", got)
 	}
 
-	long := strings.Repeat("word ", 70)
+	long := strings.Repeat("word ", 140)
 	trunc := CleanDescription(long)
 	if n := utf8.RuneCountInString(trunc); n > maxDescRunes {
 		t.Errorf("truncated length = %d runes, want <= %d", n, maxDescRunes)
@@ -102,7 +128,7 @@ func TestCleanDescription(t *testing.T) {
 		t.Errorf("truncated mid-word: %q", trunc)
 	}
 
-	oneWord := strings.Repeat("a", 300)
+	oneWord := strings.Repeat("a", 700)
 	truncOne := CleanDescription(oneWord)
 	if n := utf8.RuneCountInString(truncOne); n > maxDescRunes {
 		t.Errorf("single-word truncated length = %d runes, want <= %d", n, maxDescRunes)
@@ -179,6 +205,15 @@ func TestGzipRoundTrip(t *testing.T) {
 	if out.GeneratedAt != in.GeneratedAt || len(out.Entries) != 1 || out.Entries[0].Name != "demo" {
 		t.Errorf("round-trip mismatch: got %+v, want %+v", out, in)
 	}
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func names(entries []Entry) string {

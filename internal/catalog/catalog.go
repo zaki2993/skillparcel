@@ -20,8 +20,16 @@ var embedded []byte
 
 const (
 	maxCatalogBytes = 32 << 20
-	maxDescRunes    = 240
+	maxDescRunes    = 600
 )
+
+var skillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ValidSkillName reports whether name matches the Agent Skills naming rule
+// (lowercase alphanumeric words separated by single hyphens, max 64 chars).
+func ValidSkillName(name string) bool {
+	return len(name) <= 64 && skillNamePattern.MatchString(name)
+}
 
 // Categories is the fixed, ordered list of catalog categories.
 var Categories = []string{
@@ -177,8 +185,8 @@ var categoryRules = []categoryRule{
 		name: "Security",
 		pattern: compileTerms(
 			"security", "auth", "authz", "authn", "cve", "vulnerability", "vulnerabilities",
-			"owasp", "xss", "csrf", "sql injection", "pentest", "pentesting", "audit",
-			"auditing", "secrets", "encryption", "crypto", "tls", "ssl", "compliance",
+			"owasp", "xss", "csrf", "sql injection", "pentest", "pentesting", "security audit",
+			"code audit", "vulnerability audit", "secrets", "encryption", "crypto", "tls", "ssl", "compliance",
 			"gdpr", "soc2", "firewall", "malware", "threat", "hardening", "sandbox",
 			"rbac", "appsec", "devsecops",
 		),
@@ -208,17 +216,30 @@ var categoryRules = []categoryRule{
 }
 
 // Classify maps skill metadata deterministically to one or more values from
-// Categories. It returns []string{"General"} when no specific rule matches.
+// Categories. It classifies from name and description first so repository-level
+// topics do not over-tag unrelated skills, falling back to repo and topics only
+// when name and description match nothing. It returns []string{"General"} when
+// no specific rule matches.
 func Classify(name, description, repo string, topics []string) []string {
+	if matched := matchCategories(name, description); len(matched) > 0 {
+		return matched
+	}
+	fallback := make([]string, 0, len(topics)+1)
+	fallback = append(fallback, repo)
+	fallback = append(fallback, topics...)
+	if matched := matchCategories(fallback...); len(matched) > 0 {
+		return matched
+	}
+	return []string{"General"}
+}
+
+func matchCategories(parts ...string) []string {
 	var b strings.Builder
-	b.WriteString(name)
-	b.WriteByte(' ')
-	b.WriteString(description)
-	b.WriteByte(' ')
-	b.WriteString(repo)
-	for _, t := range topics {
-		b.WriteByte(' ')
-		b.WriteString(t)
+	for i, part := range parts {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(part)
 	}
 	text := strings.ToLower(strings.ReplaceAll(b.String(), "_", " "))
 
@@ -228,14 +249,11 @@ func Classify(name, description, repo string, topics []string) []string {
 			matched = append(matched, rule.name)
 		}
 	}
-	if len(matched) == 0 {
-		return []string{"General"}
-	}
 	return matched
 }
 
 // CleanDescription removes control characters, collapses whitespace to single
-// spaces, and truncates cleanly at a word boundary to at most 240 runes.
+// spaces, and truncates cleanly at a word boundary to at most 600 runes.
 func CleanDescription(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))

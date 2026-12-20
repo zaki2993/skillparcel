@@ -87,25 +87,27 @@ type gitTreeResponse struct {
 		Path string `json:"path"`
 		Type string `json:"type"`
 	} `json:"tree"`
+	Truncated bool `json:"truncated"`
 }
 
-// FindSkillFiles returns clean slash paths of SKILL.md blobs in r at ref.
-func FindSkillFiles(ctx context.Context, r Repo, ref string) ([]string, error) {
+// FindSkillFiles returns clean slash paths of SKILL.md blobs in r at ref and
+// reports whether GitHub truncated the recursive tree response.
+func FindSkillFiles(ctx context.Context, r Repo, ref string) ([]string, bool, error) {
 	if ref == "" {
 		ref = "HEAD"
 	}
 	if !safe(ref) {
-		return nil, fmt.Errorf("unsafe ref %q", ref)
+		return nil, false, fmt.Errorf("unsafe ref %q", ref)
 	}
 	resp, err := get(ctx, r, "/git/trees/"+escapeSlashPath(ref)+"?recursive=1", "application/vnd.github+json")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 
 	var body gitTreeResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTreeBytes)).Decode(&body); err != nil {
-		return nil, fmt.Errorf("cannot decode repository tree for %s: %w", r, err)
+		return nil, false, fmt.Errorf("cannot decode repository tree for %s: %w", r, err)
 	}
 
 	var files []string
@@ -121,7 +123,7 @@ func FindSkillFiles(ctx context.Context, r Repo, ref string) ([]string, error) {
 		}
 	}
 	slices.Sort(files)
-	return files, nil
+	return files, body.Truncated, nil
 }
 
 // FetchRawFile downloads filePath from r at ref via RawBaseURL, enforcing a

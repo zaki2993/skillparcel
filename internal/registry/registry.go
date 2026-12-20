@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
@@ -24,8 +25,9 @@ import (
 var BaseURL = "https://skills.sh"
 
 const (
-	defaultSearchLimit = 20
-	maxSearchBytes     = 4 << 20
+	defaultSearchLimit    = 20
+	maxSearchBytes        = 4 << 20
+	maxFrontmatterInspect = 25
 )
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
@@ -44,10 +46,11 @@ type searchResponse struct {
 }
 
 // Search queries skills.sh for query, filtering to valid owner/repo GitHub
-// sources and deduplicating by (lower(source), lower(name)).
+// sources and deduplicating by (lower(source), lower(name)). Queries shorter
+// than 2 runes return nil without calling skills.sh.
 func Search(ctx context.Context, query string, limit int) ([]Result, error) {
 	q := strings.TrimSpace(query)
-	if q == "" {
+	if utf8.RuneCountInString(q) < 2 {
 		return nil, nil
 	}
 	if limit <= 0 {
@@ -135,16 +138,23 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 		License:     meta.License,
 	}
 
-	if files, err := github.FindSkillFiles(ctx, canonical, meta.DefaultBranch); err == nil && len(files) > 0 {
-		if matched := matchSkillFile(files, canonical.Name, skillID); matched != "" {
-			if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched); err == nil {
-				fmName, fmDesc := skills.ParseFrontmatter(raw)
-				if fmName != "" {
-					detail.Name = fmName
+	if files, _, err := github.FindSkillFiles(ctx, canonical, meta.DefaultBranch); err == nil && len(files) > 0 {
+		filtered := filterSkillFiles(files)
+		if len(filtered) == 0 {
+			filtered = files
+		}
+		matched, fmName, fmDesc, fetched := findMatchingSkill(ctx, canonical, meta.DefaultBranch, filtered, skillID)
+		if matched != "" {
+			if !fetched {
+				if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched); err == nil {
+					fmName, fmDesc = skills.ParseFrontmatter(raw)
 				}
-				if cleaned := catalog.CleanDescription(fmDesc); cleaned != "" {
-					detail.Description = cleaned
-				}
+			}
+			if fmName != "" {
+				detail.Name = fmName
+			}
+			if cleaned := catalog.CleanDescription(fmDesc); cleaned != "" {
+				detail.Description = cleaned
 			}
 			dir := path.Dir(matched)
 			detail.Path = dir
@@ -156,37 +166,82 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 	return detail, nil
 }
 
-func matchSkillFile(files []string, repoName, skillID string) string {
+func findMatchingSkill(ctx context.Context, repo github.Repo, ref string, files []string, skillID string) (matched, fmName, fmDesc string, fetched bool) {
 	want := strings.ToLower(strings.TrimSpace(skillID))
-	if want != "" {
-		var best string
-		bestDepth := 0
+	if want == "" {
 		for _, f := range files {
-			dir := path.Dir(f)
-			base := strings.ToLower(path.Base(dir))
-			if dir == "." {
-				base = strings.ToLower(repoName)
-			}
-			if base != want {
-				continue
-			}
-			depth := strings.Count(f, "/")
-			if best == "" || depth < bestDepth || (depth == bestDepth && f < best) {
-				best = f
-				bestDepth = depth
+			if f == "SKILL.md" {
+				return f, "", "", false
 			}
 		}
-		if best != "" {
-			return best
+		if len(files) == 1 {
+			return files[0], "", "", false
+		}
+		return "", "", "", false
+	}
+
+	if matched := matchByBase(files, repo.Name, want); matched != "" {
+		return matched, "", "", false
+	}
+
+	limit := min(len(files), maxFrontmatterInspect)
+	for _, f := range files[:limit] {
+		raw, err := github.FetchRawFile(ctx, repo, ref, f)
+		if err != nil {
+			continue
+		}
+		name, desc := skills.ParseFrontmatter(raw)
+		if strings.EqualFold(name, want) {
+			return f, name, desc, true
 		}
 	}
+	return "", "", "", false
+}
+
+func matchByBase(files []string, repoName, want string) string {
+	var best string
+	bestDepth := 0
 	for _, f := range files {
-		if f == "SKILL.md" {
-			return f
+		dir := path.Dir(f)
+		base := strings.ToLower(path.Base(dir))
+		if dir == "." {
+			base = strings.ToLower(repoName)
+		}
+		if base != want {
+			continue
+		}
+		depth := strings.Count(f, "/")
+		if best == "" || depth < bestDepth || (depth == bestDepth && f < best) {
+			best = f
+			bestDepth = depth
 		}
 	}
-	if len(files) == 1 {
-		return files[0]
+	return best
+}
+
+func filterSkillFiles(files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		if !isIgnoredSkillPath(f) {
+			out = append(out, f)
+		}
 	}
-	return ""
+	return out
+}
+
+func isIgnoredSkillPath(skillFile string) bool {
+	dir := path.Dir(skillFile)
+	if dir == "." {
+		return false
+	}
+	for _, seg := range strings.Split(dir, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+		switch strings.ToLower(seg) {
+		case "test", "tests", "testdata", "fixtures", "__tests__":
+			return true
+		}
+	}
+	return strings.EqualFold(path.Base(dir), "template-skill")
 }

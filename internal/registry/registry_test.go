@@ -20,7 +20,9 @@ func TestSearch(t *testing.T) {
 			{"id":"acme/tools/lint","source":"acme/tools","skillId":"lint","name":"lint","installs":50}
 		]
 	}`
+	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
 		if status != http.StatusOK {
 			w.WriteHeader(status)
 			return
@@ -36,13 +38,18 @@ func TestSearch(t *testing.T) {
 	BaseURL = srv.URL
 	t.Cleanup(func() { BaseURL = old })
 
-	// Empty query returns nil without calling the server.
-	res, err := Search(context.Background(), "   ", 5)
-	if err != nil || res != nil {
-		t.Fatalf("empty Search = %+v, %v, want nil, nil", res, err)
+	// Empty and 1-char queries return nil without calling the server.
+	for _, short := range []string{"   ", "a", " é "} {
+		res, err := Search(context.Background(), short, 5)
+		if err != nil || res != nil {
+			t.Fatalf("short Search(%q) = %+v, %v, want nil, nil", short, res, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("server called %d times for short queries, want 0", calls)
 	}
 
-	res, err = Search(context.Background(), "react", 5)
+	res, err := Search(context.Background(), "react", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +93,14 @@ func TestLookup(t *testing.T) {
 				{"path":"skills/one/SKILL.md","type":"blob"},
 				{"path":"skills/two/SKILL.md","type":"blob"}
 			]}`))
+		case "/repos/acme/frontmatter":
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"frontmatter","default_branch":"main","stargazers_count":99,"description":"Repo desc"}`))
+		case "/repos/acme/frontmatter/git/trees/main":
+			w.Write([]byte(`{"tree":[
+				{"path":".github/SKILL.md","type":"blob"},
+				{"path":"tests/fake/SKILL.md","type":"blob"},
+				{"path":"skills/react-best-practices/SKILL.md","type":"blob"}
+			]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -98,6 +113,8 @@ func TestLookup(t *testing.T) {
 			w.Write([]byte("---\nname: deploy-app\ndescription: Deploy containers with Kubernetes.\n---\n"))
 		case "/acme/root/main/SKILL.md":
 			w.Write([]byte("---\nname: root-skill\ndescription: Root skill description.\n---\n"))
+		case "/acme/frontmatter/main/skills/react-best-practices/SKILL.md":
+			w.Write([]byte("---\nname: vercel-react-best-practices\ndescription: React perf guide.\n---\n"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -123,12 +140,35 @@ func TestLookup(t *testing.T) {
 		t.Errorf("exact Lookup = %+v", d)
 	}
 
-	root, err := Lookup(ctx, "acme/root", "something")
+	// Non-empty skillID that matches neither folder basename nor frontmatter
+	// must NOT fall back to an unrelated root SKILL.md.
+	noMatchRoot, err := Lookup(ctx, "acme/root", "something")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noMatchRoot.Name != "something" || noMatchRoot.Path != "." ||
+		noMatchRoot.GitHubURL != "https://github.com/acme/root" ||
+		noMatchRoot.Description != "Root fallback" {
+		t.Errorf("mismatched root Lookup = %+v", noMatchRoot)
+	}
+
+	// Empty skillID still resolves root SKILL.md.
+	root, err := Lookup(ctx, "acme/root", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if root.Name != "root-skill" || root.Path != "." || root.GitHubURL != "https://github.com/acme/root" {
-		t.Errorf("root Lookup = %+v", root)
+		t.Errorf("empty skillID root Lookup = %+v", root)
+	}
+
+	// Folder != skillID matches via frontmatter name while ignoring hidden/test paths.
+	fm, err := Lookup(ctx, "acme/frontmatter", "vercel-react-best-practices")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fm.Name != "vercel-react-best-practices" || fm.Path != "skills/react-best-practices" ||
+		fm.Description != "React perf guide." {
+		t.Errorf("frontmatter Lookup = %+v", fm)
 	}
 
 	fb, err := Lookup(ctx, "acme/fallback", "missing")
