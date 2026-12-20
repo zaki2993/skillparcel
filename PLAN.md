@@ -115,6 +115,10 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 **Try it.** Run `skillparcel list` without a TTY, run `skillparcel add owner/repo`, and complete a full fresh-user session inside an isolated PTY.
 
+## Future ideas
+
+- **Minimum star filter in Discover:** Let users set a star threshold (for example, hide skills with fewer than 1k stars) as a Discover filter or saved preference.
+
 ## Verification
 
 Run these checks from the repository root before every review and pull request:
