@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -274,16 +275,25 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.discoverSearching = false
+		fallbackRepo, fallbackErr := m.discoverFallbackRepo, m.discoverFallbackErr
+		m.discoverFallbackRepo = ""
+		m.discoverFallbackErr = ""
 		if msg.err != nil {
 			m.discoverSearchErr = sanitizeOneLine(msg.err.Error())
 			m.setDiscoverStatus(fmt.Sprintf("Live search failed: %s", m.discoverSearchErr), statusToneWarn)
 			return m, nil
 		}
 		m.discoverSearchErr = ""
-		m.clearDiscoverStatus()
 		m.discoverLiveRaw = msg.results
 		m.rebuildDiscoverItemsKeepCursor()
-		return m, m.maybeLookupFocused()
+		if fallbackErr != "" && len(m.discoverItems) == 0 {
+			m.discoverSearchErr = fallbackErr
+			m.setDiscoverStatus(fmt.Sprintf("Cannot load %s: %s", fallbackRepo, fallbackErr), statusToneWarn)
+		} else {
+			m.clearDiscoverStatus()
+		}
+		cmd := m.maybeLookupFocused()
+		return m, cmd
 
 	case discoverRepoResultMsg:
 		if msg.seq != m.discoverSearchSeq {
@@ -291,23 +301,29 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			// Short slash text like "ui/ux" or "ci/cd" may not be a GitHub repo.
-			// Fall back to live search unless the user pasted an explicit GitHub URL.
-			if !msg.explicitURL && m.searchFn != nil {
+			// Fall back to live search only on 404, unless the user pasted an explicit GitHub URL.
+			if !msg.explicitURL && m.searchFn != nil && errors.Is(msg.err, github.ErrNotFound) {
 				m.discoverRepoMode = false
 				m.discoverRepoQuery = ""
 				m.discoverRepoItems = nil
 				m.discoverSearchErr = ""
+				m.discoverFallbackRepo = msg.repo
+				m.discoverFallbackErr = sanitizeOneLine(msg.err.Error())
 				m.discoverSearching = true
 				m.rebuildDiscoverItemsKeepCursor()
 				return m, m.runLiveSearch(msg.seq, msg.rawQuery)
 			}
 			m.discoverSearching = false
 			m.discoverSearchErr = sanitizeOneLine(msg.err.Error())
+			m.discoverFallbackRepo = ""
+			m.discoverFallbackErr = ""
 			m.setDiscoverStatus(fmt.Sprintf("Cannot load %s: %s", msg.repo, m.discoverSearchErr), statusToneWarn)
 			return m, nil
 		}
 		m.discoverSearching = false
 		m.discoverSearchErr = ""
+		m.discoverFallbackRepo = ""
+		m.discoverFallbackErr = ""
 		m.discoverRepoItems = msg.items
 		if len(msg.items) == 0 {
 			m.setDiscoverStatus(fmt.Sprintf("No SKILL.md files found in %s.", msg.repo), statusToneWarn)
@@ -317,7 +333,8 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.clearDiscoverStatus()
 		}
 		m.rebuildDiscoverItemsKeepCursor()
-		return m, m.maybeLookupFocused()
+		cmd := m.maybeLookupFocused()
+		return m, cmd
 
 	case discoverLookupTickMsg:
 		if msg.seq != m.discoverLookupSeq {
@@ -356,7 +373,8 @@ func (m Model) updateDiscoverSearch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case km.Code == tea.KeyEnter, km.Code == tea.KeyEsc, km.Code == tea.KeyDown:
 			m.searchFocused = false
 			m.searchInput.Blur()
-			return m, m.maybeLookupFocused()
+			cmd := m.maybeLookupFocused()
+			return m, cmd
 		}
 	}
 
@@ -384,40 +402,53 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Up):
 		if m.discoverCursor > 0 {
 			m.discoverCursor--
-			return m, m.maybeLookupFocused()
+			cmd := m.maybeLookupFocused()
+			return m, cmd
 		}
 	case key.Matches(msg, m.keys.Down):
 		if m.discoverCursor < len(m.discoverItems)-1 {
 			m.discoverCursor++
-			return m, m.maybeLookupFocused()
+			cmd := m.maybeLookupFocused()
+			return m, cmd
 		}
 	case key.Matches(msg, m.keys.PgUp):
 		step := m.discoverPageStep()
 		if m.discoverCursor > 0 {
 			m.discoverCursor = max(0, m.discoverCursor-step)
-			return m, m.maybeLookupFocused()
+			cmd := m.maybeLookupFocused()
+			return m, cmd
 		}
 	case key.Matches(msg, m.keys.PgDown):
 		step := m.discoverPageStep()
 		if len(m.discoverItems) > 0 && m.discoverCursor < len(m.discoverItems)-1 {
 			m.discoverCursor = min(len(m.discoverItems)-1, m.discoverCursor+step)
-			return m, m.maybeLookupFocused()
+			cmd := m.maybeLookupFocused()
+			return m, cmd
 		}
 	case key.Matches(msg, m.keys.Left, m.keys.PrevCat):
+		if m.discoverRepoMode {
+			return m, nil
+		}
 		m.discoverCatIdx = (m.discoverCatIdx + len(discoverCategories) - 1) % len(discoverCategories)
 		m.discoverCursor = 0
 		m.rebuildDiscoverItems()
-		return m, m.maybeLookupFocused()
+		cmd := m.maybeLookupFocused()
+		return m, cmd
 	case key.Matches(msg, m.keys.Right, m.keys.NextCat):
+		if m.discoverRepoMode {
+			return m, nil
+		}
 		m.discoverCatIdx = (m.discoverCatIdx + 1) % len(discoverCategories)
 		m.discoverCursor = 0
 		m.rebuildDiscoverItems()
-		return m, m.maybeLookupFocused()
+		cmd := m.maybeLookupFocused()
+		return m, cmd
 	case key.Matches(msg, m.keys.Sort):
 		m.discoverSort = nextDiscoverSort(m.discoverSort)
 		m.discoverCursor = 0
 		m.rebuildDiscoverItems()
-		return m, m.maybeLookupFocused()
+		cmd := m.maybeLookupFocused()
+		return m, cmd
 	case key.Matches(msg, m.keys.Toggle):
 		if len(m.discoverItems) > 0 && m.discoverCursor < len(m.discoverItems) {
 			k := m.discoverItems[m.discoverCursor].Key
@@ -467,6 +498,8 @@ func (m *Model) onDiscoverQueryChanged() tea.Cmd {
 	m.discoverLookupSeq++
 	clear(m.lookupFailed)
 	m.discoverSearchErr = ""
+	m.discoverFallbackRepo = ""
+	m.discoverFallbackErr = ""
 	m.discoverLiveRaw = nil
 	m.discoverRepoItems = nil
 	m.discoverSearching = false
@@ -670,14 +703,26 @@ func (m *Model) rebuildDiscoverItems() {
 
 	// Seed live-result dedupe sets with ALL catalog entries so a catalog skill
 	// hidden by the active category chip never leaks in as a duplicate live: row.
-	for _, e := range m.catalog.Entries {
-		markIn(seenName, seenPath, entryToDiscoverItem(e))
+	if !m.discoverRepoMode && len(m.discoverLiveRaw) > 0 {
+		for _, e := range m.catalog.Entries {
+			repoLow := strings.ToLower(e.Repo)
+			if e.Name != "" {
+				seenName[repoLow+"\x00"+strings.ToLower(e.Name)] = true
+			}
+			if e.Path != "" {
+				seenPath[repoLow+"\x00"+e.Path] = true
+			}
+		}
 	}
 
 	// Prepend direct GitHub repository results when browsing owner/repo,
 	// ignoring the active category chip so users see every skill in the repo.
 	if m.discoverRepoMode && len(m.discoverRepoItems) > 0 {
-		for _, item := range m.discoverRepoItems {
+		repoItems := slices.Clone(m.discoverRepoItems)
+		slices.SortFunc(repoItems, func(a, b DiscoverItem) int {
+			return compareDiscoverItems(a, b, m.discoverSort)
+		})
+		for _, item := range repoItems {
 			items = append(items, item)
 			markIn(repoSeenName, repoSeenPath, item)
 			markIn(seenName, seenPath, item)
@@ -752,13 +797,45 @@ func (m Model) activeDiscoverCategory() string {
 	return discoverCategories[m.discoverCatIdx]
 }
 
-func hasDiscoverCategory(cats []string, want string) bool {
-	for _, c := range cats {
-		if strings.EqualFold(c, want) {
-			return true
+func compareDiscoverItems(a, b DiscoverItem, mode catalog.SortBy) int {
+	aName := strings.ToLower(a.Name)
+	bName := strings.ToLower(b.Name)
+	aRepo := strings.ToLower(a.Repo)
+	bRepo := strings.ToLower(b.Repo)
+
+	switch mode {
+	case catalog.SortInstalls:
+		if n := cmp.Compare(b.Installs, a.Installs); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(b.Stars, a.Stars); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(aName, bName); n != 0 {
+			return n
+		}
+	case catalog.SortName:
+		if n := cmp.Compare(aName, bName); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(b.Stars, a.Stars); n != 0 {
+			return n
+		}
+	default: // SortStars
+		if n := cmp.Compare(b.Stars, a.Stars); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(b.Installs, a.Installs); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(aName, bName); n != 0 {
+			return n
 		}
 	}
-	return false
+	if n := cmp.Compare(aRepo, bRepo); n != 0 {
+		return n
+	}
+	return cmp.Compare(a.Path, b.Path)
 }
 
 func nextDiscoverSort(s catalog.SortBy) catalog.SortBy {
@@ -999,6 +1076,14 @@ func (m Model) renderDiscoverTopBar(width int) string {
 func (m Model) renderCategoryChips(width int) string {
 	if width <= 0 || len(discoverCategories) == 0 {
 		return ""
+	}
+	if m.discoverRepoMode {
+		label := "Repo"
+		if m.discoverRepoQuery != "" {
+			label = "Repo: " + sanitizeOneLine(m.discoverRepoQuery)
+		}
+		label = truncateWidth(label, max(1, width-2))
+		return truncateStyledLine(m.theme.chipActive.Render(label), width)
 	}
 	active := m.discoverCatIdx
 	if active < 0 || active >= len(discoverCategories) {
@@ -1690,7 +1775,7 @@ func safeGitHubURL(raw string) bool {
 		return false
 	}
 	for _, r := range raw {
-		if unicode.IsControl(r) || r == ' ' || r == '\\' {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == '\\' {
 			return false
 		}
 	}
@@ -1727,7 +1812,7 @@ func sanitizeOneLine(s string) string {
 	for _, r := range s {
 		if r == '\r' || r == '\n' || r == '\t' {
 			b.WriteByte(' ')
-		} else if unicode.IsControl(r) {
+		} else if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			continue
 		} else {
 			b.WriteRune(r)

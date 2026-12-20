@@ -193,8 +193,12 @@ func TestResolveAndDownload(t *testing.T) {
 		http.StatusInternalServerError: "GitHub answered 500",
 	} {
 		status = code
-		if _, err := Resolve(ctx, repo); err == nil || !strings.Contains(err.Error(), want) {
+		_, err := Resolve(ctx, repo)
+		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("status %d: err = %v, want %q", code, err, want)
+		}
+		if code == http.StatusNotFound && !errors.Is(err, ErrNotFound) {
+			t.Errorf("status 404: err = %v, want ErrNotFound", err)
 		}
 	}
 }

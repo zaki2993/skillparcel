@@ -144,35 +144,37 @@ type Model struct {
 	modal      modalState
 
 	// Discover tab state.
-	catalog             catalog.Catalog
-	searchFn            func(ctx context.Context, query string, limit int) ([]registry.Result, error)
-	lookupFn            func(ctx context.Context, source, skillID string) (registry.Detail, error)
-	repoBrowseFn        func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
-	searchDebounce      time.Duration
-	searchInput         textinput.Model
-	searchFocused       bool
-	discoverCatIdx      int
-	discoverSort        catalog.SortBy
-	discoverCursor      int
-	discoverChecked     map[string]bool
-	discoverSearchSeq   int
-	discoverLookupSeq   int
-	discoverFocusedKey  string
-	discoverSearching   bool
-	discoverSearchErr   string
-	discoverStatusOwned bool
-	discoverLiveRaw     []registry.Result
-	discoverRepoMode    bool
-	discoverRepoQuery   string
-	discoverRepoItems   []DiscoverItem
-	discoverItems       []DiscoverItem
-	discoverLiveCount   int
-	lookupCache         map[string]registry.Detail
-	lookupInFlight      map[string]bool
-	lookupFailed        map[string]string
-	installedSkills     map[string]bool
-	installedByAgent    map[string]map[string]bool
-	installedPaths      map[string]map[string]string
+	catalog              catalog.Catalog
+	searchFn             func(ctx context.Context, query string, limit int) ([]registry.Result, error)
+	lookupFn             func(ctx context.Context, source, skillID string) (registry.Detail, error)
+	repoBrowseFn         func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
+	searchDebounce       time.Duration
+	searchInput          textinput.Model
+	searchFocused        bool
+	discoverCatIdx       int
+	discoverSort         catalog.SortBy
+	discoverCursor       int
+	discoverChecked      map[string]bool
+	discoverSearchSeq    int
+	discoverLookupSeq    int
+	discoverFocusedKey   string
+	discoverSearching    bool
+	discoverSearchErr    string
+	discoverFallbackRepo string
+	discoverFallbackErr  string
+	discoverStatusOwned  bool
+	discoverLiveRaw      []registry.Result
+	discoverRepoMode     bool
+	discoverRepoQuery    string
+	discoverRepoItems    []DiscoverItem
+	discoverItems        []DiscoverItem
+	discoverLiveCount    int
+	lookupCache          map[string]registry.Detail
+	lookupInFlight       map[string]bool
+	lookupFailed         map[string]string
+	installedSkills      map[string]bool
+	installedByAgent     map[string]map[string]bool
+	installedPaths       map[string]map[string]string
 }
 
 // NewModel returns an initialized shell model from opts.
@@ -330,7 +332,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case key.Matches(km, m.keys.Tab1):
 			m.tab = TabDiscover
-			return m, m.maybeLookupFocused()
+			cmd := m.maybeLookupFocused()
+			return m, cmd
 		case key.Matches(km, m.keys.Tab2):
 			m.tab = TabInstalled
 			return m, nil
@@ -340,13 +343,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case key.Matches(km, m.keys.NextTab):
 			m.tab = (m.tab + 1) % tabCount
 			if m.tab == TabDiscover {
-				return m, m.maybeLookupFocused()
+				cmd := m.maybeLookupFocused()
+				return m, cmd
 			}
 			return m, nil
 		case key.Matches(km, m.keys.PrevTab):
 			m.tab = (m.tab + tabCount - 1) % tabCount
 			if m.tab == TabDiscover {
-				return m, m.maybeLookupFocused()
+				cmd := m.maybeLookupFocused()
+				return m, cmd
 			}
 			return m, nil
 		}

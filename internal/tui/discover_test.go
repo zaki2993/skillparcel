@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,7 +121,7 @@ func TestDiscoverCategoryToggle(t *testing.T) {
 		t.Fatalf("Frontend items = %d, want 2", len(m.discoverItems))
 	}
 	for _, item := range m.discoverItems {
-		if !hasDiscoverCategory(item.Categories, "Frontend") {
+		if !slices.Contains(item.Categories, "Frontend") {
 			t.Errorf("non-Frontend item shown: %+v", item)
 		}
 	}
@@ -582,6 +583,79 @@ func TestDiscoverDirectRepoIgnoresCategoryFilterAndNotesCap(t *testing.T) {
 	if !strings.Contains(m.status, "Showing first 50 skills from acme/backend-pack.") {
 		t.Fatalf("expected 50-skill cap status note, got %q", m.status)
 	}
+	chips := m.renderCategoryChips(100)
+	if !strings.Contains(chips, "Repo: acme/backend-pack") || strings.Contains(chips, "Frontend") {
+		t.Fatalf("chips = %q, want Repo: acme/backend-pack without category chips", chips)
+	}
+	// Left/Right category cycling is ignored while in repo mode.
+	catIdxBefore := m.discoverCatIdx
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyRight, "", 0))
+	m, _ = updateModel(m, keyPress('[', "[", 0))
+	m, _ = updateModel(m, keyPress(']', "]", 0))
+	if m.discoverCatIdx != catIdxBefore {
+		t.Fatalf("discoverCatIdx changed in repo mode: got %d, want %d", m.discoverCatIdx, catIdxBefore)
+	}
+}
+
+func TestDiscoverRepoModeSortsWithDiscoverSort(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        &catalog.Catalog{},
+		SearchDebounce: -1,
+		RepoBrowseFn: func(_ context.Context, repo github.Repo) ([]DiscoverItem, error) {
+			return []DiscoverItem{
+				{
+					Key:      repoKey(repo.String(), "skills/zeta"),
+					Name:     "zeta",
+					Repo:     repo.String(),
+					Path:     "skills/zeta",
+					Stars:    100,
+					Installs: 10,
+					Origin:   "github",
+					Enriched: true,
+				},
+				{
+					Key:      repoKey(repo.String(), "skills/alpha"),
+					Name:     "alpha",
+					Repo:     repo.String(),
+					Path:     "skills/alpha",
+					Stars:    50,
+					Installs: 900,
+					Origin:   "github",
+					Enriched: true,
+				},
+				{
+					Key:      repoKey(repo.String(), "skills/beta"),
+					Name:     "beta",
+					Repo:     repo.String(),
+					Path:     "skills/beta",
+					Stars:    300,
+					Installs: 20,
+					Origin:   "github",
+					Enriched: true,
+				},
+			}, nil
+		},
+	})
+	m.searchInput.SetValue("acme/pack")
+	cmd := m.onDiscoverQueryChanged()
+	m, _ = updateModel(m, cmd())
+
+	// Default SortStars: beta (300), zeta (100), alpha (50).
+	if m.discoverItems[0].Name != "beta" || m.discoverItems[1].Name != "zeta" || m.discoverItems[2].Name != "alpha" {
+		t.Fatalf("repo SortStars order = %q,%q,%q", m.discoverItems[0].Name, m.discoverItems[1].Name, m.discoverItems[2].Name)
+	}
+	// Toggle -> SortInstalls: alpha (900), beta (20), zeta (10).
+	m, _ = updateModel(m, keyPress('s', "s", 0))
+	if m.discoverItems[0].Name != "alpha" || m.discoverItems[1].Name != "beta" || m.discoverItems[2].Name != "zeta" {
+		t.Fatalf("repo SortInstalls order = %q,%q,%q", m.discoverItems[0].Name, m.discoverItems[1].Name, m.discoverItems[2].Name)
+	}
+	// Toggle -> SortName: alpha, beta, zeta.
+	m, _ = updateModel(m, keyPress('s', "s", 0))
+	if m.discoverItems[0].Name != "alpha" || m.discoverItems[1].Name != "beta" || m.discoverItems[2].Name != "zeta" {
+		t.Fatalf("repo SortName order = %q,%q,%q", m.discoverItems[0].Name, m.discoverItems[1].Name, m.discoverItems[2].Name)
+	}
 }
 
 func TestDiscoverShortSlashQueryFallsBackToLiveSearch(t *testing.T) {
@@ -592,7 +666,7 @@ func TestDiscoverShortSlashQueryFallsBackToLiveSearch(t *testing.T) {
 		Catalog:        sampleDiscoverCatalog(),
 		SearchDebounce: -1,
 		RepoBrowseFn: func(_ context.Context, _ github.Repo) ([]DiscoverItem, error) {
-			return nil, errors.New("404 not found")
+			return nil, github.ErrNotFound
 		},
 		SearchFn: func(_ context.Context, query string, _ int) ([]registry.Result, error) {
 			searched.Add(1)
@@ -610,7 +684,7 @@ func TestDiscoverShortSlashQueryFallsBackToLiveSearch(t *testing.T) {
 	var fallbackCmd tea.Cmd
 	m, fallbackCmd = updateModel(m, repoCmd())
 	if fallbackCmd == nil {
-		t.Fatal("expected live search fallback cmd after short slash repo error")
+		t.Fatal("expected live search fallback cmd after 404")
 	}
 	m, _ = updateModel(m, fallbackCmd())
 	if searched.Load() != 1 || gotQuery != "ui/ux" {
@@ -624,6 +698,68 @@ func TestDiscoverShortSlashQueryFallsBackToLiveSearch(t *testing.T) {
 	}
 	if strings.Contains(m.status, "Cannot load ui/ux") {
 		t.Fatalf("unexpected repo error status after fallback: %q", m.status)
+	}
+}
+
+func TestDiscoverNon404RepoErrorDoesNotFallBack(t *testing.T) {
+	var searched atomic.Int32
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+		RepoBrowseFn: func(_ context.Context, _ github.Repo) ([]DiscoverItem, error) {
+			return nil, github.ErrRateLimited
+		},
+		SearchFn: func(_ context.Context, _ string, _ int) ([]registry.Result, error) {
+			searched.Add(1)
+			return nil, nil
+		},
+	})
+	m.searchInput.SetValue("acme/rate-limited")
+	repoCmd := m.onDiscoverQueryChanged()
+	var nextCmd tea.Cmd
+	m, nextCmd = updateModel(m, repoCmd())
+	if nextCmd != nil {
+		t.Fatal("expected nil cmd (no fallback) on rate limit error")
+	}
+	if searched.Load() != 0 {
+		t.Fatalf("SearchFn called %d times on rate limit error, want 0", searched.Load())
+	}
+	if !strings.Contains(m.status, "Cannot load acme/rate-limited") {
+		t.Fatalf("status = %q, want Cannot load acme/rate-limited", m.status)
+	}
+}
+
+func TestDiscover404FallbackEmptyResultsKeepsRepoError(t *testing.T) {
+	var searched atomic.Int32
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+		RepoBrowseFn: func(_ context.Context, _ github.Repo) ([]DiscoverItem, error) {
+			return nil, github.ErrNotFound
+		},
+		SearchFn: func(_ context.Context, _ string, _ int) ([]registry.Result, error) {
+			searched.Add(1)
+			return nil, nil
+		},
+	})
+	m.searchInput.SetValue("acme/typo")
+	repoCmd := m.onDiscoverQueryChanged()
+	var fallbackCmd tea.Cmd
+	m, fallbackCmd = updateModel(m, repoCmd())
+	if fallbackCmd == nil {
+		t.Fatal("expected live search fallback cmd on 404")
+	}
+	m, _ = updateModel(m, fallbackCmd())
+	if searched.Load() != 1 {
+		t.Fatalf("SearchFn calls = %d, want 1", searched.Load())
+	}
+	if len(m.discoverItems) != 0 {
+		t.Fatalf("expected 0 items, got %+v", m.discoverItems)
+	}
+	if !strings.Contains(m.status, "Cannot load acme/typo") {
+		t.Fatalf("status = %q, want Cannot load acme/typo", m.status)
 	}
 }
 
@@ -805,13 +941,13 @@ func TestDiscoverSharedAgentFolderDetection(t *testing.T) {
 }
 
 func TestControlCharSanitizationC1(t *testing.T) {
-	dirty := "hello\u009b[31mworld\u009dfoo\u009cbar"
+	dirty := "hello\u009b[31mworld\u009dfoo\u009cbar\u202ebaz"
 	got := sanitizeOneLine(dirty)
-	if strings.ContainsAny(got, "\u009b\u009d\u009c") {
-		t.Fatalf("sanitizeOneLine kept C1 controls: %q", got)
+	if strings.ContainsAny(got, "\u009b\u009d\u009c\u202e") {
+		t.Fatalf("sanitizeOneLine kept C1/Cf controls: %q", got)
 	}
-	if got != "hello[31mworldfoobar" {
-		t.Fatalf("sanitizeOneLine = %q, want %q", got, "hello[31mworldfoobar")
+	if got != "hello[31mworldfoobarbaz" {
+		t.Fatalf("sanitizeOneLine = %q, want %q", got, "hello[31mworldfoobarbaz")
 	}
 
 	style := lipgloss.NewStyle()
@@ -819,6 +955,7 @@ func TestControlCharSanitizationC1(t *testing.T) {
 		"https://github.com/acme/repo\u009b31m",
 		"https://github.com/acme/repo\u009dfoo",
 		"https://github.com/acme/repo\u009cbar",
+		"https://github.com/acme/repo\u202efoo",
 	} {
 		if safeGitHubURL(bad) {
 			t.Errorf("safeGitHubURL(%q) = true, want false", bad)
