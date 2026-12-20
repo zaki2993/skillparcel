@@ -188,6 +188,7 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	linkCount := 0
 	canRepair := false
 
+	showUnselected := len(m.savedAgents) == 0 && len(rec.Agents) == 0
 	for _, a := range m.allAgents {
 		selected := slices.Contains(m.savedAgents, a.Command)
 		assigned := slices.Contains(rec.Agents, a.Command)
@@ -240,6 +241,10 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 			case agentStatusMissing:
 				missingCount++
 			}
+		}
+
+		if !selected && !assigned && (!showUnselected || rowStatus == agentStatusNotSelected || rowStatus == agentStatusMissing) {
+			continue
 		}
 
 		rows = append(rows, installedAgentRow{
@@ -349,16 +354,15 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 
 	rows := make([]installedAgentRow, 0, len(m.allAgents))
 
+	showUnselected := len(m.savedAgents) == 0
 	for _, a := range m.allAgents {
 		selected := slices.Contains(m.savedAgents, a.Command)
-		var matchedPath string
-		for _, f := range group {
-			if agents.Reads(a, filepath.Dir(f.Path)) {
-				matchedPath = f.Path
-				break
-			}
+		if !selected && !showUnselected {
+			continue
 		}
-		if matchedPath != "" {
+		matchedPath, diskState := skills.PersonalStatus(a, group)
+		switch diskState {
+		case skills.Same:
 			rows = append(rows, installedAgentRow{
 				Agent:    a,
 				Selected: selected,
@@ -366,20 +370,37 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 				Path:     matchedPath,
 				Status:   agentStatusPresent,
 			})
-			continue
+		case skills.Link:
+			rows = append(rows, installedAgentRow{
+				Agent:    a,
+				Selected: selected,
+				Assigned: selected,
+				Path:     matchedPath,
+				Status:   agentStatusLink,
+				Detail:   "symbolic link",
+			})
+		case skills.Changed:
+			rows = append(rows, installedAgentRow{
+				Agent:    a,
+				Selected: selected,
+				Assigned: selected,
+				Path:     matchedPath,
+				Status:   agentStatusBlocked,
+				Detail:   "conflicting entry exists",
+			})
+		default:
+			if !selected {
+				continue
+			}
+			dest := filepath.Join(agents.Destination(a, m.allAgents), name)
+			rows = append(rows, installedAgentRow{
+				Agent:    a,
+				Selected: selected,
+				Assigned: selected,
+				Path:     dest,
+				Status:   agentStatusMissing,
+			})
 		}
-		dest := filepath.Join(agents.Destination(a, m.allAgents), name)
-		st := agentStatusNotSelected
-		if selected {
-			st = agentStatusMissing
-		}
-		rows = append(rows, installedAgentRow{
-			Agent:    a,
-			Selected: selected,
-			Assigned: selected,
-			Path:     dest,
-			Status:   st,
-		})
 	}
 
 	return installedSkillItem{

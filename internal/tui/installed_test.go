@@ -99,26 +99,31 @@ func TestInstalledShowsManagedAndPersonalWithoutDuplicates(t *testing.T) {
 		"~/.agents/skills/managed-one",
 		"Claude Code ✓",
 		"~/.claude/skills/managed-one",
-		"Pi ✓",
 		"Reload",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("installed view (managed-one) missing %q:\n%s", want, view)
 		}
 	}
+	if strings.Contains(view, "Pi ") {
+		t.Errorf("installed view (managed-one) should hide unselected Pi:\n%s", view)
+	}
 
-	// Move to personal-one (installed only in ~/.claude/skills): Pi is not selected and does not read it.
+	// Move to personal-one (installed only in ~/.claude/skills): Pi is not selected and must stay hidden.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
 	personalView := m.View().Content
 	for _, want := range []string{
 		"My personal helper.",
 		"Claude Code ✓",
 		"~/.claude/skills/personal-one",
-		"Pi · not selected",
+		"Codex ✗ missing",
 	} {
 		if !strings.Contains(personalView, want) {
 			t.Errorf("installed view (personal-one) missing %q:\n%s", want, personalView)
 		}
+	}
+	if strings.Contains(personalView, "Pi ") {
+		t.Errorf("installed view (personal-one) should hide unselected Pi:\n%s", personalView)
 	}
 }
 
@@ -855,5 +860,78 @@ func TestInstalledAndModalsNarrowBounds(t *testing.T) {
 		m.startRemoveFocused()
 		assertBounds(t, "removeModal", m.View().Content, sz.w, sz.h)
 		m.closeModal()
+	}
+}
+
+func TestInstalledPersonalSymlinksAndUnselectedAgents(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude", "opencode", "agy"})
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real personal skill in ~/.agents/skills/council, symlinked from ~/.claude/skills/council.
+	council := makeTempSkill(t, "council", "council", "Council skill.", nil)
+	if err := skills.Install(council, sharedDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sharedDir, "council"), filepath.Join(claudeDir, "council")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second personal skill with a broken symlink in ~/.claude/skills/other.
+	other := makeTempSkill(t, "other", "other", "Other skill.", nil)
+	if err := skills.Install(other, sharedDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing-target"), filepath.Join(claudeDir, "other")); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"codex", "claude", "opencode", "agy"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	// Focused item is "council" (alphabetically first).
+	councilView := m.View().Content
+	if !strings.Contains(councilView, "Claude Code ✓") {
+		t.Errorf("council symlink on Claude Code should show ✓:\n%s", councilView)
+	}
+	if strings.Contains(councilView, "Claude Code ✗ missing") {
+		t.Errorf("council symlink falsely reported missing on Claude Code:\n%s", councilView)
+	}
+	if strings.Contains(councilView, "Pi ") {
+		t.Errorf("unselected Pi should be hidden from council view:\n%s", councilView)
+	}
+
+	// Share must see nothing missing for council.
+	m.startShareFocused()
+	if m.modal.kind != modalNone {
+		t.Fatalf("Share modal opened for symlinked council, want none")
+	}
+
+	// Move to "other": broken symlink must show ! link (not missing), and Share skips it.
+	m, _ = updateModel(m, keyPress('j', "j", 0))
+	otherView := m.View().Content
+	if !strings.Contains(otherView, "Claude Code ! link") {
+		t.Errorf("broken symlink on Claude Code should show ! link:\n%s", otherView)
+	}
+	if strings.Contains(otherView, "Claude Code ✗ missing") {
+		t.Errorf("broken symlink falsely reported missing:\n%s", otherView)
+	}
+	m.startShareFocused()
+	if m.modal.kind != modalNone {
+		t.Fatalf("Share modal opened for broken symlink skill, want none")
 	}
 }

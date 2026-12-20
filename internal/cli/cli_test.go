@@ -282,3 +282,62 @@ func TestListResolvesCustomAgentNames(t *testing.T) {
 		t.Errorf("stdout = %q, should resolve custom:cursor to Cursor", out)
 	}
 }
+
+func TestListSymlinkedPersonalSkillsAndHidesUnselectedAgents(t *testing.T) {
+	home := isolateEnv(t)
+	cfgPath, err := store.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(cfgPath, store.Config{
+		Agents: []string{"codex", "claude"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	if err := os.MkdirAll(filepath.Join(sharedDir, "council"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedDir, "council", "SKILL.md"), []byte("---\nname: council\ndescription: Council skill.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sharedDir, "council"), filepath.Join(claudeDir, "council")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(sharedDir, "broken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedDir, "broken", "SKILL.md"), []byte("---\nname: broken\ndescription: Broken link.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing"), filepath.Join(claudeDir, "broken")); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"list"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"Claude Code  ✓  ~/.claude/skills/council",
+		"Claude Code  link  ~/.claude/skills/broken",
+		"Codex  ✓  ~/.agents/skills/council",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("list output missing %q:\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"Pi  ", "OpenCode  ", "Antigravity CLI  "} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("list output should hide unselected agent %q:\n%s", unwanted, out)
+		}
+	}
+}

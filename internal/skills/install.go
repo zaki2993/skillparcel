@@ -281,6 +281,50 @@ func Scan(folders []string) []Found {
 	return found
 }
 
+// PersonalStatus reports how agent a sees the personal skill represented by
+// group (valid real folders for one skill name). A symlink whose resolved
+// target matches any folder in group counts as Same. A broken symlink or a
+// symlink to another target counts as Link. Any other conflicting entry
+// counts as Changed. It never writes to disk.
+func PersonalStatus(a agents.Agent, group []Found) (path string, status CopyState) {
+	for _, f := range group {
+		if agents.Reads(a, filepath.Dir(f.Path)) {
+			return f.Path, Same
+		}
+	}
+	var basenames, reals []string
+	for _, f := range group {
+		if base := filepath.Base(f.Path); base != "" && base != "." && !slices.Contains(basenames, base) {
+			basenames = append(basenames, base)
+		}
+		real := f.Real
+		if real == "" {
+			real = agents.ResolvePath(f.Path)
+		}
+		if real != "" && !slices.Contains(reals, real) {
+			reals = append(reals, real)
+		}
+	}
+	for _, folder := range a.Folders {
+		for _, base := range basenames {
+			candidate := filepath.Join(folder, base)
+			info, err := os.Lstat(candidate)
+			if err != nil {
+				continue
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				target, err := filepath.EvalSymlinks(candidate)
+				if err == nil && slices.Contains(reals, target) {
+					return candidate, Same
+				}
+				return candidate, Link
+			}
+			return candidate, Changed
+		}
+	}
+	return "", Missing
+}
+
 // maxFound limits the bytes of all skills that Find reads. Tests lower it.
 var maxFound = 200 << 20
 
