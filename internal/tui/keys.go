@@ -3,22 +3,29 @@ package tui
 import "charm.land/bubbles/v2/key"
 
 type keyMap struct {
-	Tab1    key.Binding
-	Tab2    key.Binding
-	Tab3    key.Binding
-	NextTab key.Binding
-	PrevTab key.Binding
-	Up      key.Binding
-	Down    key.Binding
-	Left    key.Binding
-	Right   key.Binding
-	Toggle  key.Binding
-	Save    key.Binding
-	Add     key.Binding
-	Delete  key.Binding
-	Cancel  key.Binding
-	ForceQ  key.Binding
-	Quit    key.Binding
+	Tab1      key.Binding
+	Tab2      key.Binding
+	Tab3      key.Binding
+	NextTab   key.Binding
+	PrevTab   key.Binding
+	Up        key.Binding
+	Down      key.Binding
+	Left      key.Binding
+	Right     key.Binding
+	Toggle    key.Binding
+	SelectAll key.Binding
+	Save      key.Binding
+	Add       key.Binding
+	Delete    key.Binding
+	Search    key.Binding
+	Sort      key.Binding
+	PrevCat   key.Binding
+	NextCat   key.Binding
+	PgUp      key.Binding
+	PgDown    key.Binding
+	Cancel    key.Binding
+	ForceQ    key.Binding
+	Quit      key.Binding
 }
 
 func newKeyMap() keyMap {
@@ -63,6 +70,10 @@ func newKeyMap() keyMap {
 			key.WithKeys("space", "x"),
 			key.WithHelp("space", "toggle"),
 		),
+		SelectAll: key.NewBinding(
+			key.WithKeys("a"),
+			key.WithHelp("a", "select all"),
+		),
 		Save: key.NewBinding(
 			key.WithKeys("enter"),
 			key.WithHelp("enter", "save"),
@@ -74,6 +85,30 @@ func newKeyMap() keyMap {
 		Delete: key.NewBinding(
 			key.WithKeys("d", "backspace"),
 			key.WithHelp("d", "remove custom"),
+		),
+		Search: key.NewBinding(
+			key.WithKeys("/"),
+			key.WithHelp("/", "search"),
+		),
+		Sort: key.NewBinding(
+			key.WithKeys("s"),
+			key.WithHelp("s", "sort"),
+		),
+		PrevCat: key.NewBinding(
+			key.WithKeys("["),
+			key.WithHelp("[", "prev category"),
+		),
+		NextCat: key.NewBinding(
+			key.WithKeys("]"),
+			key.WithHelp("]", "next category"),
+		),
+		PgUp: key.NewBinding(
+			key.WithKeys("pgup"),
+			key.WithHelp("pgup", "page up"),
+		),
+		PgDown: key.NewBinding(
+			key.WithKeys("pgdown"),
+			key.WithHelp("pgdn", "page down"),
 		),
 		Cancel: key.NewBinding(
 			key.WithKeys("esc"),

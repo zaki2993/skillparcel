@@ -23,6 +23,10 @@ import (
 // (HTTP 429, or HTTP 403 with rate-limit headers).
 var ErrRateLimited = errors.New("GitHub rate limited")
 
+// ErrNotFound reports that GitHub has no public repository at the requested
+// path (HTTP 404).
+var ErrNotFound = errors.New("repository not found")
+
 // BaseURL is the GitHub API address. Tests replace it.
 var BaseURL = "https://api.github.com"
 
@@ -156,7 +160,7 @@ func get(ctx context.Context, r Repo, p, accept string) (*http.Response, error) 
 	resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("GitHub has no public repository %s", r)
+		return nil, fmt.Errorf("GitHub has no public repository %s: %w", r, ErrNotFound)
 	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return nil, fmt.Errorf("the repository %s has no commits", r)
 	case http.StatusTooManyRequests:

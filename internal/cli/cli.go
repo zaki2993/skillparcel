@@ -16,6 +16,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/tui"
 )
@@ -136,19 +137,26 @@ func runTUI(stderr io.Writer, initialTab tui.Tab) int {
 		return 1
 	}
 
+	var catPtr *catalog.Catalog
+	if cat, err := catalog.Load(); err == nil {
+		catPtr = &cat
+	}
+
 	detections := agents.Detect(all, exec.LookPath)
 	if err := tui.Run(tui.Options{
-		Home:         home,
-		ConfigPath:   cfgPath,
-		StatePath:    statePath,
-		Config:       cfg,
-		ConfigFound:  found,
-		State:        state,
-		AllAgents:    all,
-		Detections:   detections,
-		LookPath:     exec.LookPath,
-		ActiveAgents: agentNames(all, cfg.Agents),
-		InitialTab:   initialTab,
+		Home:           home,
+		ConfigPath:     cfgPath,
+		StatePath:      statePath,
+		Config:         cfg,
+		ConfigFound:    found,
+		State:          state,
+		AllAgents:      all,
+		Detections:     detections,
+		LookPath:       exec.LookPath,
+		ActiveAgents:   agentNames(all, cfg.Agents),
+		InitialTab:     initialTab,
+		Catalog:        catPtr,
+		SearchDebounce: tui.DefaultSearchDebounce,
 	}); err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot run the interface: %v\n", err)
 		return 1

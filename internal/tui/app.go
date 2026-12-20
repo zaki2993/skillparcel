@@ -1,17 +1,23 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/catalog"
+	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/registry"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -80,6 +86,13 @@ type Options struct {
 	InitialTab   Tab
 	In           io.Reader
 	Out          io.Writer
+
+	// Optional Discover tab dependencies and tuning (all nil-safe).
+	Catalog        *catalog.Catalog
+	SearchFn       func(ctx context.Context, query string, limit int) ([]registry.Result, error)
+	LookupFn       func(ctx context.Context, source, skillID string) (registry.Detail, error)
+	RepoBrowseFn   func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
+	SearchDebounce time.Duration // Defaults to DefaultSearchDebounce via CLI; <= 0 disables delay for instant unit tests.
 }
 
 // Run starts the full-screen Bubble Tea program until the user quits.
@@ -129,6 +142,39 @@ type Model struct {
 	status     string
 	statusTone statusTone
 	modal      modalState
+
+	// Discover tab state.
+	catalog              catalog.Catalog
+	searchFn             func(ctx context.Context, query string, limit int) ([]registry.Result, error)
+	lookupFn             func(ctx context.Context, source, skillID string) (registry.Detail, error)
+	repoBrowseFn         func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
+	searchDebounce       time.Duration
+	searchInput          textinput.Model
+	searchFocused        bool
+	discoverCatIdx       int
+	discoverSort         catalog.SortBy
+	discoverCursor       int
+	discoverChecked      map[string]bool
+	discoverSearchSeq    int
+	discoverLookupSeq    int
+	discoverFocusedKey   string
+	discoverSearching    bool
+	discoverSearchErr    string
+	discoverFallbackRepo string
+	discoverFallbackErr  string
+	discoverStatusOwned  bool
+	discoverLiveRaw      []registry.Result
+	discoverRepoMode     bool
+	discoverRepoQuery    string
+	discoverRepoItems    []DiscoverItem
+	discoverItems        []DiscoverItem
+	discoverLiveCount    int
+	lookupCache          map[string]registry.Detail
+	lookupInFlight       map[string]bool
+	lookupFailed         map[string]string
+	installedSkills      map[string]bool
+	installedByAgent     map[string]map[string]bool
+	installedPaths       map[string]map[string]string
 }
 
 // NewModel returns an initialized shell model from opts.
@@ -178,12 +224,47 @@ func NewModel(opts Options) Model {
 		active = nil
 	}
 
-	return Model{
+	var cat catalog.Catalog
+	var initStatus string
+	var initTone statusTone
+	if opts.Catalog != nil {
+		cat = *opts.Catalog
+	} else {
+		loaded, err := catalog.Load()
+		if err != nil {
+			initStatus = fmt.Sprintf("Cannot load built-in catalog: %v", err)
+			initTone = statusToneWarn
+		} else {
+			cat = loaded
+		}
+	}
+
+	searchFn := opts.SearchFn
+	if searchFn == nil {
+		searchFn = registry.Search
+	}
+	lookupFn := opts.LookupFn
+	if lookupFn == nil {
+		lookupFn = registry.Lookup
+	}
+	repoBrowseFn := opts.RepoBrowseFn
+	if repoBrowseFn == nil {
+		repoBrowseFn = browseGitHubRepo
+	}
+	debounce := opts.SearchDebounce
+	if debounce < 0 {
+		debounce = 0
+	}
+
+	theme := newTheme(true)
+	searchInput := newSearchInput(len(cat.Entries), theme.isDark)
+
+	m := Model{
 		tab:             tab,
 		activeAgents:    active,
 		width:           defaultWidth,
 		height:          defaultHeight,
-		theme:           newTheme(true),
+		theme:           theme,
 		keys:            newKeyMap(),
 		home:            opts.Home,
 		configPath:      opts.ConfigPath,
@@ -197,7 +278,23 @@ func NewModel(opts Options) Model {
 		detections:      dets,
 		lookPath:        lookPath,
 		selected:        selected,
+		status:          initStatus,
+		statusTone:      initTone,
+		catalog:         cat,
+		searchFn:        searchFn,
+		lookupFn:        lookupFn,
+		repoBrowseFn:    repoBrowseFn,
+		searchDebounce:  debounce,
+		searchInput:     searchInput,
+		discoverSort:    catalog.SortStars,
+		discoverChecked: make(map[string]bool),
+		lookupCache:     make(map[string]registry.Detail),
+		lookupInFlight:  make(map[string]bool),
+		lookupFailed:    make(map[string]string),
 	}
+	m.refreshInstalledCache()
+	m.rebuildDiscoverItems()
+	return m
 }
 
 // Init requests the terminal background color so the theme adapts to light or dark terminals.
@@ -211,15 +308,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		m.theme = newTheme(msg.IsDark())
 		m.refreshModalTheme()
+		m.refreshSearchTheme()
 		return m, nil
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
+	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg:
+		return m.updateDiscoverAsync(msg)
 	}
 
 	if m.modal.kind != modalNone {
 		return m.updateModal(msg)
+	}
+
+	if m.tab == TabDiscover && m.searchFocused {
+		return m.updateDiscoverSearch(msg)
 	}
 
 	if km, ok := msg.(tea.KeyPressMsg); ok {
@@ -228,7 +332,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case key.Matches(km, m.keys.Tab1):
 			m.tab = TabDiscover
-			return m, nil
+			cmd := m.maybeLookupFocused()
+			return m, cmd
 		case key.Matches(km, m.keys.Tab2):
 			m.tab = TabInstalled
 			return m, nil
@@ -237,13 +342,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case key.Matches(km, m.keys.NextTab):
 			m.tab = (m.tab + 1) % tabCount
+			if m.tab == TabDiscover {
+				cmd := m.maybeLookupFocused()
+				return m, cmd
+			}
 			return m, nil
 		case key.Matches(km, m.keys.PrevTab):
 			m.tab = (m.tab + tabCount - 1) % tabCount
+			if m.tab == TabDiscover {
+				cmd := m.maybeLookupFocused()
+				return m, cmd
+			}
 			return m, nil
 		}
 		if m.tab == TabAgents {
 			return m.updateAgents(km)
+		}
+		if m.tab == TabDiscover {
+			return m.updateDiscover(km)
 		}
 	}
 	return m, nil
@@ -424,6 +540,9 @@ func (m Model) renderPanel(width, height int) string {
 		if m.tab == TabAgents {
 			return m.renderAgents(width, height)
 		}
+		if m.tab == TabDiscover {
+			return m.renderDiscover(width, height)
+		}
 		lines := m.placeholderLines(width, height)
 		return fitLines(lines, height)
 	}
@@ -442,6 +561,8 @@ func (m Model) renderPanel(width, height int) string {
 		body = m.renderModal(contentW, contentH)
 	case m.tab == TabAgents:
 		body = m.renderAgents(contentW, contentH)
+	case m.tab == TabDiscover:
+		body = m.renderDiscover(contentW, contentH)
 	default:
 		body = fitLines(m.placeholderLines(contentW, contentH), contentH)
 	}
@@ -560,6 +681,110 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "←→ enter esc"
+	case m.tab == TabDiscover && m.searchFocused:
+		switch {
+		case width >= 46:
+			hints = []hint{
+				{"enter/↓", "list"},
+				{"esc", "done"},
+				{"ctrl+c", "quit"},
+			}
+		case width >= 28:
+			hints = []hint{
+				{"enter/↓", ""},
+				{"esc", ""},
+				{"ctrl+c", ""},
+			}
+		default:
+			hints = []hint{
+				{"enter", ""},
+				{"esc", ""},
+				{"^c", ""},
+			}
+		}
+		fallback = "enter esc ^c"
+	case m.tab == TabDiscover && m.discoverRepoMode:
+		switch {
+		case width >= 102:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"a", "select all"},
+				{"space", "select"},
+				{"s", "sort"},
+				{"/", "search"},
+				{"esc", "clear"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 72:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"a", "select all"},
+				{"space", "sel"},
+				{"s", "sort"},
+				{"esc", "clear"},
+				{"1-3", ""},
+				{"q", "quit"},
+			}
+		case width >= 44:
+			hints = []hint{
+				{"a", "select all"},
+				{"esc", "clear"},
+				{"space", ""},
+				{"s", ""},
+				{"q", ""},
+			}
+		default:
+			hints = []hint{
+				{"↑↓", ""},
+				{"a", ""},
+				{"esc", ""},
+				{"q", ""},
+			}
+		}
+		fallback = "a esc q"
+	case m.tab == TabDiscover:
+		switch {
+		case width >= 102:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"←→", "category"},
+				{"/", "search"},
+				{"s", "sort"},
+				{"space", "select"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 72:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"←→", "cat"},
+				{"/", "search"},
+				{"s", "sort"},
+				{"space", "sel"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 44:
+			hints = []hint{
+				{"↑↓", ""},
+				{"←→", ""},
+				{"/", "find"},
+				{"s", "sort"},
+				{"space", ""},
+				{"1-3", ""},
+				{"q", ""},
+			}
+		default:
+			hints = []hint{
+				{"↑↓", ""},
+				{"←→", ""},
+				{"/", ""},
+				{"s", ""},
+				{"q", ""},
+			}
+		}
+		fallback = "↑↓ ←→ / s q"
 	case m.tab == TabAgents:
 		switch {
 		case width >= 94:
