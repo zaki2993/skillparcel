@@ -83,9 +83,9 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ### Phase 3: First-run setup and editable Agents tab
 
-- [ ] Extend `internal/store` and `internal/agents` to support built-in agents plus user-defined custom agents (name + skills folder path).
-- [ ] Build the first-run setup flow inside `internal/tui/agents.go`: detect installed agents, toggle with Space, save with Enter, and jump straight into Discover.
-- [ ] Build the Agents tab for later edits: add/remove built-in agents, add/delete custom agents, view exact destination folders, and prompt to sync existing skills when a new agent is added.
+- [x] Extend `internal/store` and `internal/agents` to support built-in agents plus user-defined custom agents (name + skills folder path).
+- [x] Build the first-run setup flow inside `internal/tui/agents.go`: detect installed agents, toggle with Space, save with Enter, and jump straight into Discover.
+- [x] Build the Agents tab for later edits: add/remove built-in agents, add/delete custom agents, view exact destination folders, and prompt to sync existing skills when a new agent is added.
 
 **Try it.** Launch in an empty home, pick 2 agents, restart, open Agents (`3`), add a 3rd agent and a custom folder, and verify `config.json` persists cleanly.
 
