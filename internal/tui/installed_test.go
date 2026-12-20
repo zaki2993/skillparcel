@@ -440,6 +440,27 @@ func TestInstalledRepairFromCacheAndSibling(t *testing.T) {
 	})
 }
 
+func TestShortPathResolvesSymlinkedHome(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	if err := os.MkdirAll(filepath.Join(realHome, ".claude", "skills", "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkHome := filepath.Join(base, "link-home")
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	resolvedReal, err := filepath.EvalSymlinks(filepath.Join(realHome, ".claude", "skills", "demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := shortPath(linkHome, resolvedReal)
+	want := filepath.Join("~", ".claude", "skills", "demo")
+	if got != want {
+		t.Fatalf("shortPath(%q, %q) = %q, want %q", linkHome, resolvedReal, got, want)
+	}
+}
+
 func TestInstalledRemoveRules(t *testing.T) {
 	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
 

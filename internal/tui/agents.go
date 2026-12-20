@@ -592,7 +592,16 @@ func shortPath(home, s string) string {
 	if home == "" {
 		return s
 	}
-	prefix := filepath.Clean(home) + string(filepath.Separator)
+	cleanHome := filepath.Clean(home)
+	s = shortenHomePrefix(cleanHome, s)
+	if resolved := agents.ResolvePath(cleanHome); resolved != "" && resolved != cleanHome {
+		s = shortenHomePrefix(resolved, s)
+	}
+	return s
+}
+
+func shortenHomePrefix(home, s string) string {
+	prefix := home + string(filepath.Separator)
 	tilde := "~" + string(filepath.Separator)
 	if strings.HasPrefix(s, prefix) {
 		s = tilde + s[len(prefix):]
