@@ -43,7 +43,8 @@ type modalState struct {
 	// Sync existing skills modal state.
 	syncIDs    []string
 	syncNames  []string
-	syncChoice int // 0 = Yes (default), 1 = No
+	syncNote   string // Optional repointed-folder notice preserved through sync modal close.
+	syncChoice int    // 0 = Yes (default), 1 = No
 
 	// Install loading modal state.
 	loadingSeq   int
@@ -123,11 +124,12 @@ func (m *Model) openDeleteCustomModal(a agents.Agent) {
 	}
 }
 
-func (m *Model) openSyncModal(ids, names []string) {
+func (m *Model) openSyncModal(ids, names []string, note string) {
 	m.modal = modalState{
 		kind:       modalSyncSkills,
 		syncIDs:    ids,
 		syncNames:  names,
+		syncNote:   note,
 		syncChoice: 0,
 	}
 }
@@ -263,8 +265,13 @@ func (m Model) updateSyncModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.ForceQ):
 		return m, tea.Quit
 	case key.Matches(km, m.keys.Cancel):
+		note := m.modal.syncNote
 		m.closeModal()
-		m.setStatus("✓ Saved agents. Existing skills unchanged.", statusToneOk)
+		tone := statusToneOk
+		if strings.Contains(note, "repair") {
+			tone = statusToneWarn
+		}
+		m.setStatus(appendNote("✓ Saved agents. Existing skills unchanged.", note), tone)
 		return m, nil
 	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
 		if m.modal.syncChoice == 0 {
@@ -277,8 +284,13 @@ func (m Model) updateSyncModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.modal.syncChoice == 0 {
 			m.applySyncToExistingSkills()
 		} else {
+			note := m.modal.syncNote
 			m.closeModal()
-			m.setStatus("✓ Saved agents. Existing skills unchanged.", statusToneOk)
+			tone := statusToneOk
+			if strings.Contains(note, "repair") {
+				tone = statusToneWarn
+			}
+			m.setStatus(appendNote("✓ Saved agents. Existing skills unchanged.", note), tone)
 		}
 		return m, nil
 	}
@@ -537,7 +549,7 @@ func (m Model) renderAddCustomModal(width, height int) string {
 	modalHint := "Press Enter to add or Esc to cancel."
 	if m.modal.editAgentID != "" {
 		modalTitle = "Edit custom agent"
-		modalHint = "Enter updates (old files stay in place). Esc cancels."
+		modalHint = "Enter updates (folder changes never move files). Esc cancels."
 	}
 	lines := make([]string, 0, innerH)
 	lines = append(lines, m.theme.title.Render(truncateWidth(modalTitle, innerW)))

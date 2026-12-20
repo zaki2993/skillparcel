@@ -348,6 +348,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.modal.kind != modalNone {
+		if _, ok := msg.(tea.KeyPressMsg); ok {
+			m.disarmQuit()
+		}
 		return m.updateModal(msg)
 	}
 
@@ -362,12 +365,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key.Matches(km, m.keys.Quit) {
 			if m.agentsDirty() && !m.quitArmed {
 				m.quitArmed = true
-				m.setStatus("Unsaved agent changes. Press q again to quit, Enter in Agents to save, or Esc to discard.", statusToneWarn)
+				m.setStatus(m.quitGuardMsg(), statusToneWarn)
 				return m, nil
 			}
 			return m, tea.Quit
 		}
-		m.quitArmed = false
+		m.disarmQuit()
 		switch {
 		case key.Matches(km, m.keys.Tab1):
 			return m.switchTab(TabDiscover)

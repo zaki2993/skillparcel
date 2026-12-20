@@ -23,7 +23,31 @@ const (
 	statusToneErr
 )
 
-const unsavedAgentsKeptMsg = "Unsaved agent changes kept. Open Agents (3) to save or discard."
+const (
+	unsavedAgentsKeptMsg = "Unsaved agent changes kept. Open Agents (3) to save or discard."
+	quitGuardPrefix      = "Unsaved agent changes. Press q again to quit"
+)
+
+func (m *Model) disarmQuit() {
+	if !m.quitArmed {
+		return
+	}
+	m.quitArmed = false
+	if strings.HasPrefix(m.status, quitGuardPrefix) {
+		m.setStatus("", statusToneMuted)
+	}
+}
+
+func (m Model) quitGuardMsg() string {
+	switch {
+	case m.firstRun:
+		return quitGuardPrefix + ", Enter in Agents to save, or Esc to reset."
+	case m.tab == TabAgents:
+		return quitGuardPrefix + ", Enter to save, or Esc to discard."
+	default:
+		return quitGuardPrefix + ", or open Agents (3) to save or discard."
+	}
+}
 
 func (m *Model) setStatus(text string, tone statusTone) {
 	m.status = text
@@ -428,23 +452,32 @@ func (m *Model) saveAgents() {
 		m.setStatus(fmt.Sprintf("✓ Saved %d %s. Browse Discover or edit Agents anytime.", count, label), statusToneOk)
 		return
 	}
-	if len(newlyAdded) > 0 && len(m.state.Skills) > 0 {
-		m.openSyncModal(newlyAdded, resolveAgentNames(m.allAgents, newlyAdded))
-		return
-	}
+	repointedNote := ""
 	if len(repointed) > 0 {
 		joined := strings.Join(repointed, ", ")
 		if repointedHasSkills {
-			m.setStatus(fmt.Sprintf("✓ Saved %d %s. Old files for %s stay in place; open Installed (2) to repair.", count, label, joined), statusToneWarn)
+			repointedNote = fmt.Sprintf("Old files for %s stay in place; open Installed (2) to repair.", joined)
 		} else {
-			m.setStatus(fmt.Sprintf("✓ Saved %d %s. Existing files for %s stay in the old folder.", count, label, joined), statusToneOk)
+			repointedNote = fmt.Sprintf("Existing files for %s stay in the old folder.", joined)
 		}
+	}
+	if len(newlyAdded) > 0 && len(m.state.Skills) > 0 {
+		m.openSyncModal(newlyAdded, resolveAgentNames(m.allAgents, newlyAdded), repointedNote)
+		return
+	}
+	if repointedNote != "" {
+		tone := statusToneOk
+		if repointedHasSkills {
+			tone = statusToneWarn
+		}
+		m.setStatus(fmt.Sprintf("✓ Saved %d %s. %s", count, label, repointedNote), tone)
 		return
 	}
 	m.setStatus(fmt.Sprintf("✓ Saved %d %s.", count, label), statusToneOk)
 }
 
 func (m *Model) applySyncToExistingSkills() {
+	note := m.modal.syncNote
 	next := cloneState(m.state)
 	if m.statePath != "" {
 		fresh, err := store.LoadState(m.statePath)
@@ -455,7 +488,7 @@ func (m *Model) applySyncToExistingSkills() {
 		if len(fresh.Skills) == 0 {
 			m.state = fresh
 			m.closeModal()
-			m.setStatus("✓ Saved agents. No saved skills remain.", statusToneOk)
+			m.setStatus(appendNote("✓ Saved agents. No saved skills remain.", note), statusToneOk)
 			return
 		}
 		next = fresh
@@ -478,10 +511,22 @@ func (m *Model) applySyncToExistingSkills() {
 	m.refreshInstalledTab()
 	skillCount := len(next.Skills)
 	m.closeModal()
-	m.setStatus(
-		fmt.Sprintf("✓ Saved agents and marked %d %s for sync.", skillCount, pluralize(skillCount, "skill", "skills")),
-		statusToneOk,
-	)
+	msg := fmt.Sprintf("✓ Saved agents and marked %d %s for sync.", skillCount, pluralize(skillCount, "skill", "skills"))
+	tone := statusToneOk
+	if note != "" {
+		msg = appendNote(msg, note)
+		if strings.Contains(note, "repair") {
+			tone = statusToneWarn
+		}
+	}
+	m.setStatus(msg, tone)
+}
+
+func appendNote(base, note string) string {
+	if note == "" {
+		return base
+	}
+	return base + " " + note
 }
 
 func (m Model) renderAgents(width, height int) string {

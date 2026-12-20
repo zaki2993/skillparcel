@@ -524,7 +524,7 @@ func TestAgentsAndModalsLayoutBounds(t *testing.T) {
 			LookPath:    lookPath,
 			InitialTab:  TabAgents,
 		})
-		syncM.openSyncModal([]string{"pi"}, []string{"Pi"})
+		syncM.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
 		assertViewBounds(t, "modal-sync", syncM, sz.w, sz.h)
 
 		// 4. Delete custom confirmation modal.
@@ -870,7 +870,7 @@ func TestSyncModalSkipsWriteWhenStateDeletedConcurrently(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi"}, []string{"Pi"})
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
 
 	if err := os.Remove(statePath); err != nil {
 		t.Fatal(err)
@@ -918,7 +918,7 @@ func TestSyncModalKeepsModalOpenOnReadError(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi"}, []string{"Pi"})
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 	if m.modal.kind != modalSyncSkills {
 		t.Fatal("sync modal should stay open when state load fails")
@@ -947,7 +947,7 @@ func TestSyncModalButtonsVisibleAt40x12AndSingleRowAt80x24(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi", "opencode", "agy"}, []string{"Pi", "OpenCode", "Antigravity CLI"})
+	m.openSyncModal([]string{"pi", "opencode", "agy"}, []string{"Pi", "OpenCode", "Antigravity CLI"}, "")
 
 	assertViewBounds(t, "sync-40x12", m, 40, 12)
 	m40, _ := updateModel(m, tea.WindowSizeMsg{Width: 40, Height: 12})
@@ -1305,13 +1305,32 @@ func TestAgentsQuitGuardAndFooterHints(t *testing.T) {
 		t.Errorf("status = %q, want quit warning", m.status)
 	}
 
-	// Pressing another key clears quitArmed so the next 'q' warns again.
+	// Pressing another key clears quitArmed and stale warning so the next 'q' warns again.
 	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	if strings.Contains(m.status, "Press q again") {
+		t.Errorf("status should clear after disarm, got %q", m.status)
+	}
 	m, cmd = updateModel(m, keyPress('q', "q", 0))
 	if cmd != nil {
 		if _, ok := cmd().(tea.QuitMsg); ok {
 			t.Fatal("'q' after another key should warn again, not quit")
 		}
+	}
+
+	// A key handled by an open modal also disarms quitArmed.
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if m.quitArmed {
+		t.Fatal("modal Esc should disarm quitArmed")
+	}
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd != nil {
+		if _, ok := cmd().(tea.QuitMsg); ok {
+			t.Fatal("'q' after modal Esc should warn again, not quit")
+		}
+	}
+	if !strings.Contains(m.status, "Enter to save, or Esc to discard") {
+		t.Errorf("Agents tab quit-guard status = %q", m.status)
 	}
 
 	// Second consecutive 'q' quits.
@@ -1412,5 +1431,23 @@ func TestRepointedCustomAgentSaveWarnsOldFilesStay(t *testing.T) {
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 	if !strings.Contains(m.status, "Old files for Cursor stay in place") || !strings.Contains(m.status, "repair") {
 		t.Errorf("status = %q, want repointed old-files warning with repair hint", m.status)
+	}
+
+	// Combined save: repoint custom agent AND add Pi with saved skills present.
+	// Closing the sync modal must preserve the repointed-folder warning.
+	anotherFolder := filepath.Join(home, ".cursor-third", "skills")
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m.modal.folderInput.SetValue(anotherFolder)
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m.agentCursor = 2 // Pi
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalSyncSkills {
+		t.Fatalf("expected sync modal on combined save, got %v", m.modal.kind)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if !strings.Contains(m.status, "Old files for Cursor stay in place") {
+		t.Errorf("combined save lost repoint warning after sync Esc: %q", m.status)
 	}
 }
