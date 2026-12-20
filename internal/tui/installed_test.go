@@ -1005,3 +1005,55 @@ func TestManagedHiddenUnselectedLinkDoesNotAffectHealth(t *testing.T) {
 		t.Errorf("Health = %q, want 1/1 (hidden unselected link should not taint label)", got)
 	}
 }
+
+func TestManagedUnownedSymlinkToOwnedCopyShowsPresent(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := makeTempSkill(t, "linked-managed", "linked-managed", "Managed link test.", nil)
+	if err := skills.Install(s, claudeDir); err != nil {
+		t.Fatal(err)
+	}
+	claudePath := filepath.Join(claudeDir, "linked-managed")
+	claudeReal, _ := filepath.EvalSymlinks(claudePath)
+	// Unowned symlink in Codex pointing directly to the Skillparcel-owned Claude copy.
+	if err := os.Symlink(claudePath, filepath.Join(sharedDir, "linked-managed")); err != nil {
+		t.Fatal(err)
+	}
+
+	st := store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "linked-managed",
+				Source: "owner/linked-managed",
+				Hash:   s.Hash,
+				Agents: []string{"codex", "claude"},
+				Owned:  []string{claudeReal},
+			},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound: true,
+		State:       st,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	if got := m.installedItems[0].Health; got != "2/2" {
+		t.Errorf("Health = %q, want 2/2", got)
+	}
+	view := m.View().Content
+	if !strings.Contains(view, "Codex ✓") || strings.Contains(view, "Codex ! link") {
+		t.Errorf("unowned symlink to owned copy should show Codex ✓:\n%s", view)
+	}
+}

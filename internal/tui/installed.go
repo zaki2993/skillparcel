@@ -209,9 +209,8 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		selected := slices.Contains(m.savedAgents, a.Command)
 		assigned := slices.Contains(rec.Agents, a.Command)
 		dest := m.resolveManagedAgentPath(a, rec)
-		owned := ownedSet[dest] || ownedSet[agents.ResolvePath(dest)]
-
 		st, cmpErr := skills.Compare(dest, rec.Hash)
+		owned := ownedSet[dest] || (st != skills.Link && ownedSet[agents.ResolvePath(dest)])
 		var rowStatus installedAgentStatus
 		var detail string
 		isEdited, isLink := false, false
@@ -1404,6 +1403,9 @@ func (m Model) renderInstalledInspector(width, height int) string {
 				continue
 			}
 			head := fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
+			if row.Status == agentStatusBlocked && row.Detail != "" {
+				head += " (" + row.Detail + ")"
+			}
 			lines = append(lines, style.Render(truncateWidth(head, innerW)))
 			if len(lines) < innerH {
 				lines = append(lines, m.theme.muted.Render(truncateWidth("  "+shortPath(m.home, row.Path), innerW)))

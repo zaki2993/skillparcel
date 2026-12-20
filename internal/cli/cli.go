@@ -276,8 +276,8 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			selected := slices.Contains(cfg.Agents, a.Command)
 			assigned := slices.Contains(r.Agents, a.Command)
 			dest := resolveManagedAgentPath(a, all, r)
-			owned := slices.Contains(r.Owned, dest) || slices.Contains(r.Owned, agents.ResolvePath(dest))
 			st, cmpErr := skills.Compare(dest, r.Hash)
+			owned := slices.Contains(r.Owned, dest) || (st != skills.Link && slices.Contains(r.Owned, agents.ResolvePath(dest)))
 			if st != skills.Missing {
 				managedReals[agents.ResolvePath(dest)] = true
 			}

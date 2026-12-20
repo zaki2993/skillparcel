@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -339,5 +340,41 @@ func TestListSymlinkedPersonalSkillsAndHidesUnselectedAgents(t *testing.T) {
 		if strings.Contains(out, unwanted) {
 			t.Errorf("list output should hide unselected agent %q:\n%s", unwanted, out)
 		}
+	}
+
+	// Managed skill with an unowned symlink pointing to the owned copy must show ✓ (not link).
+	statePath, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedDir := filepath.Join(claudeDir, "managed-link")
+	if err := os.MkdirAll(ownedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownedDir, "SKILL.md"), []byte("---\nname: managed-link\ndescription: Managed.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := skills.Read(ownedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedReal, _ := filepath.EvalSymlinks(ownedDir)
+	if err := os.Symlink(ownedDir, filepath.Join(sharedDir, "managed-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveState(statePath, store.State{
+		Skills: []store.SkillRecord{
+			{Name: "managed-link", Source: "owner/ml", Hash: ms.Hash, Agents: []string{"codex", "claude"}, Owned: []string{ownedReal}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"list"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("list exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Codex  ✓  ~/.agents/skills/managed-link") {
+		t.Errorf("managed symlink to owned copy should show ✓:\n%s", stdout.String())
 	}
 }
