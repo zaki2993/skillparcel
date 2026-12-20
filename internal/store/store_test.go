@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -113,5 +114,47 @@ func TestStateMissingAndRoundTrip(t *testing.T) {
 	got, err := LoadState(path)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("LoadState = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestSaveAndLoadCustomAgents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "skillparcel", "config.json")
+	want := Config{
+		Agents: []string{"codex", "custom:cursor"},
+		Custom: []CustomAgent{
+			{ID: "custom:cursor", Name: "Cursor", Folder: "/home/u/.cursor/skills"},
+		},
+	}
+	if err := Save(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := Load(path)
+	if err != nil || !found || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Load = %+v, %v, %v; want %+v, true, nil", got, found, err, want)
+	}
+
+	// Saving without custom agents omits the "custom" key for clean configs.
+	plain := Config{Agents: []string{"codex"}}
+	if err := Save(path, plain); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"custom"`) {
+		t.Errorf("config JSON contains custom key when empty: %s", raw)
+	}
+
+	// Legacy config JSON without "custom" loads cleanly.
+	if err := os.WriteFile(path, []byte(`{"agents":["codex","pi"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, found, err := Load(path)
+	if err != nil || !found {
+		t.Fatalf("Load legacy = %+v, %v, %v", legacy, found, err)
+	}
+	if !reflect.DeepEqual(legacy.Agents, []string{"codex", "pi"}) || len(legacy.Custom) != 0 {
+		t.Errorf("Load legacy = %+v, want agents [codex pi] and no custom", legacy)
 	}
 }

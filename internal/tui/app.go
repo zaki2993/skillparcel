@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/store"
 )
 
 const (
@@ -64,6 +67,15 @@ func normalizeTab(t Tab) Tab {
 
 // Options configures a TUI session.
 type Options struct {
+	Home         string
+	ConfigPath   string
+	StatePath    string
+	Config       store.Config
+	ConfigFound  bool
+	State        store.State
+	AllAgents    []agents.Agent
+	Detections   []agents.Detection
+	LookPath     func(string) (string, error)
 	ActiveAgents []string
 	InitialTab   Tab
 	In           io.Reader
@@ -99,17 +111,92 @@ type Model struct {
 	height       int
 	theme        theme
 	keys         keyMap
+
+	home            string
+	configPath      string
+	statePath       string
+	config          store.Config
+	savedAgents     []string
+	preservedCustom []store.CustomAgent
+	firstRun        bool
+	state           store.State
+	allAgents       []agents.Agent
+	detections      []agents.Detection
+	lookPath        func(string) (string, error)
+	selected        map[string]bool
+	agentCursor     int
+
+	status     string
+	statusTone statusTone
+	modal      modalState
 }
 
 // NewModel returns an initialized shell model from opts.
 func NewModel(opts Options) Model {
+	lookPath := opts.LookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+
+	all := slices.Clone(opts.AllAgents)
+	dets := slices.Clone(opts.Detections)
+	if len(all) == 0 && len(dets) > 0 {
+		all = make([]agents.Agent, len(dets))
+		for i, d := range dets {
+			all[i] = d.Agent
+		}
+	}
+	if len(all) > 0 && len(dets) == 0 {
+		dets = agents.Detect(all, lookPath)
+	}
+
+	hasSetupContext := opts.ConfigPath != "" || opts.ConfigFound || len(opts.Config.Agents) > 0 || len(all) > 0
+	firstRun := hasSetupContext && (!opts.ConfigFound || len(opts.Config.Agents) == 0)
+
+	selected := make(map[string]bool, len(all))
+	if firstRun {
+		for _, d := range dets {
+			if d.State == agents.Installed {
+				selected[d.Agent.Command] = true
+			}
+		}
+	} else {
+		for _, id := range opts.Config.Agents {
+			selected[id] = true
+		}
+	}
+
+	tab := normalizeTab(opts.InitialTab)
+	if firstRun {
+		tab = TabAgents
+	}
+
+	active := sanitizeAgents(opts.ActiveAgents)
+	if len(all) > 0 && !firstRun {
+		active = resolveAgentNames(all, opts.Config.Agents)
+	} else if firstRun {
+		active = nil
+	}
+
 	return Model{
-		tab:          normalizeTab(opts.InitialTab),
-		activeAgents: sanitizeAgents(opts.ActiveAgents),
-		width:        defaultWidth,
-		height:       defaultHeight,
-		theme:        newTheme(true),
-		keys:         newKeyMap(),
+		tab:             tab,
+		activeAgents:    active,
+		width:           defaultWidth,
+		height:          defaultHeight,
+		theme:           newTheme(true),
+		keys:            newKeyMap(),
+		home:            opts.Home,
+		configPath:      opts.ConfigPath,
+		statePath:       opts.StatePath,
+		config:          opts.Config,
+		savedAgents:     slices.Clone(opts.Config.Agents),
+		preservedCustom: findPreservedCustom(opts.Home, opts.Config.Custom, all),
+		firstRun:        firstRun,
+		state:           cloneState(opts.State),
+		allAgents:       all,
+		detections:      dets,
+		lookPath:        lookPath,
+		selected:        selected,
 	}
 }
 
@@ -118,28 +205,45 @@ func (m Model) Init() tea.Cmd {
 	return tea.RequestBackgroundColor
 }
 
-// Update handles resize, theme detection, and navigation key events.
+// Update handles resize, theme detection, modals, and navigation key events.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
 		m.theme = newTheme(msg.IsDark())
+		m.refreshModalTheme()
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-	case tea.KeyPressMsg:
+		return m, nil
+	}
+
+	if m.modal.kind != modalNone {
+		return m.updateModal(msg)
+	}
+
+	if km, ok := msg.(tea.KeyPressMsg); ok {
 		switch {
-		case key.Matches(msg, m.keys.Quit):
+		case key.Matches(km, m.keys.Quit):
 			return m, tea.Quit
-		case key.Matches(msg, m.keys.Tab1):
+		case key.Matches(km, m.keys.Tab1):
 			m.tab = TabDiscover
-		case key.Matches(msg, m.keys.Tab2):
+			return m, nil
+		case key.Matches(km, m.keys.Tab2):
 			m.tab = TabInstalled
-		case key.Matches(msg, m.keys.Tab3):
+			return m, nil
+		case key.Matches(km, m.keys.Tab3):
 			m.tab = TabAgents
-		case key.Matches(msg, m.keys.NextTab):
+			return m, nil
+		case key.Matches(km, m.keys.NextTab):
 			m.tab = (m.tab + 1) % tabCount
-		case key.Matches(msg, m.keys.PrevTab):
+			return m, nil
+		case key.Matches(km, m.keys.PrevTab):
 			m.tab = (m.tab + tabCount - 1) % tabCount
+			return m, nil
+		}
+		if m.tab == TabAgents {
+			return m.updateAgents(km)
 		}
 	}
 	return m, nil
@@ -178,10 +282,20 @@ func (m Model) render() string {
 
 	header := m.renderHeader(innerW)
 	footer := m.renderFooter(innerW)
+	showStatus := m.status != "" && h >= 5
 	panelH := h - 2
+	if showStatus {
+		panelH = h - 3
+	}
 	panel := m.renderPanel(innerW, panelH)
 
-	raw := lipgloss.JoinVertical(lipgloss.Left, header, panel, footer)
+	parts := []string{header, panel}
+	if showStatus {
+		parts = append(parts, m.renderStatusLine(innerW))
+	}
+	parts = append(parts, footer)
+
+	raw := lipgloss.JoinVertical(lipgloss.Left, parts...)
 	if padX == 0 {
 		return raw
 	}
@@ -190,6 +304,21 @@ func (m Model) render() string {
 		lines[i] = prefix + line
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderStatusLine(width int) string {
+	var style lipgloss.Style
+	switch m.statusTone {
+	case statusToneOk:
+		style = m.theme.statusOk
+	case statusToneWarn:
+		style = m.theme.statusWarn
+	case statusToneErr:
+		style = m.theme.statusErr
+	default:
+		style = m.theme.muted
+	}
+	return style.Render(truncateWidth(m.status, width))
 }
 
 func (m Model) renderHeader(width int) string {
@@ -289,6 +418,12 @@ func (m Model) agentsPillText() string {
 func (m Model) renderPanel(width, height int) string {
 	// Drop the frame when the terminal is too small for borders plus a body line.
 	if width < 6 || height < 3 {
+		if m.modal.kind != modalNone {
+			return m.renderModal(width, height)
+		}
+		if m.tab == TabAgents {
+			return m.renderAgents(width, height)
+		}
 		lines := m.placeholderLines(width, height)
 		return fitLines(lines, height)
 	}
@@ -300,7 +435,16 @@ func (m Model) renderPanel(width, height int) string {
 
 	contentW := max(1, width-2-2*padX)
 	contentH := max(1, height-2-2*padY)
-	body := fitLines(m.placeholderLines(contentW, contentH), contentH)
+
+	var body string
+	switch {
+	case m.modal.kind != modalNone:
+		body = m.renderModal(contentW, contentH)
+	case m.tab == TabAgents:
+		body = m.renderAgents(contentW, contentH)
+	default:
+		body = fitLines(m.placeholderLines(contentW, contentH), contentH)
+	}
 
 	// Lip Gloss v2 Width and Height include border and padding.
 	return m.theme.panel.
@@ -327,7 +471,6 @@ func (m Model) currentContent() tabContent {
 			status:  "Skill listing, sharing, repair, and removal arrive in Phase 5.",
 		}
 	case TabAgents:
-		status := "Agent detection and editing arrive in Phase 3."
 		summary := "Choose the coding agents that receive your skills."
 		if len(m.activeAgents) > 0 {
 			summary = "Active agents: " + strings.Join(m.activeAgents, ", ") + "."
@@ -336,7 +479,7 @@ func (m Model) currentContent() tabContent {
 			title:   "Agents",
 			summary: summary,
 			detail:  "Manage built-in agents and custom skill folders from one view.",
-			status:  status,
+			status:  "Use ↑↓ to move, Space to toggle, and Enter to save.",
 		}
 	default:
 		return tabContent{
@@ -385,26 +528,102 @@ func (m Model) renderFooter(width int) string {
 	}
 
 	var hints []hint
+	var fallback string
 	switch {
-	case width >= 56:
-		hints = []hint{
-			{"1-3", "tabs"},
-			{"tab", "next"},
-			{"shift+tab", "prev"},
-			{"q", "quit"},
+	case m.modal.kind == modalAddCustom:
+		if width >= 40 {
+			hints = []hint{
+				{"tab", "switch"},
+				{"enter", "add"},
+				{"esc", "cancel"},
+			}
+		} else {
+			hints = []hint{
+				{"tab", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
 		}
-	case width >= 34:
-		hints = []hint{
-			{"1-3", "tabs"},
-			{"tab", "next"},
-			{"q", "quit"},
+		fallback = "tab enter esc"
+	case m.modal.kind == modalSyncSkills:
+		if width >= 42 {
+			hints = []hint{
+				{"←→", "choose"},
+				{"enter", "confirm"},
+				{"esc", "cancel"},
+			}
+		} else {
+			hints = []hint{
+				{"←→", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
 		}
+		fallback = "←→ enter esc"
+	case m.tab == TabAgents:
+		switch {
+		case width >= 94:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"space", "toggle"},
+				{"enter", "save"},
+				{"a", "add custom"},
+				{"d", "remove custom"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 68:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"space", "toggle"},
+				{"enter", "save"},
+				{"a", "add"},
+				{"d", "del"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 40:
+			hints = []hint{
+				{"↑↓", ""},
+				{"space", ""},
+				{"enter", ""},
+				{"a/d", ""},
+				{"1-3", ""},
+				{"q", ""},
+			}
+		default:
+			hints = []hint{
+				{"space", ""},
+				{"enter", ""},
+				{"a", ""},
+				{"d", ""},
+				{"q", ""},
+			}
+		}
+		fallback = "space enter a d q"
 	default:
-		hints = []hint{
-			{"1-3", ""},
-			{"tab", ""},
-			{"q", ""},
+		switch {
+		case width >= 56:
+			hints = []hint{
+				{"1-3", "tabs"},
+				{"tab", "next"},
+				{"shift+tab", "prev"},
+				{"q", "quit"},
+			}
+		case width >= 34:
+			hints = []hint{
+				{"1-3", "tabs"},
+				{"tab", "next"},
+				{"q", "quit"},
+			}
+		default:
+			hints = []hint{
+				{"1-3", ""},
+				{"tab", ""},
+				{"q", ""},
+			}
 		}
+		fallback = "1-3 tab q"
 	}
 
 	sep := m.theme.footerSep.Render(" · ")
@@ -420,7 +639,7 @@ func (m Model) renderFooter(width int) string {
 	if lipgloss.Width(line) <= width {
 		return line
 	}
-	return m.theme.footerText.Render(truncateWidth("1-3 tab q", width))
+	return m.theme.footerText.Render(truncateWidth(fallback, width))
 }
 
 func fitLines(lines []string, height int) string {

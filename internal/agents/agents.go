@@ -9,7 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
+
+// CustomSpec describes a user-defined agent before expansion into an Agent.
+type CustomSpec struct {
+	ID     string
+	Name   string
+	Folder string
+}
 
 // Agent describes one supported agent. Paths are absolute.
 type Agent struct {
@@ -20,6 +28,7 @@ type Agent struct {
 	ConfigDir string
 	// Folders are the personal skills folders the agent reads, preferred first.
 	Folders []string
+	Custom  bool
 	Reload  string
 }
 
@@ -82,6 +91,167 @@ func Known(home string, getenv func(string) string) []Agent {
 	}
 }
 
+// All returns the built-in agents followed by valid custom agents.
+func All(home string, getenv func(string) string, specs []CustomSpec) []Agent {
+	known := Known(home, getenv)
+	seen := make([]string, 0, len(known))
+	for _, a := range known {
+		seen = append(seen, a.Command)
+	}
+	return append(known, fromCustom(home, specs, seen)...)
+}
+
+// FromCustom converts valid custom agent specs into Agent values.
+// Invalid specs and duplicates of built-in or earlier IDs are skipped.
+func FromCustom(home string, specs []CustomSpec) []Agent {
+	known := Known(home, func(string) string { return "" })
+	seen := make([]string, 0, len(known))
+	for _, a := range known {
+		seen = append(seen, a.Command)
+	}
+	return fromCustom(home, specs, seen)
+}
+
+func fromCustom(home string, specs []CustomSpec, initialIDs []string) []Agent {
+	seenIDs := make([]string, len(initialIDs))
+	copy(seenIDs, initialIDs)
+	seenSet := make(map[string]bool, len(initialIDs)+len(specs))
+	for _, id := range initialIDs {
+		seenSet[strings.ToLower(strings.TrimSpace(id))] = true
+	}
+
+	var out []Agent
+	for _, s := range specs {
+		name := strings.TrimSpace(s.Name)
+		if name == "" || hasControlChars(name) {
+			continue
+		}
+		folder, err := ExpandFolder(home, s.Folder)
+		if err != nil {
+			continue
+		}
+		id := strings.TrimSpace(s.ID)
+		if id == "" {
+			id = CustomID(name, seenIDs)
+		} else if hasControlChars(id) || seenSet[strings.ToLower(id)] {
+			continue
+		}
+		seenSet[strings.ToLower(id)] = true
+		seenIDs = append(seenIDs, id)
+		out = append(out, Agent{
+			Name:      name,
+			Command:   id,
+			ConfigDir: folder,
+			Folders:   []string{folder},
+			Custom:    true,
+			Reload:    "Restart the agent if a new skill does not appear.",
+		})
+	}
+	return out
+}
+
+// CustomID returns a unique lowercase "custom:<slug>" ID for name,
+// avoiding collisions with existing IDs.
+func CustomID(name string, existing []string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		case !lastDash && b.Len() > 0:
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		slug = "agent"
+	}
+
+	seen := make(map[string]bool, len(existing))
+	for _, id := range existing {
+		seen[strings.ToLower(strings.TrimSpace(id))] = true
+	}
+	base := "custom:" + slug
+	if !seen[base] {
+		return base
+	}
+	for n := 2; ; n++ {
+		candidate := fmt.Sprintf("%s-%d", base, n)
+		if !seen[candidate] {
+			return candidate
+		}
+	}
+}
+
+// ExpandFolder trims raw, rejects empty strings, ASCII control characters,
+// the filesystem root, home, and parents of home, expands a leading ~ or ~/
+// using home, requires an absolute path, and cleans it.
+func ExpandFolder(home, raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("folder path cannot be empty")
+	}
+	if hasControlChars(s) {
+		return "", errors.New("folder path cannot contain control characters")
+	}
+	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "~"+string(filepath.Separator)) {
+		if home == "" {
+			return "", errors.New("home folder is not set")
+		}
+		if s == "~" {
+			s = home
+		} else {
+			s = filepath.Join(home, s[2:])
+		}
+	}
+	if !filepath.IsAbs(s) {
+		return "", errors.New("folder path must be absolute or start with ~/")
+	}
+	clean := filepath.Clean(s)
+	cleanHome := ""
+	if home != "" {
+		cleanHome = filepath.Clean(home)
+	}
+	if isRootHomeOrParent(clean, cleanHome) {
+		return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
+	}
+	resolved := ResolvePath(clean)
+	resolvedHome := ""
+	if cleanHome != "" {
+		resolvedHome = ResolvePath(cleanHome)
+	}
+	if isRootHomeOrParent(resolved, resolvedHome) {
+		return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
+	}
+	return clean, nil
+}
+
+func isRootHomeOrParent(path, home string) bool {
+	if filepath.Dir(path) == path {
+		return true
+	}
+	if home == "" {
+		return false
+	}
+	if path == home {
+		return true
+	}
+	rel, err := filepath.Rel(path, home)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // Destination returns the folder where Skillparcel installs skills for a.
 // It prefers a folder that no other agent reads.
 func Destination(a Agent, all []Agent) string {
@@ -114,6 +284,12 @@ func Reads(a Agent, folder string) bool {
 		}
 	}
 	return false
+}
+
+// ResolvePath returns path with symlinks resolved. It also works when the
+// folder, or the target of a link to it, does not exist yet.
+func ResolvePath(path string) string {
+	return resolve(path)
 }
 
 // resolve returns path with symlinks resolved. It also works when the folder,
@@ -174,6 +350,26 @@ func Detect(all []Agent, lookPath func(string) (string, error)) []Detection {
 }
 
 func detect(a Agent, lookPath func(string) (string, error)) Detection {
+	if a.Custom {
+		if len(a.Folders) == 0 {
+			return Detection{a, Unknown, "no folder configured"}
+		}
+		info, err := os.Stat(a.Folders[0])
+		switch {
+		case err == nil && info.IsDir():
+			return Detection{a, Installed, "custom folder exists"}
+		case err == nil:
+			return Detection{a, Unknown, "path exists but is not a folder"}
+		case errors.Is(err, fs.ErrNotExist):
+			if _, lerr := os.Lstat(a.Folders[0]); lerr == nil {
+				return Detection{a, Unknown, "broken symbolic link"}
+			}
+			return Detection{a, Absent, "folder will be created on install"}
+		default:
+			return Detection{a, Unknown, fmt.Sprintf("cannot read %s: %v", a.Folders[0], err)}
+		}
+	}
+
 	path, err := lookPath(a.Command)
 	if err == nil {
 		return Detection{a, Installed, path}
