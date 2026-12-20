@@ -210,7 +210,8 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		assigned := slices.Contains(rec.Agents, a.Command)
 		dest := m.resolveManagedAgentPath(a, rec)
 		st, cmpErr := skills.Compare(dest, rec.Hash)
-		owned := ownedSet[dest] || (st != skills.Link && ownedSet[agents.ResolvePath(dest)])
+		destCanonical := filepath.Join(agents.ResolvePath(filepath.Dir(dest)), filepath.Base(dest))
+		owned := ownedSet[dest] || ownedSet[destCanonical]
 		var rowStatus installedAgentStatus
 		var detail string
 		isEdited, isLink := false, false

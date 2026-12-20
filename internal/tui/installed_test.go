@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1055,5 +1056,51 @@ func TestManagedUnownedSymlinkToOwnedCopyShowsPresent(t *testing.T) {
 	view := m.View().Content
 	if !strings.Contains(view, "Codex ✓") || strings.Contains(view, "Codex ! link") {
 		t.Errorf("unowned symlink to owned copy should show Codex ✓:\n%s", view)
+	}
+
+	// Replacing an actually owned copy with a symlink must still warn ! link (even under a symlinked parent dir).
+	realParent := filepath.Join(home, "dotfiles-claude")
+	if err := os.MkdirAll(filepath.Join(realParent, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symClaudeDir := filepath.Join(home, "sym-claude", "skills")
+	if err := os.MkdirAll(filepath.Dir(symClaudeDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realParent, "skills"), symClaudeDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := skills.Install(s, symClaudeDir); err != nil {
+		t.Fatal(err)
+	}
+	symOwnedReal, _ := filepath.EvalSymlinks(filepath.Join(symClaudeDir, "linked-managed"))
+	if err := os.RemoveAll(filepath.Join(symClaudeDir, "linked-managed")); err != nil {
+		t.Fatal(err)
+	}
+	// Replace owned path with symlink pointing to another owned copy.
+	if err := os.Symlink(claudePath, filepath.Join(symClaudeDir, "linked-managed")); err != nil {
+		t.Fatal(err)
+	}
+	symAgent := agents.Agent{Name: "DotClaude", Command: "custom:dot", ConfigDir: symClaudeDir, Folders: []string{symClaudeDir}, Custom: true}
+	m2 := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"claude", "custom:dot"}},
+		ConfigFound: true,
+		State: store.State{
+			Skills: []store.SkillRecord{
+				{Name: "linked-managed", Source: "owner/linked-managed", Hash: s.Hash, Agents: []string{"claude", "custom:dot"}, Owned: []string{claudeReal, symOwnedReal}},
+			},
+		},
+		AllAgents:  append(slices.Clone(all), symAgent),
+		Detections: dets,
+		LookPath:   lookPath,
+		InitialTab: TabInstalled,
+	})
+	m2, _ = updateModel(m2, tea.WindowSizeMsg{Width: 120, Height: 30})
+	if !strings.Contains(m2.View().Content, "DotClaude ! link") {
+		t.Errorf("owned copy replaced by symlink under symlinked parent should warn ! link:\n%s", m2.View().Content)
 	}
 }
