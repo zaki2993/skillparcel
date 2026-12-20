@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -514,5 +515,377 @@ func assertViewBounds(t *testing.T, label string, m Model, w, h int) {
 		if got := lipgloss.Width(line); got > w {
 			t.Errorf("%s %dx%d line %d: width = %d, want <= %d (%q)", label, w, h, i+1, got, w, line)
 		}
+	}
+}
+
+func TestAddCustomModalRejectsUnsafeAndDuplicateFolders(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	cfgDir := filepath.Dir(cfgPath)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkToCfg := filepath.Join(home, "cfg-alias")
+	if err := os.Symlink(cfgDir, linkToCfg); err != nil {
+		t.Fatal(err)
+	}
+	geminiSkills := filepath.Join(home, ".gemini", "skills")
+	linkToGemini := filepath.Join(home, "gemini-alias")
+	if err := os.Symlink(geminiSkills, linkToGemini); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		folder  string
+		wantErr string
+	}{
+		{"root", "/", "filesystem root"},
+		{"home tilde", "~", "home folder"},
+		{"parent of home", "~/..", "parent of your home folder"},
+		{"skillparcel config dir", cfgDir, "config folder"},
+		{"inside skillparcel config dir", filepath.Join(cfgDir, "skills"), "config folder"},
+		{"symlink to config dir", linkToCfg, "config folder"},
+		{"secondary built-in folder", "~/.gemini/skills", "Antigravity CLI"},
+		{"symlink to secondary built-in folder", linkToGemini, "Antigravity CLI"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewModel(Options{
+				Home:        home,
+				ConfigPath:  cfgPath,
+				StatePath:   statePath,
+				Config:      store.Config{Agents: []string{"codex"}},
+				ConfigFound: true,
+				AllAgents:   all,
+				Detections:  dets,
+				LookPath:    lookPath,
+				InitialTab:  TabAgents,
+			})
+			m, _ = updateModel(m, keyPress('a', "a", 0))
+			m.modal.nameInput.SetValue("MyAgent")
+			m.modal.folderInput.SetValue(tc.folder)
+			m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+			if m.modal.kind != modalAddCustom {
+				t.Fatalf("folder %q should be rejected", tc.folder)
+			}
+			if !strings.Contains(m.modal.errMsg, tc.wantErr) {
+				t.Errorf("errMsg = %q, want substring %q", m.modal.errMsg, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAddCustomModalClearsErrorOnEdit(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	m, _ = updateModel(m, keyPress('a', "a", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.errMsg == "" {
+		t.Fatal("expected validation error on empty submit")
+	}
+
+	// Switching focus does not edit the value, so the error stays visible.
+	m, _ = updateModel(m, keyPress(tea.KeyTab, "", 0))
+	if m.modal.errMsg == "" {
+		t.Fatal("expected validation error to remain on Tab")
+	}
+
+	// Typing into the active field clears the error immediately.
+	m, _ = updateModel(m, keyPress('~', "~", 0))
+	if m.modal.errMsg != "" {
+		t.Errorf("errMsg = %q after typing, want empty", m.modal.errMsg)
+	}
+}
+
+func TestDeleteAndReaddCustomAgentGetsFreshIDAndTriggersSync(t *testing.T) {
+	home, cfgPath, statePath, _, _, lookPath := testEnv(t)
+	oldFolder := filepath.Join(home, ".cursor", "skills")
+	newFolder := filepath.Join(home, ".cursor-new", "skills")
+	all := agents.All(home, func(string) string { return "" }, []agents.CustomSpec{
+		{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder},
+	})
+	dets := agents.Detect(all, lookPath)
+	cfg := store.Config{
+		Agents: []string{"codex", "custom:cursor"},
+		Custom: []store.CustomAgent{{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder}},
+	}
+	initState := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "alpha", Source: "owner/alpha", Agents: []string{"codex", "custom:cursor"}},
+		},
+	}
+	if err := store.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveState(statePath, initState); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		State:       initState,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	// Delete Cursor and save so it leaves savedAgents, while state.json still references custom:cursor.
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress('d', "d", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+
+	// Re-add Cursor with a new folder.
+	m, _ = updateModel(m, keyPress('a', "a", 0))
+	m.modal.nameInput.SetValue("Cursor")
+	m.modal.folderInput.SetValue(newFolder)
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalNone {
+		t.Fatalf("expected add modal to close, err=%q", m.modal.errMsg)
+	}
+	added := m.allAgents[len(m.allAgents)-1]
+	if added.Command != "custom:cursor-2" {
+		t.Fatalf("re-added ID = %q, want %q", added.Command, "custom:cursor-2")
+	}
+
+	// Saving triggers the Sync modal for the fresh ID.
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalSyncSkills {
+		t.Fatalf("modal.kind = %v, want modalSyncSkills", m.modal.kind)
+	}
+	if !reflect.DeepEqual(m.modal.syncIDs, []string{"custom:cursor-2"}) {
+		t.Errorf("syncIDs = %v, want [custom:cursor-2]", m.modal.syncIDs)
+	}
+}
+
+func TestPreservesInvalidHandEditedCustomEntryAcrossSaves(t *testing.T) {
+	home, cfgPath, statePath, _, _, lookPath := testEnv(t)
+	badEntry := store.CustomAgent{ID: "custom:broken", Name: "Broken", Folder: "relative/skills"}
+	goodEntry := store.CustomAgent{ID: "custom:cursor", Name: "Cursor", Folder: filepath.Join(home, ".cursor", "skills")}
+	cfg := store.Config{
+		Agents: []string{"codex", "custom:cursor"},
+		Custom: []store.CustomAgent{badEntry, goodEntry},
+	}
+	all := agents.All(home, func(string) string { return "" }, []agents.CustomSpec{
+		{ID: badEntry.ID, Name: badEntry.Name, Folder: badEntry.Folder},
+		{ID: goodEntry.ID, Name: goodEntry.Name, Folder: goodEntry.Folder},
+	})
+	dets := agents.Detect(all, lookPath)
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+	if len(m.preservedCustom) != 1 || m.preservedCustom[0] != badEntry {
+		t.Fatalf("preservedCustom = %+v, want [%+v]", m.preservedCustom, badEntry)
+	}
+
+	// Save without touching custom entries; badEntry must survive without duplicating goodEntry.
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	got, found, err := store.Load(cfgPath)
+	if err != nil || !found {
+		t.Fatalf("store.Load = %+v, %v, %v", got, found, err)
+	}
+	wantCustom := []store.CustomAgent{goodEntry, badEntry}
+	if !reflect.DeepEqual(got.Custom, wantCustom) {
+		t.Errorf("saved custom = %+v, want %+v", got.Custom, wantCustom)
+	}
+}
+
+func TestSyncReloadsFreshStateFromDisk(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	cfg := store.Config{Agents: []string{"codex"}}
+	initState := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "skill-a", Source: "owner/a", Agents: []string{"codex"}},
+		},
+	}
+	if err := store.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveState(statePath, initState); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		State:       initState,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	// Check Pi (index 2) and press Enter to open Sync modal.
+	m.agentCursor = 2
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalSyncSkills {
+		t.Fatalf("modal.kind = %v, want modalSyncSkills", m.modal.kind)
+	}
+
+	// Simulate a concurrent CLI write adding skill-b before the user confirms Yes.
+	diskState := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "skill-a", Source: "owner/a", Agents: []string{"codex"}},
+			{Name: "skill-b", Source: "owner/b", Agents: []string{"codex"}},
+		},
+	}
+	if err := store.SaveState(statePath, diskState); err != nil {
+		t.Fatal(err)
+	}
+
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalNone {
+		t.Fatalf("sync modal stayed open: status=%q", m.status)
+	}
+	gotState, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotState.Skills) != 2 {
+		t.Fatalf("len(Skills) = %d, want 2 (concurrent skill lost)", len(gotState.Skills))
+	}
+	if !reflect.DeepEqual(gotState.Skills[1].Agents, []string{"codex", "pi"}) {
+		t.Errorf("skill-b agents = %v, want [codex pi]", gotState.Skills[1].Agents)
+	}
+	if !strings.Contains(m.status, "marked 2 skills for sync") {
+		t.Errorf("status = %q, want 2 skills", m.status)
+	}
+}
+
+func TestSyncModalKeepsModalOpenOnReadError(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	cfg := store.Config{Agents: []string{"codex"}}
+	initState := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "skill-a", Source: "owner/a", Agents: []string{"codex"}},
+		},
+	}
+	if err := store.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte("{bad json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		State:       initState,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+	m.openSyncModal([]string{"pi"}, []string{"Pi"})
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalSyncSkills {
+		t.Fatal("sync modal should stay open when state load fails")
+	}
+	if !strings.Contains(m.status, "cannot read state") {
+		t.Errorf("status = %q, want read error", m.status)
+	}
+}
+
+func TestSyncModalButtonsVisibleAt40x12AndSingleRowAt80x24(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	state := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "alpha", Source: "owner/alpha", Agents: []string{"codex"}},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		State:       state,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+	m.openSyncModal([]string{"pi", "opencode", "agy"}, []string{"Pi", "OpenCode", "Antigravity CLI"})
+
+	assertViewBounds(t, "sync-40x12", m, 40, 12)
+	m40, _ := updateModel(m, tea.WindowSizeMsg{Width: 40, Height: 12})
+	view40 := m40.View().Content
+	if !strings.Contains(view40, "Yes") || !strings.Contains(view40, "No") {
+		t.Errorf("40x12 sync modal missing Yes/No buttons:\n%s", view40)
+	}
+
+	assertViewBounds(t, "sync-80x24", m, 80, 24)
+	m80, _ := updateModel(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	view80 := m80.View().Content
+	foundOneRow := false
+	for _, line := range strings.Split(view80, "\n") {
+		if strings.Contains(line, "Yes, include existing") && strings.Contains(line, "No, future only") {
+			foundOneRow = true
+			break
+		}
+	}
+	if !foundOneRow {
+		t.Errorf("80x24 sync modal buttons not on one row:\n%s", view80)
+	}
+}
+
+func TestInspectorWrapsLongCustomFolderWithoutTruncation(t *testing.T) {
+	home, cfgPath, statePath, _, _, lookPath := testEnv(t)
+	longFolder := filepath.Join(home, "very", "deeply", "nested", "custom", "agents", "skills", "directory", "name")
+	all := agents.All(home, func(string) string { return "" }, []agents.CustomSpec{
+		{ID: "custom:long", Name: "LongAgent", Folder: longFolder},
+	})
+	dets := agents.Detect(all, lookPath)
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	inspector := m.renderAgentInspector(38, 22)
+	if strings.Contains(inspector, "…") {
+		t.Errorf("inspector truncated long folder path:\n%s", inspector)
+	}
+	if !strings.Contains(inspector, "directory/name") {
+		t.Errorf("inspector missing end of wrapped folder path:\n%s", inspector)
 	}
 }

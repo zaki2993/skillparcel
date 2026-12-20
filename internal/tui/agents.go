@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,16 +76,32 @@ func (m *Model) submitCustomAgent() {
 		return
 	}
 	cleanFolder := filepath.Clean(folder)
+	if m.configPath != "" && isSameOrInside(cleanFolder, filepath.Dir(m.configPath)) {
+		m.modal.errMsg = "Skills folder cannot be inside Skillparcel's config folder."
+		return
+	}
 	for _, a := range m.allAgents {
-		if len(a.Folders) > 0 && filepath.Clean(a.Folders[0]) == cleanFolder {
+		if agents.Reads(a, cleanFolder) {
 			m.modal.errMsg = fmt.Sprintf("Folder already used by %s.", a.Name)
 			return
 		}
 	}
 
-	existingIDs := make([]string, 0, len(m.allAgents))
+	existingIDs := make([]string, 0, len(m.allAgents)+len(m.savedAgents)+len(m.preservedCustom)+len(m.state.Skills))
 	for _, a := range m.allAgents {
 		existingIDs = append(existingIDs, a.Command)
+	}
+	existingIDs = append(existingIDs, m.savedAgents...)
+	for _, c := range m.preservedCustom {
+		if id := strings.TrimSpace(c.ID); id != "" {
+			existingIDs = append(existingIDs, id)
+		}
+	}
+	for _, skill := range m.state.Skills {
+		existingIDs = append(existingIDs, skill.Agents...)
+		for id := range skill.Results {
+			existingIDs = append(existingIDs, id)
+		}
 	}
 	id := agents.CustomID(name, existingIDs)
 	agent := agents.Agent{
@@ -144,6 +161,7 @@ func (m *Model) saveAgents() {
 		return
 	}
 
+	customSpecs = append(customSpecs, m.preservedCustom...)
 	newCfg := store.Config{
 		Agents: selectedIDs,
 		Custom: customSpecs,
@@ -184,6 +202,14 @@ func (m *Model) saveAgents() {
 
 func (m *Model) applySyncToExistingSkills() {
 	next := cloneState(m.state)
+	if m.statePath != "" {
+		fresh, err := store.LoadState(m.statePath)
+		if err != nil {
+			m.setStatus(fmt.Sprintf("✓ Saved agents, but cannot read state: %v", err), statusToneErr)
+			return
+		}
+		next = fresh
+	}
 	for i := range next.Skills {
 		for _, id := range m.modal.syncIDs {
 			if !slices.Contains(next.Skills[i].Agents, id) {
@@ -193,7 +219,6 @@ func (m *Model) applySyncToExistingSkills() {
 	}
 	if m.statePath != "" {
 		if err := store.SaveState(m.statePath, next); err != nil {
-			m.closeModal()
 			m.setStatus(fmt.Sprintf("✓ Saved agents, but cannot update state: %v", err), statusToneErr)
 			return
 		}
@@ -421,8 +446,8 @@ func (m Model) renderAgentInspector(width, height int) string {
 			lines = append(lines, "")
 		}
 		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth(label, innerW)))
-		for _, w := range wrapWords(value, innerW) {
-			lines = append(lines, style.Render(truncateWidth(w, innerW)))
+		for _, w := range wrapWordsHard(value, innerW) {
+			lines = append(lines, style.Render(w))
 		}
 	}
 
@@ -605,4 +630,122 @@ func truncateStyledLine(s string, maxWidth int) string {
 		return s
 	}
 	return lipgloss.NewStyle().MaxWidth(maxWidth).Render(s)
+}
+
+func findPreservedCustom(home string, raw []store.CustomAgent, loaded []agents.Agent) []store.CustomAgent {
+	if len(raw) == 0 {
+		return nil
+	}
+	used := make([]bool, len(loaded))
+	var preserved []store.CustomAgent
+	for _, c := range raw {
+		name := strings.TrimSpace(c.Name)
+		expanded, err := agents.ExpandFolder(home, c.Folder)
+		if name == "" || containsControlChars(name) || err != nil {
+			preserved = append(preserved, c)
+			continue
+		}
+		id := strings.TrimSpace(c.ID)
+		matched := false
+		for i, a := range loaded {
+			if !a.Custom || used[i] || len(a.Folders) == 0 {
+				continue
+			}
+			if a.Name != name || a.Folders[0] != expanded {
+				continue
+			}
+			if id != "" && !strings.EqualFold(a.Command, id) {
+				continue
+			}
+			used[i] = true
+			matched = true
+			break
+		}
+		if !matched {
+			preserved = append(preserved, c)
+		}
+	}
+	return preserved
+}
+
+func isSameOrInside(target, base string) bool {
+	if isRelInside(filepath.Clean(target), filepath.Clean(base)) {
+		return true
+	}
+	return isRelInside(resolvePath(filepath.Clean(target), 40), resolvePath(filepath.Clean(base), 40))
+}
+
+func isRelInside(target, base string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func resolvePath(path string, depth int) string {
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	if depth == 0 {
+		return path
+	}
+	if target, err := os.Readlink(path); err == nil {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(resolvePath(filepath.Dir(path), depth-1), target)
+		}
+		return resolvePath(filepath.Clean(target), depth-1)
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(resolvePath(parent, depth-1), filepath.Base(path))
+}
+
+func wrapWordsHard(text string, maxWidth int) []string {
+	if maxWidth <= 0 {
+		return []string{""}
+	}
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	var lines []string
+	cur := ""
+	flush := func() {
+		if cur != "" {
+			lines = append(lines, cur)
+			cur = ""
+		}
+	}
+	for _, word := range words {
+		if lipgloss.Width(word) <= maxWidth {
+			if cur == "" {
+				cur = word
+			} else if lipgloss.Width(cur+" "+word) <= maxWidth {
+				cur += " " + word
+			} else {
+				lines = append(lines, cur)
+				cur = word
+			}
+			continue
+		}
+		flush()
+		var chunk strings.Builder
+		w := 0
+		for _, r := range word {
+			rw := lipgloss.Width(string(r))
+			if w > 0 && w+rw > maxWidth {
+				lines = append(lines, chunk.String())
+				chunk.Reset()
+				w = 0
+			}
+			chunk.WriteRune(r)
+			w += rw
+		}
+		cur = chunk.String()
+	}
+	flush()
+	return lines
 }

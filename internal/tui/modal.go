@@ -114,9 +114,17 @@ func (m Model) updateAddCustomModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	if m.modal.focusField == 0 {
+		before := m.modal.nameInput.Value()
 		m.modal.nameInput, cmd = m.modal.nameInput.Update(msg)
+		if m.modal.nameInput.Value() != before {
+			m.modal.errMsg = ""
+		}
 	} else {
+		before := m.modal.folderInput.Value()
 		m.modal.folderInput, cmd = m.modal.folderInput.Update(msg)
+		if m.modal.folderInput.Value() != before {
+			m.modal.errMsg = ""
+		}
 	}
 	return m, cmd
 }
@@ -264,6 +272,29 @@ func (m Model) renderSyncModal(width, height int) string {
 		pronoun,
 	)
 
+	yesLabel := "Yes, include existing"
+	noLabel := "No, future only"
+	if innerW < 44 {
+		yesLabel = "Yes"
+		noLabel = "No"
+	}
+	yesStyle, noStyle := m.theme.btnInactive, m.theme.btnInactive
+	if m.modal.syncChoice == 0 {
+		yesStyle = m.theme.btnActive
+	} else {
+		noStyle = m.theme.btnActive
+	}
+	buttonsRow := yesStyle.Render(yesLabel) + "  " + noStyle.Render(noLabel)
+	var btnLines []string
+	if lipgloss.Width(buttonsRow) <= innerW {
+		btnLines = []string{buttonsRow}
+	} else {
+		btnLines = []string{
+			yesStyle.Render(truncateWidth(yesLabel, max(1, innerW-2))),
+			noStyle.Render(truncateWidth(noLabel, max(1, innerW-2))),
+		}
+	}
+
 	lines := make([]string, 0, innerH)
 	lines = append(lines, m.theme.title.Render(truncateWidth("Sync existing skills?", innerW)))
 	if innerH >= 6 {
@@ -272,32 +303,22 @@ func (m Model) renderSyncModal(width, height int) string {
 	if innerH >= 8 {
 		lines = append(lines, "")
 	}
-	for _, wrapped := range wrapWords(prompt, innerW) {
+
+	reserveBottom := len(btnLines)
+	if innerH >= 7 && len(lines)+1+reserveBottom < innerH {
+		reserveBottom++
+	}
+	maxPromptLines := max(0, innerH-len(lines)-reserveBottom)
+	for i, wrapped := range wrapWords(prompt, innerW) {
+		if i >= maxPromptLines {
+			break
+		}
 		lines = append(lines, m.theme.body.Render(truncateWidth(wrapped, innerW)))
 	}
-	if innerH >= 7 {
+	if innerH >= 7 && len(lines)+len(btnLines) < innerH {
 		lines = append(lines, "")
 	}
-
-	yesLabel := "Yes, include existing skills"
-	noLabel := "No, future installs only"
-	if innerW < 54 {
-		yesLabel = "Yes, include"
-		noLabel = "No, skip"
-	}
-	yesStyle, noStyle := m.theme.btnInactive, m.theme.btnInactive
-	if m.modal.syncChoice == 0 {
-		yesStyle = m.theme.btnActive
-	} else {
-		noStyle = m.theme.btnActive
-	}
-	buttons := yesStyle.Render(yesLabel) + "  " + noStyle.Render(noLabel)
-	if lipgloss.Width(buttons) <= innerW {
-		lines = append(lines, buttons)
-	} else {
-		lines = append(lines, yesStyle.Render(truncateWidth(yesLabel, max(1, innerW-2))))
-		lines = append(lines, noStyle.Render(truncateWidth(noLabel, max(1, innerW-2))))
-	}
+	lines = append(lines, btnLines...)
 
 	body := fitLines(lines, min(len(lines), innerH))
 	if !hasBorder {

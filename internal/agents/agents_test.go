@@ -244,8 +244,15 @@ func TestExpandFolder(t *testing.T) {
 	}{
 		{"~/.cursor/skills", home, filepath.FromSlash("/home/u/.cursor/skills"), false},
 		{"  ~/a/../b/skills/  ", home, filepath.FromSlash("/home/u/b/skills"), false},
-		{"~", home, home, false},
 		{"/opt/skills/", home, filepath.FromSlash("/opt/skills"), false},
+		{"/home/user2/skills", home, filepath.FromSlash("/home/user2/skills"), false},
+		{"/home/u/..foo", home, filepath.FromSlash("/home/u/..foo"), false},
+		{"/", home, "", true},
+		{"/", "", "", true},
+		{"~", home, "", true},
+		{"~/..", home, "", true},
+		{"/home", home, "", true},
+		{"/home/u", home, "", true},
 		{"", home, "", true},
 		{"   ", home, "", true},
 		{"relative/skills", home, "", true},
@@ -311,11 +318,16 @@ func TestDetectCustomAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	missingDir := filepath.Join(home, "missing")
+	brokenLink := filepath.Join(home, "broken-link")
+	if err := os.Symlink(filepath.Join(home, "does-not-exist"), brokenLink); err != nil {
+		t.Fatal(err)
+	}
 
 	specs := []CustomSpec{
 		{ID: "custom:exists", Name: "Exists", Folder: existingDir},
 		{ID: "custom:missing", Name: "Missing", Folder: missingDir},
 		{ID: "custom:file", Name: "File", Folder: notADir},
+		{ID: "custom:broken", Name: "Broken", Folder: brokenLink},
 	}
 	lookPathCalled := false
 	lookPath := func(string) (string, error) {
@@ -335,6 +347,7 @@ func TestDetectCustomAgents(t *testing.T) {
 		{"Exists", Installed, "custom folder exists"},
 		{"Missing", Absent, "folder will be created on install"},
 		{"File", Unknown, "path exists but is not a folder"},
+		{"Broken", Unknown, "broken symbolic link"},
 	}
 	for i, w := range want {
 		if dets[i].Agent.Name != w.name || dets[i].State != w.state || dets[i].Detail != w.detail {

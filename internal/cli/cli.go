@@ -46,8 +46,9 @@ Flags:
 const agentsHelpText = `Usage:
   skillparcel agents
 
-Show detected coding agents, their skills folders, and saved choices.
-This command only reads disk state and creates no files.
+Open the interactive Agents tab in a terminal, or print a read-only summary
+of detected coding agents, their skills folders, and saved choices when run
+without a terminal.
 
   ✓ installed   ✗ not installed   ? may be installed, see the note
 `

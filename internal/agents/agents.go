@@ -186,8 +186,9 @@ func CustomID(name string, existing []string) string {
 	}
 }
 
-// ExpandFolder trims raw, rejects empty strings and ASCII control characters,
-// expands a leading ~ or ~/ using home, requires an absolute path, and cleans it.
+// ExpandFolder trims raw, rejects empty strings, ASCII control characters,
+// the filesystem root, home, and parents of home, expands a leading ~ or ~/
+// using home, requires an absolute path, and cleans it.
 func ExpandFolder(home, raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -209,7 +210,20 @@ func ExpandFolder(home, raw string) (string, error) {
 	if !filepath.IsAbs(s) {
 		return "", errors.New("folder path must be absolute or start with ~/")
 	}
-	return filepath.Clean(s), nil
+	clean := filepath.Clean(s)
+	if filepath.Dir(clean) == clean {
+		return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
+	}
+	if home != "" {
+		cleanHome := filepath.Clean(home)
+		if clean == cleanHome {
+			return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
+		}
+		if rel, err := filepath.Rel(clean, cleanHome); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
+		}
+	}
+	return clean, nil
 }
 
 func hasControlChars(s string) bool {
@@ -324,6 +338,9 @@ func detect(a Agent, lookPath func(string) (string, error)) Detection {
 		case err == nil:
 			return Detection{a, Unknown, "path exists but is not a folder"}
 		case errors.Is(err, fs.ErrNotExist):
+			if _, lerr := os.Lstat(a.Folders[0]); lerr == nil {
+				return Detection{a, Unknown, "broken symbolic link"}
+			}
 			return Detection{a, Absent, "folder will be created on install"}
 		default:
 			return Detection{a, Unknown, fmt.Sprintf("cannot read %s: %v", a.Folders[0], err)}

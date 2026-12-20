@@ -112,18 +112,19 @@ type Model struct {
 	theme        theme
 	keys         keyMap
 
-	home        string
-	configPath  string
-	statePath   string
-	config      store.Config
-	savedAgents []string
-	firstRun    bool
-	state       store.State
-	allAgents   []agents.Agent
-	detections  []agents.Detection
-	lookPath    func(string) (string, error)
-	selected    map[string]bool
-	agentCursor int
+	home            string
+	configPath      string
+	statePath       string
+	config          store.Config
+	savedAgents     []string
+	preservedCustom []store.CustomAgent
+	firstRun        bool
+	state           store.State
+	allAgents       []agents.Agent
+	detections      []agents.Detection
+	lookPath        func(string) (string, error)
+	selected        map[string]bool
+	agentCursor     int
 
 	status     string
 	statusTone statusTone
@@ -178,23 +179,24 @@ func NewModel(opts Options) Model {
 	}
 
 	return Model{
-		tab:          tab,
-		activeAgents: active,
-		width:        defaultWidth,
-		height:       defaultHeight,
-		theme:        newTheme(true),
-		keys:         newKeyMap(),
-		home:         opts.Home,
-		configPath:   opts.ConfigPath,
-		statePath:    opts.StatePath,
-		config:       opts.Config,
-		savedAgents:  slices.Clone(opts.Config.Agents),
-		firstRun:     firstRun,
-		state:        cloneState(opts.State),
-		allAgents:    all,
-		detections:   dets,
-		lookPath:     lookPath,
-		selected:     selected,
+		tab:             tab,
+		activeAgents:    active,
+		width:           defaultWidth,
+		height:          defaultHeight,
+		theme:           newTheme(true),
+		keys:            newKeyMap(),
+		home:            opts.Home,
+		configPath:      opts.ConfigPath,
+		statePath:       opts.StatePath,
+		config:          opts.Config,
+		savedAgents:     slices.Clone(opts.Config.Agents),
+		preservedCustom: findPreservedCustom(opts.Home, opts.Config.Custom, all),
+		firstRun:        firstRun,
+		state:           cloneState(opts.State),
+		allAgents:       all,
+		detections:      dets,
+		lookPath:        lookPath,
+		selected:        selected,
 	}
 }
 
