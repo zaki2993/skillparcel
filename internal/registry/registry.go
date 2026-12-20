@@ -30,6 +30,7 @@ const (
 	defaultSearchLimit   = 20
 	maxSearchBytes       = 4 << 20
 	frontmatterBatchSize = 6
+	maxFrontmatterScan   = 200
 )
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
@@ -192,6 +193,10 @@ func findMatchingSkill(ctx context.Context, repo github.Repo, ref string, files 
 		}
 		return cmp.Compare(a, b)
 	})
+
+	if len(ordered) > maxFrontmatterScan {
+		ordered = ordered[:maxFrontmatterScan]
+	}
 
 	type fmResult struct {
 		path string

@@ -74,10 +74,10 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ### Phase 2: 1,000-skill catalog pipeline and live search
 
-- [ ] Build `cmd/build-catalog` to pull the top 500–1,000+ skills from `skills.sh/api/skills/all-time/{page}` plus official repositories (`anthropics/skills`, `vercel-labs/agent-skills`, `supabase/agent-skills`).
-- [ ] Enrich each entry with GitHub repo stars, exact GitHub URL, plain description from `SKILL.md`, install count, and deterministic categories (`Frontend`, `Backend`, `Testing`, `DevOps`, `Design`, `Security`, `AI`, `Docs`, `General`).
-- [ ] Generate and embed compressed `internal/catalog/catalog.json.gz` (fast offline load) and add a scheduled GitHub Actions workflow to refresh it cleanly.
-- [ ] Implement `internal/catalog` filtering (category + keyword + sort by Stars / Installs / Name) and `internal/registry` live `skills.sh/api/search` client with on-demand GitHub star and `SKILL.md` description lookup.
+- [x] Build `cmd/build-catalog` to pull the top 500–1,000+ skills from `skills.sh/api/skills/all-time/{page}` plus official repositories (`anthropics/skills`, `vercel-labs/agent-skills`, `supabase/agent-skills`).
+- [x] Enrich each entry with GitHub repo stars, exact GitHub URL, plain description from `SKILL.md`, install count, and deterministic categories (`Frontend`, `Backend`, `Testing`, `DevOps`, `Design`, `Security`, `AI`, `Docs`, `General`).
+- [x] Generate and embed compressed `internal/catalog/catalog.json.gz` (fast offline load) and add a scheduled GitHub Actions workflow to refresh it cleanly.
+- [x] Implement `internal/catalog` filtering (category + keyword + sort by Stars / Installs / Name) and `internal/registry` live `skills.sh/api/search` client with on-demand GitHub star and `SKILL.md` description lookup.
 
 **Try it.** Load the catalog offline in unit tests (verify >= 500 valid entries with stars, links, descriptions, and categories) and run a live query for an unlisted skill.
 
