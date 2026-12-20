@@ -158,3 +158,42 @@ func TestSaveAndLoadCustomAgents(t *testing.T) {
 		t.Errorf("Load legacy = %+v, want agents [codex pi] and no custom", legacy)
 	}
 }
+
+func TestStateDependsRoundTripAndOmitEmpty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "skillparcel", "state.json")
+	withDeps := State{Skills: []SkillRecord{{
+		Name:    "phase-loop",
+		Source:  "owner/repo",
+		Hash:    "h1",
+		Agents:  []string{"codex"},
+		Owned:   []string{"/home/u/.agents/skills/phase-loop"},
+		Results: map[string]Result{"codex": {Path: "/home/u/.agents/skills/phase-loop", Installed: true}},
+		Depends: []string{"council", "full-stop"},
+	}}}
+	if err := SaveState(path, withDeps); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadState(path)
+	if err != nil || !reflect.DeepEqual(got, withDeps) {
+		t.Fatalf("LoadState = %+v, %v; want %+v", got, err, withDeps)
+	}
+
+	withoutDeps := State{Skills: []SkillRecord{{
+		Name:    "solo",
+		Source:  "owner/repo",
+		Hash:    "h2",
+		Agents:  []string{"codex"},
+		Owned:   []string{"/home/u/.agents/skills/solo"},
+		Results: map[string]Result{"codex": {Path: "/home/u/.agents/skills/solo", Installed: true}},
+	}}}
+	if err := SaveState(path, withoutDeps); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"depends"`) {
+		t.Errorf("state JSON contains depends key when empty: %s", raw)
+	}
+}

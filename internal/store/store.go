@@ -89,6 +89,8 @@ type SkillRecord struct {
 	Owned []string `json:"owned"`
 	// Results holds the last install result for each agent.
 	Results map[string]Result `json:"results"`
+	// Depends lists normalized names of skills this skill depends on.
+	Depends []string `json:"depends,omitempty"`
 }
 
 // Result is the outcome of an install for one agent.

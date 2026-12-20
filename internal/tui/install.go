@@ -24,9 +24,13 @@ const installPrepareTimeout = 2 * time.Minute
 
 // PreparedSkill is a downloaded and validated skill ready for install preview.
 type PreparedSkill struct {
-	Item     DiscoverItem
-	Skill    *skills.Skill
-	ShortSHA string
+	Item        DiscoverItem
+	Skill       *skills.Skill
+	ShortSHA    string
+	IsDep       bool
+	RequiredBy  []string
+	MissingDeps []skills.MissingDep
+	DepCapped   bool
 }
 
 type installPreparedMsg struct {
@@ -48,6 +52,7 @@ type installPreviewEntry struct {
 	Prepared PreparedSkill
 	Scripts  int
 	Targets  []installPreviewTarget
+	Selected bool // Always true for requested skills; opt-in toggle for dependencies.
 }
 
 func skillExistsFunc(name string) func(folder string) bool {
@@ -157,15 +162,18 @@ func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill,
 			return nil, err
 		}
 
+		seedDirs := make([]string, 0, len(g.items))
+		seedPos := make(map[string]int, len(g.items))
 		for _, itemIdx := range g.items {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			item := items[itemIdx]
 			var skill *skills.Skill
-			var relPath string
+			var targetDir, relPath string
 			if strings.TrimSpace(item.Path) != "" {
-				targetDir, cleanRel, err := resolveSafeRepoDir(dest, realRoot, item.Path)
+				var cleanRel string
+				targetDir, cleanRel, err = resolveSafeRepoDir(dest, realRoot, item.Path)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", item.Name, err)
 				}
@@ -175,7 +183,8 @@ func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill,
 				}
 				relPath = cleanRel
 			} else {
-				targetDir, cleanRel, err := findSkillInRepo(dest, realRoot, item.SkillID, item.Name)
+				var cleanRel string
+				targetDir, cleanRel, err = findSkillInRepo(dest, realRoot, item.SkillID, item.Name)
 				if err != nil {
 					return nil, fmt.Errorf("%s in %s: %w", item.Name, g.repo, err)
 				}
@@ -192,9 +201,86 @@ func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill,
 				Skill:    skill,
 				ShortSHA: shortSHA(sha),
 			}
+			seedDirs = append(seedDirs, targetDir)
+			seedPos[strings.ToLower(skill.Name)] = itemIdx
+		}
+
+		depGraph := skills.ResolveRepoDeps(dest, seedDirs, catalog.IgnoredSkillPath)
+		for lowName, deps := range depGraph.DepsBySkill {
+			if idx, ok := seedPos[lowName]; ok && prepared[idx].Skill != nil {
+				prepared[idx].Skill.Depends = mergeDepNames(prepared[idx].Skill.Depends, deps)
+			}
+		}
+		for _, miss := range depGraph.Missing {
+			if idx, ok := seedPos[strings.ToLower(miss.RequiredBy)]; ok {
+				prepared[idx].MissingDeps = append(prepared[idx].MissingDeps, miss)
+			}
+		}
+		if depGraph.Capped && len(g.items) > 0 {
+			prepared[g.items[0]].DepCapped = true
+		}
+
+		for _, dep := range depGraph.Resolved {
+			depSkill, derr := skills.ReadSource(dep.Dir)
+			if derr != nil {
+				for _, reqBy := range dep.RequiredBy {
+					if idx, ok := seedPos[strings.ToLower(reqBy)]; ok {
+						prepared[idx].MissingDeps = append(prepared[idx].MissingDeps, skills.MissingDep{
+							Name:       dep.Name,
+							Raw:        dep.RelPath + " (invalid SKILL.md)",
+							Source:     "frontmatter",
+							RequiredBy: reqBy,
+						})
+					}
+				}
+				continue
+			}
+			depSkill.Source = g.repo.Tree(sha, dep.RelPath)
+			depSkill.Revision = sha
+			if deps, ok := depGraph.DepsBySkill[strings.ToLower(dep.Name)]; ok {
+				depSkill.Depends = mergeDepNames(depSkill.Depends, deps)
+			}
+			if deps, ok := depGraph.DepsBySkill[strings.ToLower(depSkill.Name)]; ok {
+				depSkill.Depends = mergeDepNames(depSkill.Depends, deps)
+			}
+			depItem := DiscoverItem{
+				Key:         catalogKey(g.repo.String(), dep.RelPath),
+				Name:        depSkill.Name,
+				Repo:        g.repo.String(),
+				Path:        dep.RelPath,
+				Description: depSkill.Description,
+			}
+			prepared = append(prepared, PreparedSkill{
+				Item:       depItem,
+				Skill:      depSkill,
+				ShortSHA:   shortSHA(sha),
+				IsDep:      true,
+				RequiredBy: slices.Clone(dep.RequiredBy),
+			})
 		}
 	}
 	return prepared, nil
+}
+
+func mergeDepNames(a, b []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, n := range list {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			low := strings.ToLower(n)
+			if seen[low] {
+				continue
+			}
+			seen[low] = true
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func resolveSafeRepoDir(repoRoot, realRoot, rawPath string) (targetDir, cleanRel string, err error) {
@@ -473,6 +559,9 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 		targets := skills.Targets(selected, m.allAgents, skillExistsFunc(p.Skill.Name))
 		var blockReason string
 		if seenNames[p.Skill.Name] {
+			if p.IsDep {
+				continue
+			}
 			blockReason = fmt.Sprintf("Duplicate skill %q in this install batch. Skipped.", p.Skill.Name)
 		} else {
 			seenNames[p.Skill.Name] = true
@@ -486,12 +575,16 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 			}
 		}
 
+		allPresent := len(targets) > 0
 		previewTargets := make([]installPreviewTarget, 0, len(targets))
 		for _, t := range targets {
 			st, reason := skills.Check(p.Skill, t.Folder)
 			if blockReason != "" {
 				st = skills.Blocked
 				reason = blockReason
+			}
+			if st != skills.Present {
+				allPresent = false
 			}
 			previewTargets = append(previewTargets, installPreviewTarget{
 				Folder: t.Folder,
@@ -502,10 +595,15 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 				Reason: reason,
 			})
 		}
+		// Skip dependencies that are already installed and unchanged for every selected agent.
+		if p.IsDep && allPresent {
+			continue
+		}
 		entries = append(entries, installPreviewEntry{
 			Prepared: p,
 			Scripts:  countScripts(p.Skill),
 			Targets:  previewTargets,
+			Selected: !p.IsDep,
 		})
 	}
 	return entries
@@ -546,6 +644,9 @@ func (m *Model) confirmInstall() {
 	var skipNotes []string
 
 	for _, entry := range entries {
+		if !entry.Selected {
+			continue
+		}
 		s := entry.Prepared.Skill
 		if s == nil {
 			continue
@@ -572,6 +673,7 @@ func (m *Model) confirmInstall() {
 				}
 				rec.Owned = nil
 				rec.Results = nil
+				rec.Depends = nil
 			}
 		} else {
 			rec = store.SkillRecord{Name: s.Name}
@@ -580,6 +682,7 @@ func (m *Model) confirmInstall() {
 		rec.Source = s.Source
 		rec.Hash = s.Hash
 		rec.Revision = s.Revision
+		rec.Depends = mergeDepNames(rec.Depends, s.Depends)
 		for _, id := range selectedIDs {
 			if !slices.Contains(rec.Agents, id) {
 				rec.Agents = append(rec.Agents, id)

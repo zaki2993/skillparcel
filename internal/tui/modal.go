@@ -55,13 +55,15 @@ type modalState struct {
 	installEntries []installPreviewEntry
 	installChoice  int // 0 = Install (default), 1 = Cancel
 	previewScroll  int
+	depCursor      int // Index among optional dependency entries in installEntries.
 
 	// Share confirmation modal state.
-	shareItem    installedSkillItem
-	shareSkill   *skills.Skill
-	shareTargets []installPreviewTarget
-	shareChoice  int // 0 = Share (default), 1 = Cancel
-	shareScroll  int
+	shareItem        installedSkillItem
+	shareSkill       *skills.Skill
+	shareTargets     []installPreviewTarget
+	shareMissingDeps []string
+	shareChoice      int // 0 = Share (default), 1 = Cancel
+	shareScroll      int
 
 	// Repair confirmation modal state.
 	repairPlan   repairPlan
@@ -150,17 +152,19 @@ func (m *Model) openInstallPreviewModal(entries []installPreviewEntry) {
 		installEntries: entries,
 		installChoice:  0, // Default to Install.
 		previewScroll:  0,
+		depCursor:      0,
 	}
 }
 
-func (m *Model) openShareModal(item installedSkillItem, s *skills.Skill, targets []installPreviewTarget) {
+func (m *Model) openShareModal(item installedSkillItem, s *skills.Skill, targets []installPreviewTarget, missingDeps []string) {
 	m.modal = modalState{
-		kind:         modalShareConfirm,
-		shareItem:    item,
-		shareSkill:   s,
-		shareTargets: targets,
-		shareChoice:  0, // Default to Share.
-		shareScroll:  0,
+		kind:             modalShareConfirm,
+		shareItem:        item,
+		shareSkill:       s,
+		shareTargets:     targets,
+		shareMissingDeps: missingDeps,
+		shareChoice:      0, // Default to Share.
+		shareScroll:      0,
 	}
 }
 
@@ -326,11 +330,69 @@ func (m Model) updateInstallLoadingModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) installDepIndices() []int {
+	var out []int
+	for i, e := range m.modal.installEntries {
+		if e.Prepared.IsDep {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (m *Model) keepInstallDepVisible() {
+	deps := m.installDepIndices()
+	if len(deps) == 0 {
+		return
+	}
+	if m.modal.depCursor < 0 {
+		m.modal.depCursor = 0
+	}
+	if m.modal.depCursor >= len(deps) {
+		m.modal.depCursor = len(deps) - 1
+	}
+	targetIdx := deps[m.modal.depCursor]
+	contentW, contentH := m.panelContentSize()
+	lay := computeChoiceModalLayout(contentW, contentH, 76)
+	_, depLines := m.installPreviewLinesWithOffsets(lay.innerW)
+	lineIdx, ok := depLines[targetIdx]
+	if !ok {
+		return
+	}
+	headerLines := 1
+	if lay.innerH >= 6 {
+		headerLines++
+	}
+	if lay.innerH >= 9 {
+		headerLines++
+	}
+	btnLines := m.choiceButtonLines(lay.innerW, "Install", "Cancel", m.modal.installChoice)
+	reserveBottom := len(btnLines)
+	if lay.innerH >= 7 && headerLines+1+reserveBottom < lay.innerH {
+		reserveBottom++
+	}
+	avail := max(1, lay.innerH-headerLines-reserveBottom)
+	winH := avail
+	if avail >= 3 {
+		winH = max(1, avail-1)
+	}
+	if lineIdx < m.modal.previewScroll {
+		m.modal.previewScroll = lineIdx
+	} else if lineIdx >= m.modal.previewScroll+winH {
+		m.modal.previewScroll = lineIdx - winH + 1
+	}
+	maxScroll := m.currentModalMaxScroll()
+	if m.modal.previewScroll > maxScroll {
+		m.modal.previewScroll = maxScroll
+	}
+}
+
 func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
+	depIndices := m.installDepIndices()
 	switch {
 	case key.Matches(km, m.keys.ForceQ):
 		return m, tea.Quit
@@ -341,11 +403,31 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
 		m.modal.installChoice = 1 - m.modal.installChoice
 		return m, nil
+	case key.Matches(km, m.keys.Toggle):
+		if len(depIndices) > 0 && m.modal.depCursor >= 0 && m.modal.depCursor < len(depIndices) {
+			idx := depIndices[m.modal.depCursor]
+			m.modal.installEntries[idx].Selected = !m.modal.installEntries[idx].Selected
+		}
+		return m, nil
 	case key.Matches(km, m.keys.Up):
-		m.scrollModal(&m.modal.previewScroll, -1)
+		if len(depIndices) > 0 {
+			if m.modal.depCursor > 0 {
+				m.modal.depCursor--
+			}
+			m.keepInstallDepVisible()
+		} else {
+			m.scrollModal(&m.modal.previewScroll, -1)
+		}
 		return m, nil
 	case key.Matches(km, m.keys.Down):
-		m.scrollModal(&m.modal.previewScroll, 1)
+		if len(depIndices) > 0 {
+			if m.modal.depCursor < len(depIndices)-1 {
+				m.modal.depCursor++
+			}
+			m.keepInstallDepVisible()
+		} else {
+			m.scrollModal(&m.modal.previewScroll, 1)
+		}
 		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.previewScroll, -5)
@@ -958,33 +1040,20 @@ func (m *Model) scrollModal(offset *int, delta int) {
 }
 
 func (m Model) installPreviewLines(innerW int) []string {
+	lines, _ := m.installPreviewLinesWithOffsets(innerW)
+	return lines
+}
+
+func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int) {
 	var content []string
-	for ei, entry := range m.modal.installEntries {
-		s := entry.Prepared.Skill
-		if s == nil {
-			continue
-		}
-		if ei > 0 {
-			content = append(content, "")
-		}
-		head := s.Name
-		meta := fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files"))
-		content = append(content, m.theme.bodyBold.Render(truncateWidth(head+"  "+meta, innerW)))
+	depLines := make(map[int]int)
+	depIndices := m.installDepIndices()
+	focusedEntryIdx := -1
+	if len(depIndices) > 0 && m.modal.depCursor >= 0 && m.modal.depCursor < len(depIndices) {
+		focusedEntryIdx = depIndices[m.modal.depCursor]
+	}
 
-		srcLine := entry.Prepared.Item.Repo
-		if entry.Prepared.ShortSHA != "" {
-			srcLine += " @ " + entry.Prepared.ShortSHA
-		}
-		if srcLine != "" {
-			content = append(content, m.theme.muted.Render(truncateWidth(srcLine, innerW)))
-		}
-		if entry.Scripts > 0 {
-			warn := fmt.Sprintf("! Contains %d script %s (never executed by Skillparcel)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
-			for _, w := range wrapWords(warn, innerW) {
-				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-			}
-		}
-
+	renderTargets := func(entry installPreviewEntry) {
 		for _, t := range entry.Targets {
 			agentNames := make([]string, len(t.Agents))
 			for i, a := range t.Agents {
@@ -1017,14 +1086,117 @@ func (m Model) installPreviewLines(innerW int) []string {
 			}
 		}
 	}
-	return content
+
+	renderedPrimary := 0
+	for _, entry := range m.modal.installEntries {
+		if entry.Prepared.IsDep {
+			continue
+		}
+		s := entry.Prepared.Skill
+		if s == nil {
+			continue
+		}
+		if renderedPrimary > 0 {
+			content = append(content, "")
+		}
+		renderedPrimary++
+		head := s.Name
+		meta := fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files"))
+		content = append(content, m.theme.bodyBold.Render(truncateWidth(head+"  "+meta, innerW)))
+
+		srcLine := entry.Prepared.Item.Repo
+		if entry.Prepared.ShortSHA != "" {
+			srcLine += " @ " + entry.Prepared.ShortSHA
+		}
+		if srcLine != "" {
+			content = append(content, m.theme.muted.Render(truncateWidth(srcLine, innerW)))
+		}
+		if entry.Scripts > 0 {
+			warn := fmt.Sprintf("! Contains %d script %s (never executed by Skillparcel)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
+			for _, w := range wrapWords(warn, innerW) {
+				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+			}
+		}
+		renderTargets(entry)
+		for _, miss := range entry.Prepared.MissingDeps {
+			label := miss.Name
+			if label == "" {
+				label = miss.Raw
+			}
+			note := fmt.Sprintf("! Unresolved dependency: %s (not fetched automatically)", label)
+			for _, w := range wrapWords(note, innerW) {
+				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+			}
+		}
+		if entry.Prepared.DepCapped {
+			note := fmt.Sprintf("! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps)
+			for _, w := range wrapWords(note, innerW) {
+				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+			}
+		}
+	}
+
+	if len(depIndices) > 0 {
+		if len(content) > 0 {
+			content = append(content, "")
+		}
+		content = append(content, m.theme.sectionLabel.Render(truncateWidth("Dependencies (optional — Space toggles)", innerW)))
+		for _, idx := range depIndices {
+			entry := m.modal.installEntries[idx]
+			s := entry.Prepared.Skill
+			if s == nil {
+				continue
+			}
+			depLines[idx] = len(content)
+			pointer := "  "
+			if idx == focusedEntryIdx {
+				pointer = "▸ "
+			}
+			box := "[ ]"
+			if entry.Selected {
+				box = "[x]"
+			}
+			meta := fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files"))
+			row := fmt.Sprintf("%s%s %s  %s", pointer, box, s.Name, meta)
+			rowStyle := m.theme.bodyBold
+			if idx == focusedEntryIdx {
+				rowStyle = m.theme.accent
+			}
+			content = append(content, rowStyle.Render(truncateWidth(row, innerW)))
+			if len(entry.Prepared.RequiredBy) > 0 {
+				why := "    needed by " + strings.Join(entry.Prepared.RequiredBy, ", ")
+				content = append(content, m.theme.muted.Render(truncateWidth(why, innerW)))
+			}
+			if entry.Scripts > 0 {
+				warn := fmt.Sprintf("    ! Contains %d script %s (never executed)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
+				for _, w := range wrapWords(warn, innerW) {
+					content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+				}
+			}
+			renderTargets(entry)
+		}
+	}
+	return content, depLines
 }
 
 func (m Model) renderInstallPreviewModal(width, height int) string {
 	lay := computeChoiceModalLayout(width, height, 76)
 	content := m.installPreviewLines(lay.innerW)
-	count := len(m.modal.installEntries)
-	title := fmt.Sprintf("Install %d %s?", count, pluralize(count, "skill", "skills"))
+	primary := 0
+	selectedDeps := 0
+	for _, e := range m.modal.installEntries {
+		if e.Prepared.IsDep {
+			if e.Selected {
+				selectedDeps++
+			}
+		} else {
+			primary++
+		}
+	}
+	title := fmt.Sprintf("Install %d %s?", primary, pluralize(primary, "skill", "skills"))
+	if selectedDeps > 0 {
+		title = fmt.Sprintf("Install %d %s + %d %s?", primary, pluralize(primary, "skill", "skills"), selectedDeps, pluralize(selectedDeps, "dep", "deps"))
+	}
 	return m.renderScrollableChoiceModal(
 		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
 		title, content, m.modal.previewScroll,
@@ -1043,6 +1215,12 @@ func (m Model) shareConfirmLines(innerW int) []string {
 		note := "Your original personal copy stays untouched and unowned."
 		for _, w := range wrapWords(note, innerW) {
 			content = append(content, m.theme.muted.Render(truncateWidth(w, innerW)))
+		}
+	}
+	if len(m.modal.shareMissingDeps) > 0 {
+		warn := "! Missing dependencies: " + strings.Join(m.modal.shareMissingDeps, ", ")
+		for _, w := range wrapWords(warn, innerW) {
+			content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
 		}
 	}
 	content = append(content, "")
@@ -1135,6 +1313,17 @@ func (m Model) renderRepairConfirmModal(width, height int) string {
 func (m Model) removeConfirmLines(innerW int) []string {
 	plan := m.modal.removePlan
 	var content []string
+	if len(plan.Dependents) > 0 {
+		warn := fmt.Sprintf("! Required by installed %s: %s", pluralize(len(plan.Dependents), "skill", "skills"), strings.Join(plan.Dependents, ", "))
+		for _, w := range wrapWords(warn, innerW) {
+			content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+		}
+		note := fmt.Sprintf("  Removing %s does not remove %s.", plan.Name, pluralize(len(plan.Dependents), "that skill", "those skills"))
+		for _, w := range wrapWords(note, innerW) {
+			content = append(content, m.theme.muted.Render(truncateWidth(w, innerW)))
+		}
+		content = append(content, "")
+	}
 	if len(plan.Removable) > 0 {
 		content = append(content, m.theme.statusWarn.Render(truncateWidth(
 			fmt.Sprintf("Will remove %d unchanged owned %s:", len(plan.Removable), pluralize(len(plan.Removable), "copy", "copies")),

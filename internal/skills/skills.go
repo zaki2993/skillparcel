@@ -37,8 +37,9 @@ type File struct {
 type Skill struct {
 	Name        string
 	Description string
-	Source      string // Absolute path of the folder, or a GitHub URL.
-	Revision    string // Commit of a GitHub source. Empty for a folder.
+	Source      string   // Absolute path of the folder, or a GitHub URL.
+	Revision    string   // Commit of a GitHub source. Empty for a folder.
+	Depends     []string // Normalized dependency names declared in SKILL.md.
 	Files       []File
 	Hash        string // SHA-256 of Files.
 }
@@ -124,6 +125,7 @@ func readSkill(dir string, requireFolderMatch bool) (*Skill, error) {
 		Name:        header.Name,
 		Description: strings.TrimSpace(header.Description),
 		Source:      source,
+		Depends:     DeclaredDepNames(header.Name, skillMD.Data),
 		Files:       files,
 		Hash:        hash(files),
 	}, nil
