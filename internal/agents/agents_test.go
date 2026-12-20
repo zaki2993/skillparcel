@@ -274,6 +274,28 @@ func TestExpandFolder(t *testing.T) {
 	}
 }
 
+func TestExpandFolderRejectsSymlinksToRootOrHome(t *testing.T) {
+	home := t.TempDir()
+	homeLink := filepath.Join(home, "homelink")
+	if err := os.Symlink(home, homeLink); err != nil {
+		t.Fatal(err)
+	}
+	rootLink := filepath.Join(home, "rootlink")
+	if err := os.Symlink(string(filepath.Separator), rootLink); err != nil {
+		t.Fatal(err)
+	}
+	parentLink := filepath.Join(home, "parentlink")
+	if err := os.Symlink(filepath.Dir(home), parentLink); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, raw := range []string{"~/homelink", "~/rootlink", "~/parentlink"} {
+		if got, err := ExpandFolder(home, raw); err == nil {
+			t.Errorf("ExpandFolder(%q, %q) = %q, want error", home, raw, got)
+		}
+	}
+}
+
 func TestFromCustomAndAll(t *testing.T) {
 	home := filepath.FromSlash("/home/u")
 	specs := []CustomSpec{

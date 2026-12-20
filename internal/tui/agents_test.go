@@ -543,6 +543,7 @@ func TestAddCustomModalRejectsUnsafeAndDuplicateFolders(t *testing.T) {
 		{"home tilde", "~", "home folder"},
 		{"parent of home", "~/..", "parent of your home folder"},
 		{"skillparcel config dir", cfgDir, "config folder"},
+		{"parent of skillparcel config dir", filepath.Dir(cfgDir), "config folder"},
 		{"inside skillparcel config dir", filepath.Join(cfgDir, "skills"), "config folder"},
 		{"symlink to config dir", linkToCfg, "config folder"},
 		{"secondary built-in folder", "~/.gemini/skills", "Antigravity CLI"},
@@ -778,6 +779,54 @@ func TestSyncReloadsFreshStateFromDisk(t *testing.T) {
 	}
 	if !strings.Contains(m.status, "marked 2 skills for sync") {
 		t.Errorf("status = %q, want 2 skills", m.status)
+	}
+}
+
+func TestSyncModalSkipsWriteWhenStateDeletedConcurrently(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	cfg := store.Config{Agents: []string{"codex"}}
+	initState := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "skill-a", Source: "owner/a", Agents: []string{"codex"}},
+		},
+	}
+	if err := store.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveState(statePath, initState); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		State:       initState,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+	m.openSyncModal([]string{"pi"}, []string{"Pi"})
+
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalNone {
+		t.Fatalf("sync modal stayed open: status=%q", m.status)
+	}
+	if m.status != "✓ Saved agents. No saved skills remain." {
+		t.Errorf("status = %q, want %q", m.status, "✓ Saved agents. No saved skills remain.")
+	}
+	if len(m.state.Skills) != 0 {
+		t.Errorf("m.state.Skills = %+v, want empty", m.state.Skills)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Errorf("state.json should not be re-created, stat err = %v", err)
 	}
 }
 

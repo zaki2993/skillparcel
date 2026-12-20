@@ -211,19 +211,36 @@ func ExpandFolder(home, raw string) (string, error) {
 		return "", errors.New("folder path must be absolute or start with ~/")
 	}
 	clean := filepath.Clean(s)
-	if filepath.Dir(clean) == clean {
+	cleanHome := ""
+	if home != "" {
+		cleanHome = filepath.Clean(home)
+	}
+	if isRootHomeOrParent(clean, cleanHome) {
 		return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
 	}
-	if home != "" {
-		cleanHome := filepath.Clean(home)
-		if clean == cleanHome {
-			return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
-		}
-		if rel, err := filepath.Rel(clean, cleanHome); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
-		}
+	resolved := ResolvePath(clean)
+	resolvedHome := ""
+	if cleanHome != "" {
+		resolvedHome = ResolvePath(cleanHome)
+	}
+	if isRootHomeOrParent(resolved, resolvedHome) {
+		return "", errors.New("skills folder cannot be the filesystem root, your home folder, or a parent of your home folder")
 	}
 	return clean, nil
+}
+
+func isRootHomeOrParent(path, home string) bool {
+	if filepath.Dir(path) == path {
+		return true
+	}
+	if home == "" {
+		return false
+	}
+	if path == home {
+		return true
+	}
+	rel, err := filepath.Rel(path, home)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func hasControlChars(s string) bool {
@@ -267,6 +284,12 @@ func Reads(a Agent, folder string) bool {
 		}
 	}
 	return false
+}
+
+// ResolvePath returns path with symlinks resolved. It also works when the
+// folder, or the target of a link to it, does not exist yet.
+func ResolvePath(path string) string {
+	return resolve(path)
 }
 
 // resolve returns path with symlinks resolved. It also works when the folder,

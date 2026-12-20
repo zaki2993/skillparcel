@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,9 +75,12 @@ func (m *Model) submitCustomAgent() {
 		return
 	}
 	cleanFolder := filepath.Clean(folder)
-	if m.configPath != "" && isSameOrInside(cleanFolder, filepath.Dir(m.configPath)) {
-		m.modal.errMsg = "Skills folder cannot be inside Skillparcel's config folder."
-		return
+	if m.configPath != "" {
+		cfgDir := filepath.Dir(m.configPath)
+		if isSameOrInside(cleanFolder, cfgDir) || isSameOrInside(cfgDir, cleanFolder) {
+			m.modal.errMsg = "Skills folder cannot contain or be inside Skillparcel's config folder."
+			return
+		}
 	}
 	for _, a := range m.allAgents {
 		if agents.Reads(a, cleanFolder) {
@@ -206,6 +208,12 @@ func (m *Model) applySyncToExistingSkills() {
 		fresh, err := store.LoadState(m.statePath)
 		if err != nil {
 			m.setStatus(fmt.Sprintf("✓ Saved agents, but cannot read state: %v", err), statusToneErr)
+			return
+		}
+		if len(fresh.Skills) == 0 {
+			m.state = fresh
+			m.closeModal()
+			m.setStatus("✓ Saved agents. No saved skills remain.", statusToneOk)
 			return
 		}
 		next = fresh
@@ -672,7 +680,7 @@ func isSameOrInside(target, base string) bool {
 	if isRelInside(filepath.Clean(target), filepath.Clean(base)) {
 		return true
 	}
-	return isRelInside(resolvePath(filepath.Clean(target), 40), resolvePath(filepath.Clean(base), 40))
+	return isRelInside(agents.ResolvePath(target), agents.ResolvePath(base))
 }
 
 func isRelInside(target, base string) bool {
@@ -681,26 +689,6 @@ func isRelInside(target, base string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-func resolvePath(path string, depth int) string {
-	if r, err := filepath.EvalSymlinks(path); err == nil {
-		return r
-	}
-	if depth == 0 {
-		return path
-	}
-	if target, err := os.Readlink(path); err == nil {
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(resolvePath(filepath.Dir(path), depth-1), target)
-		}
-		return resolvePath(filepath.Clean(target), depth-1)
-	}
-	parent := filepath.Dir(path)
-	if parent == path {
-		return path
-	}
-	return filepath.Join(resolvePath(parent, depth-1), filepath.Base(path))
 }
 
 func wrapWordsHard(text string, maxWidth int) []string {
