@@ -97,7 +97,6 @@ type Model struct {
 	activeAgents []string
 	width        int
 	height       int
-	hasDark      bool
 	theme        theme
 	keys         keyMap
 }
@@ -109,7 +108,6 @@ func NewModel(opts Options) Model {
 		activeAgents: sanitizeAgents(opts.ActiveAgents),
 		width:        defaultWidth,
 		height:       defaultHeight,
-		hasDark:      true,
 		theme:        newTheme(true),
 		keys:         newKeyMap(),
 	}
@@ -124,8 +122,7 @@ func (m Model) Init() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
-		m.hasDark = msg.IsDark()
-		m.theme = newTheme(m.hasDark)
+		m.theme = newTheme(msg.IsDark())
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height

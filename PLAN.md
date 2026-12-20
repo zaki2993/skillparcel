@@ -65,10 +65,10 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ### Phase 1: Cleanup and v2 foundation
 
-- [ ] Close legacy `phase-14-my-skills` work and start clean from `main`.
-- [ ] Delete the legacy `huh` prompt layer in `internal/cli` and the old 15-entry `internal/catalog`, and remove `charm.land/huh/v2` from `go.mod`.
-- [ ] Keep and verify all tests in `internal/agents`, `internal/skills`, `internal/github`, and `internal/store`.
-- [ ] Create the clean `internal/tui` shell (`app.go`, `theme.go`, `keys.go`) with header bar, 3 tabs (`Discover`, `Installed`, `Agents`), muted Lip Gloss theme, and bottom keybar, plus a thin `internal/cli` command router.
+- [x] Close legacy `phase-14-my-skills` work and start clean from `main`.
+- [x] Delete the legacy `huh` prompt layer in `internal/cli` and the old 15-entry `internal/catalog`, and remove `charm.land/huh/v2` from `go.mod`.
+- [x] Keep and verify all tests in `internal/agents`, `internal/skills`, `internal/github`, and `internal/store`.
+- [x] Create the clean `internal/tui` shell (`app.go`, `theme.go`, `keys.go`) with header bar, 3 tabs (`Discover`, `Installed`, `Agents`), muted Lip Gloss theme, and bottom keybar, plus a thin `internal/cli` command router.
 
 **Try it.** Run `skillparcel` in an isolated home. Switch tabs with `1`/`2`/`3` and `Tab`, resize between 80 and 140 columns, and quit cleanly with `q`.
 

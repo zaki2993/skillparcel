@@ -45,8 +45,11 @@ func TestRun(t *testing.T) {
 		{"list bad flag", []string{"list", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
 		{"add deferred", []string{"add"}, 1, "", "v2 Phases 5-6"},
 		{"add with source deferred", []string{"add", "owner/repo"}, 1, "", "v2 Phases 5-6"},
+		{"add bad flag", []string{"add", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
 		{"remove deferred", []string{"remove", "demo"}, 1, "", "v2 Phases 5-6"},
+		{"remove bad flag", []string{"remove", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
 		{"sync deferred", []string{"sync"}, 1, "", "v2 Phases 5-6"},
+		{"sync bad flag", []string{"sync", "-z"}, 2, "", "flag provided but not defined: -z"},
 	}
 
 	for _, tt := range tests {
