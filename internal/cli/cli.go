@@ -102,7 +102,14 @@ func runDeferred(cmd string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	if errors.Is(fs.Parse(args), flag.ErrHelp) {
-		fmt.Fprintf(stdout, "Usage: skillparcel %s\nThis command is planned for v2 Phases 5-6.\n", cmd)
+		usage := cmd
+		switch cmd {
+		case "add":
+			usage = "add <source>"
+		case "remove":
+			usage = "remove <name>"
+		}
+		fmt.Fprintf(stdout, "Usage: skillparcel %s\nThis command is planned for v2 Phases 5-6.\n", usage)
 		return 0
 	}
 	fmt.Fprintf(stderr, "skillparcel: %q will be wired in v2 Phases 5-6.\n", cmd)

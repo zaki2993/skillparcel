@@ -93,12 +93,13 @@ func TestRunReadOnlyCommandsCreateNoFiles(t *testing.T) {
 
 func TestDeferredCommandsHelp(t *testing.T) {
 	tests := []struct {
-		name string
-		args []string
+		name      string
+		args      []string
+		wantUsage string
 	}{
-		{"add --help", []string{"add", "--help"}},
-		{"remove -h", []string{"remove", "-h"}},
-		{"sync --help", []string{"sync", "--help"}},
+		{"add --help", []string{"add", "--help"}, "Usage: skillparcel add <source>\n"},
+		{"remove -h", []string{"remove", "-h"}, "Usage: skillparcel remove <name>\n"},
+		{"sync --help", []string{"sync", "--help"}, "Usage: skillparcel sync\n"},
 	}
 
 	for _, tt := range tests {
@@ -110,8 +111,8 @@ func TestDeferredCommandsHelp(t *testing.T) {
 			if code != 0 {
 				t.Errorf("exit code = %d, want 0", code)
 			}
-			if stdout.Len() == 0 {
-				t.Error("stdout is empty, want help text")
+			if !strings.HasPrefix(stdout.String(), tt.wantUsage) {
+				t.Errorf("stdout = %q, want prefix %q", stdout.String(), tt.wantUsage)
 			}
 			if !strings.Contains(stdout.String(), "v2 Phases 5-6") {
 				t.Errorf("stdout = %q, want it to mention v2 Phases 5-6", stdout.String())
