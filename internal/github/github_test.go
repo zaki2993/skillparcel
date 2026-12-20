@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -186,7 +187,8 @@ func TestResolveAndDownload(t *testing.T) {
 
 	for code, want := range map[int]string{
 		http.StatusNotFound:            "no public repository o/r",
-		http.StatusForbidden:           "60 requests per hour",
+		http.StatusForbidden:           "GitHub refused access to o/r",
+		http.StatusTooManyRequests:     "60 requests per hour without a token",
 		http.StatusConflict:            "has no commits",
 		http.StatusInternalServerError: "GitHub answered 500",
 	} {
@@ -194,5 +196,277 @@ func TestResolveAndDownload(t *testing.T) {
 		if _, err := Resolve(ctx, repo); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("status %d: err = %v, want %q", code, err, want)
 		}
+	}
+}
+
+func TestGitHubTokenHeader(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Write([]byte(sha))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	t.Setenv("GITHUB_TOKEN", "")
+	if _, err := Resolve(context.Background(), Repo{"o", "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "" {
+		t.Errorf("Authorization with empty token = %q, want empty", gotAuth)
+	}
+
+	t.Setenv("GITHUB_TOKEN", "secret-token")
+	if _, err := Resolve(context.Background(), Repo{"o", "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer secret-token" {
+		t.Errorf("Authorization with token = %q, want %q", gotAuth, "Bearer secret-token")
+	}
+}
+
+func TestUnauthorizedTokenRetry(t *testing.T) {
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		auths = append(auths, auth)
+		if auth != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(sha))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	t.Setenv("GITHUB_TOKEN", "stale-token")
+	got, err := Resolve(context.Background(), Repo{"o", "r"})
+	if err != nil || got != sha {
+		t.Fatalf("Resolve after 401 retry = %q, %v; want %q, nil", got, err, sha)
+	}
+	if len(auths) != 2 || auths[0] != "Bearer stale-token" || auths[1] != "" {
+		t.Errorf("Authorization headers = %q, want [\"Bearer stale-token\" \"\"]", auths)
+	}
+}
+
+func TestRateLimitErrorMessages(t *testing.T) {
+	var (
+		status  int
+		headers map[string]string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for k, v := range headers {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	rateLimitedCases := []struct {
+		name    string
+		status  int
+		headers map[string]string
+	}{
+		{"429", http.StatusTooManyRequests, nil},
+		{"403 remaining 0", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}},
+		{"403 retry-after", http.StatusForbidden, map[string]string{"Retry-After": "60"}},
+	}
+	for _, tc := range rateLimitedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, headers = tc.status, tc.headers
+			t.Setenv("GITHUB_TOKEN", "")
+			_, err := Resolve(context.Background(), Repo{"o", "r"})
+			if err == nil || !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "60 requests per hour without a token, try again later") {
+				t.Errorf("anon: err = %v", err)
+			}
+
+			t.Setenv("GITHUB_TOKEN", "valid-token")
+			_, err = Resolve(context.Background(), Repo{"o", "r"})
+			if err == nil || !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "check GITHUB_TOKEN quota or permissions") {
+				t.Errorf("auth: err = %v", err)
+			}
+		})
+	}
+
+	t.Run("plain 403", func(t *testing.T) {
+		status, headers = http.StatusForbidden, nil
+		t.Setenv("GITHUB_TOKEN", "")
+		_, err := Resolve(context.Background(), Repo{"o", "r"})
+		if err == nil {
+			t.Fatal("expected error for plain 403")
+		}
+		if errors.Is(err, ErrRateLimited) {
+			t.Errorf("plain 403 wrapped ErrRateLimited: %v", err)
+		}
+		if !strings.Contains(err.Error(), "GitHub refused access to o/r") {
+			t.Errorf("plain 403 err = %v", err)
+		}
+	})
+}
+
+func TestSafeRejectsControlChars(t *testing.T) {
+	for _, bad := range []string{"a\nb", "a\rb", "a\tb", "a\x00b", "a\x1fb", "a\x7fb"} {
+		if safe(bad) {
+			t.Errorf("safe(%q) = true, want false", bad)
+		}
+	}
+	if !safe("skills/my-skill/SKILL.md") {
+		t.Error("safe rejected valid path")
+	}
+}
+
+func TestRepoTreeEscapesRef(t *testing.T) {
+	r := Repo{Owner: "o", Name: "r"}
+	got := r.Tree("feat/a#b?c", "skills/my skill")
+	want := "https://github.com/o/r/tree/feat/a%23b%3Fc/skills/my%20skill"
+	if got != want {
+		t.Errorf("Tree = %q, want %q", got, want)
+	}
+	if root := r.Tree("feat/a#b?c", "."); root != "https://github.com/o/r" {
+		t.Errorf("Tree(.) = %q, want repo URL", root)
+	}
+}
+
+func TestFetchRepoMeta(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/Owner/Repo" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{
+			"owner": {"login": "Owner"},
+			"name": "Repo",
+			"default_branch": "main",
+			"stargazers_count": 4200,
+			"description": "  Great skills  ",
+			"license": {"spdx_id": "MIT"},
+			"topics": ["ai", "agents"]
+		}`))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	meta, err := FetchRepoMeta(context.Background(), Repo{"Owner", "Repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Owner != "Owner" || meta.Name != "Repo" || meta.DefaultBranch != "main" ||
+		meta.Stars != 4200 || meta.Description != "Great skills" || meta.License != "MIT" ||
+		strings.Join(meta.Topics, ",") != "ai,agents" {
+		t.Errorf("unexpected meta: %+v", meta)
+	}
+}
+
+func TestFetchRepoMetaSkipsNoAssertionLicense(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"owner":{"login":"o"},"name":"r","default_branch":"main","license":{"spdx_id":"NOASSERTION"}}`))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	meta, err := FetchRepoMeta(context.Background(), Repo{"o", "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.License != "" {
+		t.Errorf("License = %q, want empty for NOASSERTION", meta.License)
+	}
+}
+
+func TestFindSkillFiles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/o/r/git/trees/release/v1" || r.URL.RawQuery != "recursive=1" {
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{
+			"truncated": true,
+			"tree": [
+				{"path": "skills/zeta/SKILL.md", "type": "blob"},
+				{"path": "SKILL.md", "type": "blob"},
+				{"path": "skills/alpha/SKILL.md", "type": "blob"},
+				{"path": "skills/dir/SKILL.md", "type": "tree"},
+				{"path": "skills/readme/README.md", "type": "blob"},
+				{"path": "../escape/SKILL.md", "type": "blob"},
+				{"path": "a\\b/SKILL.md", "type": "blob"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	got, truncated, err := FindSkillFiles(context.Background(), Repo{"o", "r"}, "release/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated {
+		t.Error("FindSkillFiles truncated = false, want true")
+	}
+	want := "SKILL.md skills/alpha/SKILL.md skills/zeta/SKILL.md"
+	if strings.Join(got, " ") != want {
+		t.Errorf("FindSkillFiles = %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
+func TestFetchRawFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/o/r/main/skills/my%20skill/SKILL.md":
+			w.Write([]byte("---\nname: demo\ndescription: hi\n---\n"))
+		case "/o/r/main/big/SKILL.md":
+			w.Write(bytes.Repeat([]byte("a"), maxRawFile+1))
+		case "/o/r/main/missing/SKILL.md":
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected raw path: %s", r.URL.EscapedPath())
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	old := RawBaseURL
+	RawBaseURL = srv.URL
+	t.Cleanup(func() { RawBaseURL = old })
+
+	ctx := context.Background()
+	repo := Repo{"o", "r"}
+
+	data, err := FetchRawFile(ctx, repo, "main", "skills/my skill/SKILL.md")
+	if err != nil || !strings.Contains(string(data), "name: demo") {
+		t.Errorf("FetchRawFile valid = %q, %v", data, err)
+	}
+	if _, err := FetchRawFile(ctx, repo, "main", "big/SKILL.md"); err == nil || !strings.Contains(err.Error(), "256 KB") {
+		t.Errorf("FetchRawFile big = %v, want size limit error", err)
+	}
+	if _, err := FetchRawFile(ctx, repo, "main", "missing/SKILL.md"); err == nil {
+		t.Error("FetchRawFile missing succeeded, want error")
+	}
+	for _, bad := range []string{"", "../secret", "/etc/passwd", `a\b`} {
+		if _, err := FetchRawFile(ctx, repo, "main", bad); err == nil {
+			t.Errorf("FetchRawFile(%q) succeeded, want unsafe path error", bad)
+		}
+	}
+	if _, err := FetchRawFile(ctx, repo, "../main", "SKILL.md"); err == nil {
+		t.Error("FetchRawFile with unsafe ref succeeded, want error")
 	}
 }

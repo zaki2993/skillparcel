@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +18,10 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrRateLimited reports that GitHub rejected a request due to rate limiting
+// (HTTP 429, or HTTP 403 with rate-limit headers).
+var ErrRateLimited = errors.New("GitHub rate limited")
 
 // BaseURL is the GitHub API address. Tests replace it.
 var BaseURL = "https://api.github.com"
@@ -55,11 +58,7 @@ func (r Repo) Tree(ref, p string) string {
 	if p == "." {
 		return r.URL()
 	}
-	parts := strings.Split(p, "/")
-	for i, part := range parts {
-		parts[i] = url.PathEscape(part)
-	}
-	return r.URL() + "/tree/" + ref + "/" + strings.Join(parts, "/")
+	return r.URL() + "/tree/" + escapeSlashPath(ref) + "/" + escapeSlashPath(p)
 }
 
 // Parse returns the repository in arg, which is owner/repo or the
@@ -116,17 +115,40 @@ func Download(ctx context.Context, r Repo, sha, dest string) error {
 }
 
 // get sends a GET request for the repository path p and checks the status.
+// If GITHUB_TOKEN is set and GitHub returns 401 Unauthorized, it retries once
+// without the Authorization header so a stale token never breaks public reads.
 func get(ctx context.Context, r Repo, p, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/repos/"+r.Owner+"/"+r.Name+p, nil)
+	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	do := func(useAuth bool) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/repos/"+r.Owner+"/"+r.Name+p, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", accept)
+		req.Header.Set("User-Agent", "skillparcel")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		if useAuth && token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("cannot reach GitHub: %w", err)
+		}
+		return resp, nil
+	}
+
+	usedAuth := token != ""
+	resp, err := do(usedAuth)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", "skillparcel")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("cannot reach GitHub: %w", err)
+	if resp.StatusCode == http.StatusUnauthorized && usedAuth {
+		resp.Body.Close()
+		usedAuth = false
+		resp, err = do(false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if resp.StatusCode == http.StatusOK {
 		return resp, nil
@@ -137,11 +159,23 @@ func get(ctx context.Context, r Repo, p, accept string) (*http.Response, error) 
 		return nil, fmt.Errorf("GitHub has no public repository %s", r)
 	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return nil, fmt.Errorf("the repository %s has no commits", r)
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		return nil, errors.New("GitHub refused the request. It allows 60 requests per hour without an account, so try again later")
+	case http.StatusTooManyRequests:
+		return nil, rateLimitError(usedAuth)
+	case http.StatusForbidden:
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" {
+			return nil, rateLimitError(usedAuth)
+		}
+		return nil, fmt.Errorf("GitHub refused access to %s (%s)", r, resp.Status)
 	default:
 		return nil, fmt.Errorf("GitHub answered %s", resp.Status)
 	}
+}
+
+func rateLimitError(usedToken bool) error {
+	if usedToken {
+		return fmt.Errorf("%w: check GITHUB_TOKEN quota or permissions", ErrRateLimited)
+	}
+	return fmt.Errorf("%w: GitHub allows 60 requests per hour without a token, try again later", ErrRateLimited)
 }
 
 // extract writes the archive into dest. GitHub puts every entry under one
@@ -269,6 +303,11 @@ func safe(rel string) bool {
 	if rel == "" {
 		return true
 	}
-	return !strings.ContainsAny(rel, "\\\x00") && !path.IsAbs(rel) && path.Clean(rel) == rel &&
+	for _, r := range rel {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return !strings.ContainsRune(rel, '\\') && !path.IsAbs(rel) && path.Clean(rel) == rel &&
 		rel != ".." && !strings.HasPrefix(rel, "../")
 }

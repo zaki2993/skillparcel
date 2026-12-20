@@ -456,3 +456,26 @@ func TestFind(t *testing.T) {
 		t.Errorf("limit: found = %+v", found)
 	}
 }
+
+func TestParseFrontmatter(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		wantName string
+		wantDesc string
+	}{
+		{"valid", "---\nname:  my-skill  \ndescription:  Helps with Go. \n---\n# Body\n", "my-skill", "Helps with Go."},
+		{"crlf", "---\r\nname: demo\r\ndescription: Line one.\r\n---\r\n", "demo", "Line one."},
+		{"no header", "# Just markdown\n", "", ""},
+		{"unclosed", "---\nname: demo\n", "", ""},
+		{"invalid yaml", "---\nname: [\n---\n", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotName, gotDesc := ParseFrontmatter([]byte(tt.input))
+			if gotName != tt.wantName || gotDesc != tt.wantDesc {
+				t.Errorf("ParseFrontmatter() = (%q, %q), want (%q, %q)", gotName, gotDesc, tt.wantName, tt.wantDesc)
+			}
+		})
+	}
+}
