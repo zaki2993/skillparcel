@@ -521,7 +521,7 @@ func TestDiscoverDirectRepoInput(t *testing.T) {
 		})
 	}
 
-	// Error case shows warning cleanly.
+	// Explicit GitHub URL error case shows warning cleanly without live-search fallback.
 	m := NewModel(Options{
 		InitialTab:     TabDiscover,
 		Catalog:        sampleDiscoverCatalog(),
@@ -530,11 +530,360 @@ func TestDiscoverDirectRepoInput(t *testing.T) {
 			return nil, errors.New("not found")
 		},
 	})
-	m.searchInput.SetValue("missing/repo")
+	m.searchInput.SetValue("https://github.com/missing/repo")
 	cmd := m.onDiscoverQueryChanged()
 	m, _ = updateModel(m, cmd())
 	if !strings.Contains(m.status, "Cannot load missing/repo") {
 		t.Fatalf("expected repo error status, got %q", m.status)
+	}
+}
+
+func TestDiscoverDirectRepoIgnoresCategoryFilterAndNotesCap(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+		RepoBrowseFn: func(_ context.Context, repo github.Repo) ([]DiscoverItem, error) {
+			items := make([]DiscoverItem, maxRepoBrowseSkills)
+			for i := range items {
+				items[i] = DiscoverItem{
+					Key:         repoKey(repo.String(), "skills/be-"+string(rune('a'+i%26))),
+					Name:        "backend-skill",
+					Repo:        repo.String(),
+					SkillID:     "backend-skill",
+					Path:        "skills/backend-skill",
+					GitHubURL:   repo.Tree("main", "skills/backend-skill"),
+					Description: "Backend-only repo skill.",
+					Categories:  []string{"Backend"},
+					Origin:      "github",
+					Enriched:    true,
+				}
+			}
+			return items, nil
+		},
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	// Switch category chip to Frontend.
+	m, _ = updateModel(m, keyPress(tea.KeyRight, "", 0))
+	if m.activeDiscoverCategory() != "Frontend" {
+		t.Fatalf("category = %q, want Frontend", m.activeDiscoverCategory())
+	}
+
+	m.searchInput.SetValue("acme/backend-pack")
+	cmd := m.onDiscoverQueryChanged()
+	m, _ = updateModel(m, cmd())
+	if len(m.discoverItems) != maxRepoBrowseSkills {
+		t.Fatalf("got %d items with Frontend active, want %d repo items", len(m.discoverItems), maxRepoBrowseSkills)
+	}
+	summary := m.renderDiscoverSummary(100)
+	if !strings.Contains(summary, "acme/backend-pack") || strings.Contains(summary, "Frontend") {
+		t.Fatalf("summary = %q, want acme/backend-pack instead of Frontend", summary)
+	}
+	if !strings.Contains(m.status, "Showing first 50 skills from acme/backend-pack.") {
+		t.Fatalf("expected 50-skill cap status note, got %q", m.status)
+	}
+}
+
+func TestDiscoverShortSlashQueryFallsBackToLiveSearch(t *testing.T) {
+	var searched atomic.Int32
+	var gotQuery string
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+		RepoBrowseFn: func(_ context.Context, _ github.Repo) ([]DiscoverItem, error) {
+			return nil, errors.New("404 not found")
+		},
+		SearchFn: func(_ context.Context, query string, _ int) ([]registry.Result, error) {
+			searched.Add(1)
+			gotQuery = query
+			return []registry.Result{
+				{Source: "design/kit", SkillID: "ui-ux-guide", Name: "ui-ux-guide", Installs: 900},
+			}, nil
+		},
+	})
+	m.searchInput.SetValue("ui/ux")
+	repoCmd := m.onDiscoverQueryChanged()
+	if repoCmd == nil {
+		t.Fatal("expected initial repo browse cmd for ui/ux")
+	}
+	var fallbackCmd tea.Cmd
+	m, fallbackCmd = updateModel(m, repoCmd())
+	if fallbackCmd == nil {
+		t.Fatal("expected live search fallback cmd after short slash repo error")
+	}
+	m, _ = updateModel(m, fallbackCmd())
+	if searched.Load() != 1 || gotQuery != "ui/ux" {
+		t.Fatalf("live search calls=%d query=%q, want 1 / ui/ux", searched.Load(), gotQuery)
+	}
+	if m.discoverRepoMode {
+		t.Fatal("expected discoverRepoMode=false after fallback")
+	}
+	if len(m.discoverItems) != 1 || m.discoverItems[0].Name != "ui-ux-guide" || m.discoverItems[0].Origin != "live" {
+		t.Fatalf("unexpected fallback items: %+v", m.discoverItems)
+	}
+	if strings.Contains(m.status, "Cannot load ui/ux") {
+		t.Fatalf("unexpected repo error status after fallback: %q", m.status)
+	}
+}
+
+func TestDiscoverLiveSearchDedupsAgainstAllCatalogCategories(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+	})
+	// Filter to Frontend so Backend skill "postgres-tuning" is hidden from catEntries.
+	m, _ = updateModel(m, keyPress(tea.KeyRight, "", 0))
+	if m.activeDiscoverCategory() != "Frontend" {
+		t.Fatalf("category = %q, want Frontend", m.activeDiscoverCategory())
+	}
+	m.discoverLiveRaw = []registry.Result{
+		// Hidden catalog entry (Backend).
+		{Source: "supabase/agent-skills", SkillID: "postgres-tuning", Name: "postgres-tuning", Installs: 120000},
+		// Truly new live result.
+		{Source: "community/new", SkillID: "fresh-skill", Name: "fresh-skill", Installs: 500},
+	}
+	m.rebuildDiscoverItems()
+	for _, it := range m.discoverItems {
+		if it.Origin == "live" && it.Name == "postgres-tuning" {
+			t.Fatalf("hidden catalog skill leaked as duplicate live item: %+v", it)
+		}
+	}
+	if m.discoverLiveCount != 1 {
+		t.Fatalf("discoverLiveCount = %d, want 1", m.discoverLiveCount)
+	}
+}
+
+func TestDiscoverLookupDebounceAndRetryOnRefocus(t *testing.T) {
+	var calls atomic.Int32
+	shouldFail := true
+	var lastKey string
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        &catalog.Catalog{},
+		SearchDebounce: 15 * time.Millisecond,
+		LookupFn: func(_ context.Context, source, skillID string) (registry.Detail, error) {
+			calls.Add(1)
+			lastKey = liveKey(source, skillID)
+			if shouldFail {
+				return registry.Detail{}, errors.New("temporary failure")
+			}
+			return registry.Detail{
+				Name:        skillID,
+				Repo:        source,
+				Path:        "skills/" + skillID,
+				GitHubURL:   "https://github.com/" + source + "/tree/main/skills/" + skillID,
+				Description: "Loaded after retry.",
+				Stars:       42,
+			}, nil
+		},
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.discoverLiveRaw = []registry.Result{
+		{Source: "org/a", SkillID: "skill-a", Name: "skill-a", Installs: 100},
+		{Source: "org/b", SkillID: "skill-b", Name: "skill-b", Installs: 90},
+		{Source: "org/c", SkillID: "skill-c", Name: "skill-c", Installs: 80},
+	}
+	m.rebuildDiscoverItems()
+
+	// Rapidly move cursor 0 -> 1 -> 2, tracking seqs.
+	seq0 := m.discoverLookupSeq
+	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	seq1 := m.discoverLookupSeq
+	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	seq2 := m.discoverLookupSeq
+
+	// Earlier ticks must be ignored.
+	_, stale0 := updateModel(m, discoverLookupTickMsg{seq: seq0, key: liveKey("org/a", "skill-a")})
+	_, stale1 := updateModel(m, discoverLookupTickMsg{seq: seq1, key: liveKey("org/b", "skill-b")})
+	if stale0 != nil || stale1 != nil {
+		t.Fatal("stale lookup ticks should be ignored")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 lookups before final tick, got %d", calls.Load())
+	}
+
+	// Final tick fires lookup for skill-c and fails.
+	var lookupCmd tea.Cmd
+	m, lookupCmd = updateModel(m, discoverLookupTickMsg{seq: seq2, key: liveKey("org/c", "skill-c")})
+	if lookupCmd == nil {
+		t.Fatal("expected lookup cmd for paused row skill-c")
+	}
+	m, _ = updateModel(m, lookupCmd())
+	if calls.Load() != 1 || lastKey != liveKey("org/c", "skill-c") {
+		t.Fatalf("calls=%d lastKey=%q, want 1 / skill-c", calls.Load(), lastKey)
+	}
+	if _, failed := m.lookupFailed[liveKey("org/c", "skill-c")]; !failed {
+		t.Fatal("expected lookupFailed set while still focused on skill-c")
+	}
+	if !strings.Contains(m.View().Content, "Could not load GitHub details.") {
+		t.Error("expected inspector to display failure message while focused")
+	}
+
+	// Move away -> clears lookupFailed for skill-c.
+	m, _ = updateModel(m, keyPress(tea.KeyUp, "", 0))
+	if _, failed := m.lookupFailed[liveKey("org/c", "skill-c")]; failed {
+		t.Fatal("expected lookupFailed cleared after moving focus away from skill-c")
+	}
+
+	// Move back to skill-c -> retries and succeeds!
+	shouldFail = false
+	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	seqRetry := m.discoverLookupSeq
+	m, lookupCmd = updateModel(m, discoverLookupTickMsg{seq: seqRetry, key: liveKey("org/c", "skill-c")})
+	if lookupCmd == nil {
+		t.Fatal("expected retry lookup cmd after refocusing skill-c")
+	}
+	m, _ = updateModel(m, lookupCmd())
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2 after retry", calls.Load())
+	}
+	if !m.discoverItems[2].Enriched || m.discoverItems[2].Stars != 42 {
+		t.Fatalf("expected skill-c enriched after retry: %+v", m.discoverItems[2])
+	}
+}
+
+func TestDiscoverSharedAgentFolderDetection(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+
+	// Place postgres-tuning in ~/.agents/skills (shared folder read by Pi and OpenCode).
+	sharedDir := filepath.Join(home, ".agents", "skills", "postgres-tuning")
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedDir, "SKILL.md"), []byte("---\nname: postgres-tuning\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Place react-best-practices in ~/.claude/skills (secondary folder read by OpenCode).
+	claudeDir := filepath.Join(home, ".claude", "skills", "react-best-practices")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "SKILL.md"), []byte("---\nname: react-best-practices\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"pi", "opencode"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		Catalog:     sampleDiscoverCatalog(),
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 130, Height: 34})
+
+	// Cursor 0 = postgres-tuning: both Pi and OpenCode see it in ~/.agents/skills.
+	view := m.View().Content
+	if !strings.Contains(view, "● Pi  installed") {
+		t.Errorf("expected Pi installed from shared ~/.agents/skills:\n%s", view)
+	}
+	if !strings.Contains(view, "● OpenCode  installed") {
+		t.Errorf("expected OpenCode installed from shared ~/.agents/skills:\n%s", view)
+	}
+	if !strings.Contains(view, "~/.agents/skills/postgres-tuning") {
+		t.Errorf("expected detected path ~/.agents/skills/postgres-tuning:\n%s", view)
+	}
+
+	// Cursor 1 = react-best-practices: OpenCode sees it in ~/.claude/skills; Pi does not.
+	m, _ = updateModel(m, keyPress('j', "j", 0))
+	view = m.View().Content
+	if !strings.Contains(view, "○ Pi  not installed") {
+		t.Errorf("expected Pi not installed for ~/.claude/skills skill:\n%s", view)
+	}
+	if !strings.Contains(view, "● OpenCode  installed") {
+		t.Errorf("expected OpenCode installed from ~/.claude/skills:\n%s", view)
+	}
+	if !strings.Contains(view, "~/.claude/skills/react-best-practices") {
+		t.Errorf("expected detected path ~/.claude/skills/react-best-practices:\n%s", view)
+	}
+}
+
+func TestControlCharSanitizationC1(t *testing.T) {
+	dirty := "hello\u009b[31mworld\u009dfoo\u009cbar"
+	got := sanitizeOneLine(dirty)
+	if strings.ContainsAny(got, "\u009b\u009d\u009c") {
+		t.Fatalf("sanitizeOneLine kept C1 controls: %q", got)
+	}
+	if got != "hello[31mworldfoobar" {
+		t.Fatalf("sanitizeOneLine = %q, want %q", got, "hello[31mworldfoobar")
+	}
+
+	style := lipgloss.NewStyle()
+	for _, bad := range []string{
+		"https://github.com/acme/repo\u009b31m",
+		"https://github.com/acme/repo\u009dfoo",
+		"https://github.com/acme/repo\u009cbar",
+	} {
+		if safeGitHubURL(bad) {
+			t.Errorf("safeGitHubURL(%q) = true, want false", bad)
+		}
+		if out := osc8Link(bad, "display", style); strings.Contains(out, "\x1b]8;;") {
+			t.Errorf("osc8Link(%q) unexpectedly emitted OSC-8: %q", bad, out)
+		}
+	}
+}
+
+func TestSetStatusClearsDiscoverStatusOwned(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+	})
+	m.setDiscoverStatus("Temporary discover message", statusToneWarn)
+	if !m.discoverStatusOwned {
+		t.Fatal("expected discoverStatusOwned=true")
+	}
+
+	m.setStatus("✓ Saved 2 agents.", statusToneOk)
+	if m.discoverStatusOwned {
+		t.Fatal("expected setStatus to reset discoverStatusOwned=false")
+	}
+
+	// Clearing search triggers clearDiscoverStatus(), which must preserve the Agents message.
+	m.searchInput.SetValue("react")
+	m.onDiscoverQueryChanged()
+	m.searchInput.SetValue("")
+	m.onDiscoverQueryChanged()
+	if m.status != "✓ Saved 2 agents." {
+		t.Fatalf("status = %q, want Agents save message preserved", m.status)
+	}
+}
+
+func TestDiscoverStacked80x24ShowsCompactAgents(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound: true,
+		State: store.State{
+			Skills: []store.SkillRecord{
+				{
+					Name:   "postgres-tuning",
+					Agents: []string{"codex"},
+					Results: map[string]store.Result{
+						"codex": {Installed: true, Path: filepath.Join(home, ".agents", "skills", "postgres-tuning")},
+					},
+				},
+			},
+		},
+		AllAgents:  all,
+		Detections: dets,
+		LookPath:   lookPath,
+		Catalog:    sampleDiscoverCatalog(),
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := m.View().Content
+	assertBounds(t, "stacked-80x24-agents", view, 80, 24)
+	if !strings.Contains(view, "Agents:") || !strings.Contains(view, "● Codex") || !strings.Contains(view, "○ Claude Code") {
+		t.Errorf("expected compact per-agent status in 80x24 view:\n%s", view)
 	}
 }
 

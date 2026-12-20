@@ -156,6 +156,8 @@ type Model struct {
 	discoverCursor      int
 	discoverChecked     map[string]bool
 	discoverSearchSeq   int
+	discoverLookupSeq   int
+	discoverFocusedKey  string
 	discoverSearching   bool
 	discoverSearchErr   string
 	discoverStatusOwned bool
@@ -170,6 +172,7 @@ type Model struct {
 	lookupFailed        map[string]string
 	installedSkills     map[string]bool
 	installedByAgent    map[string]map[string]bool
+	installedPaths      map[string]map[string]string
 }
 
 // NewModel returns an initialized shell model from opts.
@@ -309,7 +312,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
-	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupResultMsg:
+	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg:
 		return m.updateDiscoverAsync(msg)
 	}
 

@@ -25,6 +25,7 @@ const (
 func (m *Model) setStatus(text string, tone statusTone) {
 	m.status = text
 	m.statusTone = tone
+	m.discoverStatusOwned = false
 }
 
 func (m Model) updateAgents(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

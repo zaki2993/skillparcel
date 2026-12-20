@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
@@ -58,10 +59,11 @@ type DiscoverItem struct {
 }
 
 type discoverSearchTickMsg struct {
-	seq      int
-	query    string
-	repoMode bool
-	repo     github.Repo
+	seq         int
+	query       string
+	repoMode    bool
+	repo        github.Repo
+	explicitURL bool
 }
 
 type discoverSearchResultMsg struct {
@@ -72,10 +74,17 @@ type discoverSearchResultMsg struct {
 }
 
 type discoverRepoResultMsg struct {
-	seq   int
-	repo  string
-	items []DiscoverItem
-	err   error
+	seq         int
+	repo        string
+	rawQuery    string
+	explicitURL bool
+	items       []DiscoverItem
+	err         error
+}
+
+type discoverLookupTickMsg struct {
+	seq int
+	key string
 }
 
 type discoverLookupResultMsg struct {
@@ -256,7 +265,7 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.repoMode {
-			return m, m.runRepoBrowse(msg.seq, msg.repo)
+			return m, m.runRepoBrowse(msg.seq, msg.repo, msg.query, msg.explicitURL)
 		}
 		return m, m.runLiveSearch(msg.seq, msg.query)
 
@@ -280,26 +289,51 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq != m.discoverSearchSeq {
 			return m, nil
 		}
-		m.discoverSearching = false
 		if msg.err != nil {
+			// Short slash text like "ui/ux" or "ci/cd" may not be a GitHub repo.
+			// Fall back to live search unless the user pasted an explicit GitHub URL.
+			if !msg.explicitURL && m.searchFn != nil {
+				m.discoverRepoMode = false
+				m.discoverRepoQuery = ""
+				m.discoverRepoItems = nil
+				m.discoverSearchErr = ""
+				m.discoverSearching = true
+				m.rebuildDiscoverItemsKeepCursor()
+				return m, m.runLiveSearch(msg.seq, msg.rawQuery)
+			}
+			m.discoverSearching = false
 			m.discoverSearchErr = sanitizeOneLine(msg.err.Error())
 			m.setDiscoverStatus(fmt.Sprintf("Cannot load %s: %s", msg.repo, m.discoverSearchErr), statusToneWarn)
 			return m, nil
 		}
+		m.discoverSearching = false
 		m.discoverSearchErr = ""
 		m.discoverRepoItems = msg.items
 		if len(msg.items) == 0 {
 			m.setDiscoverStatus(fmt.Sprintf("No SKILL.md files found in %s.", msg.repo), statusToneWarn)
+		} else if len(msg.items) == maxRepoBrowseSkills {
+			m.setDiscoverStatus(fmt.Sprintf("Showing first %d skills from %s.", maxRepoBrowseSkills, msg.repo), statusToneMuted)
 		} else {
 			m.clearDiscoverStatus()
 		}
 		m.rebuildDiscoverItemsKeepCursor()
 		return m, m.maybeLookupFocused()
 
+	case discoverLookupTickMsg:
+		if msg.seq != m.discoverLookupSeq {
+			return m, nil
+		}
+		if m.tab != TabDiscover || m.focusedDiscoverKey() != msg.key {
+			return m, nil
+		}
+		return m, m.runLookup(msg.key)
+
 	case discoverLookupResultMsg:
 		delete(m.lookupInFlight, msg.key)
 		if msg.err != nil {
-			m.lookupFailed[msg.key] = sanitizeOneLine(msg.err.Error())
+			if m.focusedDiscoverKey() == msg.key {
+				m.lookupFailed[msg.key] = sanitizeOneLine(msg.err.Error())
+			}
 			return m, nil
 		}
 		delete(m.lookupFailed, msg.key)
@@ -394,7 +428,6 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case key.Matches(msg, m.keys.Save):
-		m.discoverStatusOwned = false
 		if n := m.checkedCount(); n > 0 {
 			m.setStatus(
 				fmt.Sprintf("Selected %d %s for install. Install preview arrives in Phase 5.", n, pluralize(n, "skill", "skills")),
@@ -431,6 +464,8 @@ func (m *Model) onDiscoverQueryChanged() tea.Cmd {
 	q := strings.TrimSpace(m.searchInput.Value())
 	m.discoverSearchSeq++
 	seq := m.discoverSearchSeq
+	m.discoverLookupSeq++
+	clear(m.lookupFailed)
 	m.discoverSearchErr = ""
 	m.discoverLiveRaw = nil
 	m.discoverRepoItems = nil
@@ -440,12 +475,14 @@ func (m *Model) onDiscoverQueryChanged() tea.Cmd {
 	m.discoverCursor = 0
 	m.clearDiscoverStatus()
 	m.rebuildDiscoverItems()
+	m.discoverFocusedKey = m.focusedDiscoverKey()
 
 	if repo, ok := github.Parse(q); ok {
+		explicitURL := strings.HasPrefix(q, "https://github.com/")
 		m.discoverRepoMode = true
 		m.discoverRepoQuery = repo.String()
 		m.discoverSearching = true
-		return m.scheduleRepoBrowse(seq, repo)
+		return m.scheduleRepoBrowse(seq, repo, q, explicitURL)
 	}
 	if utf8.RuneCountInString(q) >= 2 {
 		m.discoverSearching = true
@@ -463,12 +500,12 @@ func (m *Model) scheduleLiveSearch(seq int, query string) tea.Cmd {
 	})
 }
 
-func (m *Model) scheduleRepoBrowse(seq int, repo github.Repo) tea.Cmd {
+func (m *Model) scheduleRepoBrowse(seq int, repo github.Repo, rawQuery string, explicitURL bool) tea.Cmd {
 	if m.searchDebounce <= 0 {
-		return m.runRepoBrowse(seq, repo)
+		return m.runRepoBrowse(seq, repo, rawQuery, explicitURL)
 	}
 	return tea.Tick(m.searchDebounce, func(time.Time) tea.Msg {
-		return discoverSearchTickMsg{seq: seq, repoMode: true, repo: repo}
+		return discoverSearchTickMsg{seq: seq, query: rawQuery, repoMode: true, repo: repo, explicitURL: explicitURL}
 	})
 }
 
@@ -485,7 +522,7 @@ func (m *Model) runLiveSearch(seq int, query string) tea.Cmd {
 	}
 }
 
-func (m *Model) runRepoBrowse(seq int, repo github.Repo) tea.Cmd {
+func (m *Model) runRepoBrowse(seq int, repo github.Repo, rawQuery string, explicitURL bool) tea.Cmd {
 	fn := m.repoBrowseFn
 	if fn == nil {
 		return nil
@@ -495,11 +532,28 @@ func (m *Model) runRepoBrowse(seq int, repo github.Repo) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
 		defer cancel()
 		items, err := fn(ctx, repo)
-		return discoverRepoResultMsg{seq: seq, repo: repoStr, items: items, err: err}
+		return discoverRepoResultMsg{seq: seq, repo: repoStr, rawQuery: rawQuery, explicitURL: explicitURL, items: items, err: err}
 	}
 }
 
+func (m *Model) focusedDiscoverKey() string {
+	if len(m.discoverItems) == 0 || m.discoverCursor < 0 || m.discoverCursor >= len(m.discoverItems) {
+		return ""
+	}
+	return m.discoverItems[m.discoverCursor].Key
+}
+
+func (m *Model) syncDiscoverFocus() {
+	curKey := m.focusedDiscoverKey()
+	if m.discoverFocusedKey != "" && m.discoverFocusedKey != curKey {
+		delete(m.lookupFailed, m.discoverFocusedKey)
+		m.discoverLookupSeq++
+	}
+	m.discoverFocusedKey = curKey
+}
+
 func (m *Model) maybeLookupFocused() tea.Cmd {
+	m.syncDiscoverFocus()
 	if m.tab != TabDiscover || len(m.discoverItems) == 0 {
 		return nil
 	}
@@ -520,14 +574,50 @@ func (m *Model) maybeLookupFocused() tea.Cmd {
 	if _, failed := m.lookupFailed[item.Key]; failed {
 		return nil
 	}
-	fn := m.lookupFn
-	if fn == nil {
+	if m.lookupFn == nil {
 		return nil
 	}
-	m.lookupInFlight[item.Key] = true
+	if m.searchDebounce <= 0 {
+		return m.runLookup(item.Key)
+	}
+	m.discoverLookupSeq++
+	seq := m.discoverLookupSeq
 	keyStr := item.Key
-	source := item.Repo
-	skillID := item.SkillID
+	return tea.Tick(m.searchDebounce, func(time.Time) tea.Msg {
+		return discoverLookupTickMsg{seq: seq, key: keyStr}
+	})
+}
+
+func (m *Model) runLookup(keyStr string) tea.Cmd {
+	fn := m.lookupFn
+	if fn == nil || m.lookupInFlight[keyStr] {
+		return nil
+	}
+	if _, failed := m.lookupFailed[keyStr]; failed {
+		return nil
+	}
+	var source, skillID string
+	found := false
+	for i := range m.discoverItems {
+		if m.discoverItems[i].Key != keyStr {
+			continue
+		}
+		if m.discoverItems[i].Origin != "live" || m.discoverItems[i].Enriched {
+			return nil
+		}
+		if detail, ok := m.lookupCache[keyStr]; ok {
+			applyLookupDetail(&m.discoverItems[i], detail)
+			return nil
+		}
+		source = m.discoverItems[i].Repo
+		skillID = m.discoverItems[i].SkillID
+		found = true
+		break
+	}
+	if !found {
+		return nil
+	}
+	m.lookupInFlight[keyStr] = true
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
 		defer cancel()
@@ -562,28 +652,35 @@ func (m *Model) rebuildDiscoverItems() {
 	items := make([]DiscoverItem, 0, len(m.discoverRepoItems)+len(m.discoverLiveRaw)+32)
 	seenName := make(map[string]bool)
 	seenPath := make(map[string]bool)
+	repoSeenName := make(map[string]bool)
+	repoSeenPath := make(map[string]bool)
 
-	markSeen := func(item DiscoverItem) {
+	markIn := func(names, paths map[string]bool, item DiscoverItem) {
 		repoLow := strings.ToLower(item.Repo)
 		if item.Name != "" {
-			seenName[repoLow+"\x00"+strings.ToLower(item.Name)] = true
+			names[repoLow+"\x00"+strings.ToLower(item.Name)] = true
 		}
 		if item.SkillID != "" {
-			seenName[repoLow+"\x00"+strings.ToLower(item.SkillID)] = true
+			names[repoLow+"\x00"+strings.ToLower(item.SkillID)] = true
 		}
 		if item.Path != "" {
-			seenPath[repoLow+"\x00"+item.Path] = true
+			paths[repoLow+"\x00"+item.Path] = true
 		}
 	}
 
-	// Prepend direct GitHub repository results when browsing owner/repo.
+	// Seed live-result dedupe sets with ALL catalog entries so a catalog skill
+	// hidden by the active category chip never leaks in as a duplicate live: row.
+	for _, e := range m.catalog.Entries {
+		markIn(seenName, seenPath, entryToDiscoverItem(e))
+	}
+
+	// Prepend direct GitHub repository results when browsing owner/repo,
+	// ignoring the active category chip so users see every skill in the repo.
 	if m.discoverRepoMode && len(m.discoverRepoItems) > 0 {
 		for _, item := range m.discoverRepoItems {
-			if !strings.EqualFold(cat, "All") && !hasDiscoverCategory(item.Categories, cat) {
-				continue
-			}
 			items = append(items, item)
-			markSeen(item)
+			markIn(repoSeenName, repoSeenPath, item)
+			markIn(seenName, seenPath, item)
 		}
 	}
 
@@ -596,11 +693,11 @@ func (m *Model) rebuildDiscoverItems() {
 	for _, e := range catEntries {
 		item := entryToDiscoverItem(e)
 		repoLow := strings.ToLower(item.Repo)
-		if m.discoverRepoMode && (seenPath[repoLow+"\x00"+item.Path] || seenName[repoLow+"\x00"+strings.ToLower(item.Name)]) {
+		if m.discoverRepoMode && (repoSeenPath[repoLow+"\x00"+item.Path] || repoSeenName[repoLow+"\x00"+strings.ToLower(item.Name)]) {
 			continue
 		}
 		items = append(items, item)
-		markSeen(item)
+		markIn(seenName, seenPath, item)
 	}
 
 	// Append deduplicated live skills.sh results below catalog matches.
@@ -633,7 +730,7 @@ func (m *Model) rebuildDiscoverItems() {
 				applyLookupDetail(&item, detail)
 			}
 			items = append(items, item)
-			markSeen(item)
+			markIn(seenName, seenPath, item)
 			liveCount++
 		}
 	}
@@ -722,8 +819,9 @@ func (m Model) discoverPageStep() int {
 func (m *Model) refreshInstalledCache() {
 	installedSkills := make(map[string]bool)
 	installedByAgent := make(map[string]map[string]bool)
+	installedPaths := make(map[string]map[string]string)
 
-	mark := func(agentID, skillName string) {
+	mark := func(agentID, skillName, skillPath string) {
 		key := strings.ToLower(strings.TrimSpace(skillName))
 		if key == "" {
 			return
@@ -734,6 +832,14 @@ func (m *Model) refreshInstalledCache() {
 				installedByAgent[agentID] = make(map[string]bool)
 			}
 			installedByAgent[agentID][key] = true
+			if skillPath != "" {
+				if installedPaths[agentID] == nil {
+					installedPaths[agentID] = make(map[string]string)
+				}
+				if _, exists := installedPaths[agentID][key]; !exists {
+					installedPaths[agentID][key] = skillPath
+				}
+			}
 		}
 	}
 
@@ -745,42 +851,44 @@ func (m *Model) refreshInstalledCache() {
 		if len(rec.Results) > 0 {
 			for agentID, res := range rec.Results {
 				if res.Installed {
-					mark(agentID, name)
+					mark(agentID, name, res.Path)
 				}
 			}
 		} else if len(rec.Agents) > 0 {
 			for _, agentID := range rec.Agents {
-				mark(agentID, name)
+				mark(agentID, name, "")
 			}
 		} else {
-			mark("", name)
+			mark("", name, "")
 		}
 	}
 
 	for _, a := range m.configuredAgents() {
-		dest := agents.Destination(a, m.allAgents)
-		entries, err := os.ReadDir(dest)
-		if err != nil {
-			continue
-		}
-		for _, ent := range entries {
-			if strings.HasPrefix(ent.Name(), ".") {
+		for _, folder := range a.Folders {
+			entries, err := os.ReadDir(folder)
+			if err != nil {
 				continue
 			}
-			full := filepath.Join(dest, ent.Name())
-			info, err := os.Stat(full)
-			if err != nil || !info.IsDir() {
-				continue
-			}
-			skillMD := filepath.Join(full, "SKILL.md")
-			if mdInfo, err := os.Stat(skillMD); err == nil && !mdInfo.IsDir() {
-				mark(a.Command, ent.Name())
+			for _, ent := range entries {
+				if strings.HasPrefix(ent.Name(), ".") {
+					continue
+				}
+				full := filepath.Join(folder, ent.Name())
+				info, err := os.Stat(full)
+				if err != nil || !info.IsDir() {
+					continue
+				}
+				skillMD := filepath.Join(full, "SKILL.md")
+				if mdInfo, err := os.Stat(skillMD); err == nil && !mdInfo.IsDir() {
+					mark(a.Command, ent.Name(), full)
+				}
 			}
 		}
 	}
 
 	m.installedSkills = installedSkills
 	m.installedByAgent = installedByAgent
+	m.installedPaths = installedPaths
 }
 
 func (m Model) configuredAgents() []agents.Agent {
@@ -805,6 +913,15 @@ func (m Model) isAgentSkillInstalled(agentID, name string) bool {
 		return bySkill[strings.ToLower(strings.TrimSpace(name))]
 	}
 	return false
+}
+
+func (m Model) agentSkillPath(a agents.Agent, name string) string {
+	if bySkill := m.installedPaths[a.Command]; bySkill != nil {
+		if p := bySkill[strings.ToLower(strings.TrimSpace(name))]; p != "" {
+			return p
+		}
+	}
+	return filepath.Join(agents.Destination(a, m.allAgents), name)
 }
 
 func (m Model) renderDiscover(width, height int) string {
@@ -1013,7 +1130,11 @@ func (m Model) renderDiscoverSummary(width int) string {
 		parts = append(parts, formatComma(count))
 	} else {
 		parts = append(parts, fmt.Sprintf("%s %s", formatComma(count), pluralize(count, "skill", "skills")))
-		parts = append(parts, m.activeDiscoverCategory())
+		if m.discoverRepoMode && m.discoverRepoQuery != "" {
+			parts = append(parts, m.discoverRepoQuery)
+		} else {
+			parts = append(parts, m.activeDiscoverCategory())
+		}
 		parts = append(parts, sortSummaryLabel(m.discoverSort))
 	}
 	if checked := m.checkedCount(); checked > 0 {
@@ -1408,8 +1529,29 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 		lines = append(lines, m.theme.bodyBold.Render(truncateWidth(item.Name, width)))
 	}
 
-	// Description (1 or 2 lines depending on height).
-	if height >= 3 {
+	var linkLine string
+	if item.GitHubURL != "" {
+		display := formatGitHubDisplay(item.GitHubURL, width)
+		linkLine = osc8Link(item.GitHubURL, display, m.theme.link)
+	} else if item.Repo != "" {
+		linkLine = m.theme.muted.Render(truncateWidth(item.Repo, width))
+	}
+
+	var agentLine string
+	if height >= 4 {
+		agentLine = m.renderCompactAgentLine(item.Name, width)
+	}
+
+	reserveBottom := 0
+	if linkLine != "" {
+		reserveBottom++
+	}
+	if agentLine != "" {
+		reserveBottom++
+	}
+
+	// Description fills remaining space (up to 2 lines).
+	if availDesc := height - len(lines) - reserveBottom; availDesc > 0 {
 		desc := item.Description
 		if desc == "" {
 			if item.Origin == "live" && !item.Enriched {
@@ -1418,10 +1560,7 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 				desc = "No description available."
 			}
 		}
-		maxDescLines := 1
-		if height >= 5 {
-			maxDescLines = 2
-		}
+		maxDescLines := min(availDesc, 2)
 		wrapped := wrapWordsHard(desc, width)
 		for i := 0; i < min(len(wrapped), maxDescLines); i++ {
 			line := wrapped[i]
@@ -1432,16 +1571,37 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 		}
 	}
 
-	// GitHub link (OSC-8 when valid).
-	if len(lines) < height {
-		if item.GitHubURL != "" {
-			display := formatGitHubDisplay(item.GitHubURL, width)
-			lines = append(lines, osc8Link(item.GitHubURL, display, m.theme.link))
-		} else if item.Repo != "" {
-			lines = append(lines, m.theme.muted.Render(truncateWidth(item.Repo, width)))
-		}
+	if linkLine != "" && len(lines) < height {
+		lines = append(lines, linkLine)
+	}
+	if agentLine != "" && len(lines) < height {
+		lines = append(lines, agentLine)
 	}
 	return fitLines(lines, height)
+}
+
+func (m Model) renderCompactAgentLine(skillName string, width int) string {
+	label := m.theme.sectionLabel.Render("Agents: ")
+	labelW := lipgloss.Width(label)
+	if labelW >= width {
+		return ""
+	}
+	configured := m.configuredAgents()
+	if len(configured) == 0 {
+		return truncateStyledLine(label+m.theme.muted.Render(truncateWidth("none (press 3)", width-labelW)), width)
+	}
+	sep := m.theme.footerSep.Render(" · ")
+	parts := make([]string, 0, len(configured))
+	for _, a := range configured {
+		symbol := "○ "
+		style := m.theme.statusAbsent
+		if m.isAgentSkillInstalled(a.Command, skillName) {
+			symbol = "● "
+			style = m.theme.statusInstalled
+		}
+		parts = append(parts, style.Render(symbol+a.Name))
+	}
+	return truncateStyledLine(label+strings.Join(parts, sep), width)
 }
 
 func (m Model) originBadge(item DiscoverItem) (string, lipgloss.Style) {
@@ -1519,7 +1679,7 @@ func (m Model) buildInspectorAgentLines(item DiscoverItem, innerW int) []string 
 		}
 		row := fmt.Sprintf("%s %s  %s", symbol, a.Name, statusText)
 		lines = append(lines, style.Render(truncateWidth(row, innerW)))
-		dest := shortPath(m.home, filepath.Join(agents.Destination(a, m.allAgents), item.Name))
+		dest := shortPath(m.home, m.agentSkillPath(a, item.Name))
 		lines = append(lines, m.theme.muted.Render(truncateWidth("  "+dest, innerW)))
 	}
 	return lines
@@ -1530,7 +1690,7 @@ func safeGitHubURL(raw string) bool {
 		return false
 	}
 	for _, r := range raw {
-		if r <= 0x20 || r == 0x7f || r == '\\' {
+		if unicode.IsControl(r) || r == ' ' || r == '\\' {
 			return false
 		}
 	}
@@ -1567,7 +1727,7 @@ func sanitizeOneLine(s string) string {
 	for _, r := range s {
 		if r == '\r' || r == '\n' || r == '\t' {
 			b.WriteByte(' ')
-		} else if r < 0x20 || r == 0x7f {
+		} else if unicode.IsControl(r) {
 			continue
 		} else {
 			b.WriteRune(r)
