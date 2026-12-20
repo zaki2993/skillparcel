@@ -481,7 +481,7 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 			}); recIdx >= 0 {
 				existing := m.state.Skills[recIdx]
 				if existing.Hash != p.Skill.Hash && hasExistingOwnedCopy(existing) {
-					blockReason = fmt.Sprintf("Another version of %s is already managed. Remove it in Installed first.", p.Skill.Name)
+					blockReason = fmt.Sprintf("Another version of %s is already managed. Remove or delete the old copy first.", p.Skill.Name)
 				}
 			}
 		}
@@ -567,7 +567,7 @@ func (m *Model) confirmInstall() {
 			if rec.Hash != s.Hash {
 				if hasExistingOwnedCopy(rec) {
 					blockedTotal += max(1, len(entry.Targets))
-					skipNotes = append(skipNotes, fmt.Sprintf("Another version of %s is already managed. Remove it in Installed first.", s.Name))
+					skipNotes = append(skipNotes, fmt.Sprintf("Another version of %s is already managed. Remove or delete the old copy first.", s.Name))
 					continue
 				}
 				rec.Owned = nil

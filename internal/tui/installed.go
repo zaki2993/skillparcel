@@ -47,7 +47,6 @@ type installedSkillItem struct {
 	ReadableDir string
 	AgentRows   []installedAgentRow
 	Health      string
-	CanShare    bool
 	CanRepair   bool
 }
 
@@ -188,7 +187,6 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	editedCount := 0
 	linkCount := 0
 	canRepair := false
-	canShare := false
 
 	for _, a := range m.allAgents {
 		selected := slices.Contains(m.savedAgents, a.Command)
@@ -228,12 +226,7 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		default: // Missing
 			if assigned || selected {
 				rowStatus = agentStatusMissing
-				if assigned || selected {
-					canRepair = true
-				}
-				if selected {
-					canShare = true
-				}
+				canRepair = true
 			} else {
 				rowStatus = agentStatusNotSelected
 			}
@@ -296,7 +289,6 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		ReadableDir: readableDir,
 		AgentRows:   rows,
 		Health:      health,
-		CanShare:    readableDir != "" && canShare,
 		CanRepair:   canRepair,
 	}
 }
@@ -356,7 +348,6 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 	desc := first.Skill.Description
 
 	rows := make([]installedAgentRow, 0, len(m.allAgents))
-	canShare := false
 
 	for _, a := range m.allAgents {
 		selected := slices.Contains(m.savedAgents, a.Command)
@@ -381,7 +372,6 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 		st := agentStatusNotSelected
 		if selected {
 			st = agentStatusMissing
-			canShare = true
 		}
 		rows = append(rows, installedAgentRow{
 			Agent:    a,
@@ -400,7 +390,6 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 		ReadableDir: first.Path,
 		AgentRows:   rows,
 		Health:      "personal",
-		CanShare:    first.Path != "" && canShare,
 		CanRepair:   false,
 	}
 }
@@ -595,13 +584,10 @@ func (m *Model) confirmShare() {
 		}
 	}
 
-	if created > 0 || present > 0 {
-		cacheApprovedCopy(m.cacheDir, s)
-	}
-
 	var saveErr error
-	// Only persist state when we created a new copy or updated an existing managed record.
+	// Only persist state and cache when we created a new copy or updated an existing managed record.
 	if created > 0 || hadExisting {
+		cacheApprovedCopy(m.cacheDir, s)
 		if hadExisting {
 			fresh.Skills[recIdx] = rec
 		} else {
