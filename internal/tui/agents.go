@@ -32,10 +32,7 @@ func (m *Model) setStatus(text string, tone statusTone) {
 }
 
 func (m Model) switchTab(target Tab) (tea.Model, tea.Cmd) {
-	if target == m.tab {
-		return m, nil
-	}
-	leavingAgentsDirty := m.tab == TabAgents && m.agentsDirty()
+	leavingAgentsDirty := m.tab == TabAgents && target != TabAgents && m.agentsDirty()
 	m.tab = target
 	if target == TabAgents {
 		m.refreshAgentSkillCounts()
@@ -59,7 +56,6 @@ func (m Model) switchTab(target Tab) (tea.Model, tea.Cmd) {
 func (m *Model) syncAgentsSnapshot() {
 	m.savedAllAgents = cloneAgents(m.allAgents)
 	m.savedDetections = slices.Clone(m.detections)
-	m.savedCustom = customSpecsFromAgents(m.allAgents)
 	m.savedSelected = make(map[string]bool, len(m.selected))
 	for id, on := range m.selected {
 		if on {
@@ -102,7 +98,11 @@ func (m *Model) revertAgents() {
 		m.agentCursor = len(m.allAgents) - 1
 	}
 	m.refreshAgentSkillCounts()
-	m.setStatus("Discarded unsaved agent changes.", statusToneMuted)
+	if m.firstRun {
+		m.setStatus("Reset agents to detected defaults.", statusToneMuted)
+	} else {
+		m.setStatus("Discarded unsaved agent changes.", statusToneMuted)
+	}
 }
 
 func (m *Model) refreshAgentSkillCounts() {
@@ -158,20 +158,6 @@ func cloneAgents(in []agents.Agent) []agents.Agent {
 		out[i] = a
 	}
 	return out
-}
-
-func customSpecsFromAgents(all []agents.Agent) []store.CustomAgent {
-	var specs []store.CustomAgent
-	for _, a := range all {
-		if a.Custom && len(a.Folders) > 0 {
-			specs = append(specs, store.CustomAgent{
-				ID:     a.Command,
-				Name:   a.Name,
-				Folder: a.Folders[0],
-			})
-		}
-	}
-	return specs
 }
 
 func (m Model) updateAgents(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -408,6 +394,23 @@ func (m *Model) saveAgents() {
 			newlyAdded = append(newlyAdded, id)
 		}
 	}
+	var repointed []string
+	repointedHasSkills := false
+	for _, a := range m.allAgents {
+		if !a.Custom || len(a.Folders) == 0 || !slices.Contains(m.savedAgents, a.Command) {
+			continue
+		}
+		prevIdx := slices.IndexFunc(m.savedAllAgents, func(s agents.Agent) bool { return s.Command == a.Command })
+		if prevIdx >= 0 && len(m.savedAllAgents[prevIdx].Folders) > 0 &&
+			filepath.Clean(m.savedAllAgents[prevIdx].Folders[0]) != filepath.Clean(a.Folders[0]) {
+			repointed = append(repointed, a.Name)
+			if slices.Contains(selectedIDs, a.Command) && slices.ContainsFunc(m.state.Skills, func(sk store.SkillRecord) bool {
+				return slices.Contains(sk.Agents, a.Command)
+			}) {
+				repointedHasSkills = true
+			}
+		}
+	}
 
 	wasFirstRun := m.firstRun
 	m.config = newCfg
@@ -427,6 +430,15 @@ func (m *Model) saveAgents() {
 	}
 	if len(newlyAdded) > 0 && len(m.state.Skills) > 0 {
 		m.openSyncModal(newlyAdded, resolveAgentNames(m.allAgents, newlyAdded))
+		return
+	}
+	if len(repointed) > 0 {
+		joined := strings.Join(repointed, ", ")
+		if repointedHasSkills {
+			m.setStatus(fmt.Sprintf("✓ Saved %d %s. Old files for %s stay in place; open Installed (2) to repair.", count, label, joined), statusToneWarn)
+		} else {
+			m.setStatus(fmt.Sprintf("✓ Saved %d %s. Existing files for %s stay in the old folder.", count, label, joined), statusToneOk)
+		}
 		return
 	}
 	m.setStatus(fmt.Sprintf("✓ Saved %d %s.", count, label), statusToneOk)
@@ -571,10 +583,7 @@ func (m Model) renderAgentListPane(width, height int) string {
 	shared := m.sharedFolderLines(width)
 	listH := height
 	showShared := false
-	if len(shared) > 0 && height >= len(m.allAgents)+2+len(shared) {
-		showShared = true
-		listH = len(m.allAgents)
-	} else if len(shared) > 0 && height >= len(m.allAgents)+1+len(shared) {
+	if len(shared) > 0 && height >= len(m.allAgents)+1+len(shared) {
 		showShared = true
 		listH = len(m.allAgents)
 	}

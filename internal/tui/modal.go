@@ -537,7 +537,7 @@ func (m Model) renderAddCustomModal(width, height int) string {
 	modalHint := "Press Enter to add or Esc to cancel."
 	if m.modal.editAgentID != "" {
 		modalTitle = "Edit custom agent"
-		modalHint = "Press Enter to update or Esc to cancel."
+		modalHint = "Enter updates (old files stay in place). Esc cancels."
 	}
 	lines := make([]string, 0, innerH)
 	lines = append(lines, m.theme.title.Render(truncateWidth(modalTitle, innerW)))
@@ -572,7 +572,12 @@ func (m Model) renderAddCustomModal(width, height int) string {
 		}
 	} else if innerH >= 11 {
 		lines = append(lines, "")
-		lines = append(lines, m.theme.muted.Render(truncateWidth(modalHint, innerW)))
+		for _, wrapped := range wrapWords(modalHint, innerW) {
+			if len(lines) >= innerH {
+				break
+			}
+			lines = append(lines, m.theme.muted.Render(truncateWidth(wrapped, innerW)))
+		}
 	}
 
 	body := fitLines(lines, min(len(lines), innerH))

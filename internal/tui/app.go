@@ -136,9 +136,9 @@ type Model struct {
 	savedSelected    map[string]bool
 	savedAllAgents   []agents.Agent
 	savedDetections  []agents.Detection
-	savedCustom      []store.CustomAgent
 	preservedCustom  []store.CustomAgent
 	firstRun         bool
+	quitArmed        bool
 	state            store.State
 	allAgents        []agents.Agent
 	detections       []agents.Detection
@@ -356,9 +356,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if km, ok := msg.(tea.KeyPressMsg); ok {
-		switch {
-		case key.Matches(km, m.keys.Quit):
+		if key.Matches(km, m.keys.ForceQ) {
 			return m, tea.Quit
+		}
+		if key.Matches(km, m.keys.Quit) {
+			if m.agentsDirty() && !m.quitArmed {
+				m.quitArmed = true
+				m.setStatus("Unsaved agent changes. Press q again to quit, Enter in Agents to save, or Esc to discard.", statusToneWarn)
+				return m, nil
+			}
+			return m, tea.Quit
+		}
+		m.quitArmed = false
+		switch {
 		case key.Matches(km, m.keys.Tab1):
 			return m.switchTab(TabDiscover)
 		case key.Matches(km, m.keys.Tab2):
@@ -936,14 +946,29 @@ func (m Model) renderFooter(width int) string {
 		}
 		fallback = "s r d q"
 	case m.tab == TabAgents:
-		dirty := !m.firstRun && m.agentsDirty()
+		dirty := m.agentsDirty()
+		escDesc := "discard"
+		if m.firstRun {
+			escDesc = "reset"
+		}
 		switch {
 		case width >= 104 && dirty:
 			hints = []hint{
 				{"↑↓", "move"},
 				{"space", "toggle"},
 				{"enter", "save"},
-				{"esc", "discard"},
+				{"esc", escDesc},
+				{"a", "add"},
+				{"e", "edit"},
+				{"d", "del"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 94 && dirty:
+			hints = []hint{
+				{"space", "toggle"},
+				{"enter", "save"},
+				{"esc", escDesc},
 				{"a", "add"},
 				{"e", "edit"},
 				{"d", "del"},
@@ -965,7 +990,7 @@ func (m Model) renderFooter(width int) string {
 			hints = []hint{
 				{"space", "toggle"},
 				{"enter", "save"},
-				{"esc", "discard"},
+				{"esc", escDesc},
 				{"a/e/d", "custom"},
 				{"q", "quit"},
 			}

@@ -1263,3 +1263,154 @@ func TestEditCustomAgentValidationPreserveIDAndSave(t *testing.T) {
 		t.Fatal("expected clean after save")
 	}
 }
+
+func TestAgentsQuitGuardAndFooterHints(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	// Make a dirty toggle.
+	m.agentCursor = 1
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+
+	// Dirty footer at width 94..103 must show esc discard.
+	for _, w := range []int{94, 98, 103} {
+		footer := m.renderFooter(w)
+		if !strings.Contains(footer, "esc") || !strings.Contains(footer, "discard") {
+			t.Errorf("width %d dirty footer missing 'esc discard': %q", w, footer)
+		}
+		if got := lipgloss.Width(footer); got > w {
+			t.Errorf("width %d dirty footer overflow: %d", w, got)
+		}
+	}
+
+	// First 'q' warns and does NOT quit.
+	var cmd tea.Cmd
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd != nil {
+		if _, ok := cmd().(tea.QuitMsg); ok {
+			t.Fatal("first 'q' with unsaved changes should not quit")
+		}
+	}
+	if !strings.Contains(m.status, "Press q again to quit") {
+		t.Errorf("status = %q, want quit warning", m.status)
+	}
+
+	// Pressing another key clears quitArmed so the next 'q' warns again.
+	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd != nil {
+		if _, ok := cmd().(tea.QuitMsg); ok {
+			t.Fatal("'q' after another key should warn again, not quit")
+		}
+	}
+
+	// Second consecutive 'q' quits.
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd == nil {
+		t.Fatal("second consecutive 'q' should quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg, got %T", cmd())
+	}
+
+	// Ctrl+C always quits immediately even when dirty and unarmed.
+	m.quitArmed = false
+	_, cmd = updateModel(m, keyPress('c', "", tea.ModCtrl))
+	if cmd == nil {
+		t.Fatal("ctrl+c should quit immediately")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg on ctrl+c, got %T", cmd())
+	}
+}
+
+func TestFirstRunEscResetAndSameTabRescan(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	m := NewModel(Options{
+		Home:       home,
+		ConfigPath: cfgPath,
+		StatePath:  statePath,
+		AllAgents:  all,
+		Detections: dets,
+		LookPath:   lookPath,
+	})
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	if footer := m.renderFooter(100); !strings.Contains(footer, "esc") || !strings.Contains(footer, "reset") {
+		t.Errorf("first-run dirty footer missing 'esc reset': %q", footer)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if !strings.Contains(m.status, "Reset agents to detected defaults") {
+		t.Errorf("status = %q, want reset message", m.status)
+	}
+
+	// Pressing '2' while already on Installed must rescan disk.
+	m2 := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	if len(m2.installedItems) != 0 {
+		t.Fatalf("initial installedItems = %d, want 0", len(m2.installedItems))
+	}
+	writeTestSkill(t, filepath.Join(home, ".agents", "skills"), "added-later")
+	m2, _ = updateModel(m2, keyPress('2', "2", 0))
+	if len(m2.installedItems) != 1 || m2.installedItems[0].Name != "added-later" {
+		t.Fatalf("pressing '2' on Installed did not rescan disk: %+v", m2.installedItems)
+	}
+}
+
+func TestRepointedCustomAgentSaveWarnsOldFilesStay(t *testing.T) {
+	home, cfgPath, statePath, _, _, lookPath := testEnv(t)
+	oldFolder := filepath.Join(home, ".cursor", "skills")
+	newFolder := filepath.Join(home, ".cursor-new", "skills")
+	all := agents.All(home, func(string) string { return "" }, []agents.CustomSpec{
+		{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder},
+	})
+	dets := agents.Detect(all, lookPath)
+	cfg := store.Config{
+		Agents: []string{"codex", "custom:cursor"},
+		Custom: []store.CustomAgent{{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder}},
+	}
+	state := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "alpha", Source: "owner/alpha", Agents: []string{"codex", "custom:cursor"}},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		State:       state,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m.modal.folderInput.SetValue(newFolder)
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if !strings.Contains(m.status, "Old files for Cursor stay in place") || !strings.Contains(m.status, "repair") {
+		t.Errorf("status = %q, want repointed old-files warning with repair hint", m.status)
+	}
+}
