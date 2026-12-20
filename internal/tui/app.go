@@ -703,6 +703,46 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "enter esc ^c"
+	case m.tab == TabDiscover && m.discoverRepoMode:
+		switch {
+		case width >= 102:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"a", "select all"},
+				{"space", "select"},
+				{"s", "sort"},
+				{"/", "search"},
+				{"esc", "clear"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 72:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"a", "select all"},
+				{"space", "sel"},
+				{"s", "sort"},
+				{"esc", "clear"},
+				{"1-3", ""},
+				{"q", "quit"},
+			}
+		case width >= 44:
+			hints = []hint{
+				{"a", "select all"},
+				{"esc", "clear"},
+				{"space", ""},
+				{"s", ""},
+				{"q", ""},
+			}
+		default:
+			hints = []hint{
+				{"↑↓", ""},
+				{"a", ""},
+				{"esc", ""},
+				{"q", ""},
+			}
+		}
+		fallback = "a esc q"
 	case m.tab == TabDiscover:
 		switch {
 		case width >= 102:

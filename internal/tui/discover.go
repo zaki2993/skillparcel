@@ -458,6 +458,40 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.discoverChecked[k] = true
 			}
 		}
+	case key.Matches(msg, m.keys.SelectAll):
+		if !m.discoverRepoMode {
+			return m, nil
+		}
+		var repoKeys []string
+		allChecked := true
+		for _, item := range m.discoverItems {
+			if item.Origin != "github" {
+				continue
+			}
+			repoKeys = append(repoKeys, item.Key)
+			if !m.discoverChecked[item.Key] {
+				allChecked = false
+			}
+		}
+		if len(repoKeys) == 0 {
+			return m, nil
+		}
+		repo := m.discoverRepoQuery
+		if repo == "" {
+			repo = "repo"
+		}
+		label := pluralize(len(repoKeys), "skill", "skills")
+		if allChecked {
+			for _, k := range repoKeys {
+				delete(m.discoverChecked, k)
+			}
+			m.setDiscoverStatus(fmt.Sprintf("Deselected %d %s from %s.", len(repoKeys), label, repo), statusToneMuted)
+		} else {
+			for _, k := range repoKeys {
+				m.discoverChecked[k] = true
+			}
+			m.setDiscoverStatus(fmt.Sprintf("Selected %d %s from %s.", len(repoKeys), label, repo), statusToneOk)
+		}
 	case key.Matches(msg, m.keys.Save):
 		if n := m.checkedCount(); n > 0 {
 			m.setStatus(
@@ -1360,7 +1394,16 @@ func (m Model) renderDiscoverRow(idx, width int) string {
 	}
 	namePlain := truncateWidth(item.Name, maxNameW)
 
-	used := prefixW + lipgloss.Width(namePlain) + badgeW + rightPlainW
+	repoPlain := ""
+	repoGap := 0
+	if item.Repo != "" {
+		if slack := maxNameW - lipgloss.Width(namePlain); slack >= 10 {
+			repoPlain = truncateWidth(item.Repo, slack-2)
+			repoGap = 2
+		}
+	}
+
+	used := prefixW + lipgloss.Width(namePlain) + repoGap + lipgloss.Width(repoPlain) + badgeW + rightPlainW
 	gap := max(0, width-used)
 	leftGap := 0
 	rightGap := gap
@@ -1369,7 +1412,7 @@ func (m Model) renderDiscoverRow(idx, width int) string {
 		if rightPlainW == 0 {
 			rightGap = 0
 		}
-		leftGap = max(1, width-prefixW-lipgloss.Width(namePlain)-badgeW-rightPlainW-rightGap)
+		leftGap = max(1, width-prefixW-lipgloss.Width(namePlain)-repoGap-lipgloss.Width(repoPlain)-badgeW-rightPlainW-rightGap)
 	}
 
 	var b strings.Builder
@@ -1378,6 +1421,10 @@ func (m Model) renderDiscoverRow(idx, width int) string {
 		b.WriteString(checkStyle.Render(checkPlain))
 		b.WriteString(m.theme.rowActive.Render(" "))
 		b.WriteString(m.theme.bodyBold.Render(namePlain))
+		if repoPlain != "" {
+			b.WriteString(m.theme.rowActive.Render("  "))
+			b.WriteString(m.theme.muted.Render(repoPlain))
+		}
 		if showBadge {
 			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", leftGap)))
 			b.WriteString(badgeStyle.Render(badgePlain))
@@ -1398,6 +1445,10 @@ func (m Model) renderDiscoverRow(idx, width int) string {
 	b.WriteString(checkStyle.Render(checkPlain))
 	b.WriteByte(' ')
 	b.WriteString(m.theme.body.Render(namePlain))
+	if repoPlain != "" {
+		b.WriteString("  ")
+		b.WriteString(m.theme.muted.Render(repoPlain))
+	}
 	if showBadge {
 		b.WriteString(strings.Repeat(" ", leftGap))
 		b.WriteString(badgeStyle.Render(badgePlain))

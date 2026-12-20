@@ -1234,3 +1234,154 @@ func TestDiscoverLayoutBounds(t *testing.T) {
 		assertBounds(t, "empty-results", m.View().Content, sz.w, sz.h)
 	}
 }
+
+func TestDiscoverRowShowsRepoAndRespectsWidth(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab: TabDiscover,
+		Catalog:    sampleDiscoverCatalog(),
+	})
+
+	// Focused (idx 0: postgres-tuning from supabase/agent-skills) and unfocused (idx 1: react-best-practices from vercel-labs/agent-skills).
+	for _, tc := range []struct {
+		idx  int
+		name string
+		repo string
+	}{
+		{0, "postgres-tuning", "supabase/agent-skills"},
+		{1, "react-best-practices", "vercel-labs/agent-skills"},
+	} {
+		row := m.renderDiscoverRow(tc.idx, 120)
+		if got := lipgloss.Width(row); got > 120 {
+			t.Fatalf("idx %d width 120: got width %d > 120: %q", tc.idx, got, row)
+		}
+		if !strings.Contains(row, tc.name) || !strings.Contains(row, tc.repo) {
+			t.Errorf("idx %d width 120: expected %q and %q in row: %q", tc.idx, tc.name, tc.repo, row)
+		}
+	}
+
+	// Ensure rendered row never exceeds width across narrow and wide sizes.
+	for _, w := range []int{1, 5, 10, 20, 28, 44, 60, 80, 120, 160} {
+		for idx := range m.discoverItems {
+			row := m.renderDiscoverRow(idx, w)
+			if got := lipgloss.Width(row); got > w {
+				t.Errorf("idx %d width %d: got width %d > %d: %q", idx, w, got, w, row)
+			}
+		}
+	}
+
+	// Tight slack (< 10) omits repo label so skill name keeps priority.
+	shortRow := m.renderDiscoverRow(0, 44)
+	if strings.Contains(shortRow, "supabase/agent-skills") {
+		t.Errorf("width 44 should omit repo when slack < 10: %q", shortRow)
+	}
+	if got := lipgloss.Width(shortRow); got > 44 {
+		t.Errorf("width 44: got width %d > 44: %q", got, shortRow)
+	}
+}
+
+func TestDiscoverRepoSelectAllToggle(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+		RepoBrowseFn: func(_ context.Context, repo github.Repo) ([]DiscoverItem, error) {
+			return []DiscoverItem{
+				{
+					Key:      repoKey(repo.String(), "skills/one"),
+					Name:     "skill-one",
+					Repo:     repo.String(),
+					Path:     "skills/one",
+					Origin:   "github",
+					Enriched: true,
+				},
+				{
+					Key:      repoKey(repo.String(), "skills/two"),
+					Name:     "skill-two",
+					Repo:     repo.String(),
+					Path:     "skills/two",
+					Origin:   "github",
+					Enriched: true,
+				},
+			}, nil
+		},
+	})
+
+	// Outside repo mode, 'a' does not select catalog items.
+	m, _ = updateModel(m, keyPress('a', "a", 0))
+	if m.checkedCount() != 0 {
+		t.Fatalf("outside repo mode: checkedCount = %d, want 0", m.checkedCount())
+	}
+
+	// Keep a catalog item checked to ensure repo select-all does not affect it.
+	catItemKey := catalogKey("supabase/agent-skills", "skills/postgres-tuning")
+	m.discoverChecked[catItemKey] = true
+
+	// Enter repo browse mode.
+	m.searchInput.SetValue("acme/pack")
+	cmd := m.onDiscoverQueryChanged()
+	m, _ = updateModel(m, cmd())
+
+	k1 := repoKey("acme/pack", "skills/one")
+	k2 := repoKey("acme/pack", "skills/two")
+
+	// Partial check -> 'a' selects all repo skills.
+	m.discoverChecked[k1] = true
+	m, _ = updateModel(m, keyPress('a', "a", 0))
+	if !m.discoverChecked[k1] || !m.discoverChecked[k2] {
+		t.Fatalf("after first 'a': expected both repo skills checked, got %v", m.discoverChecked)
+	}
+	if !m.discoverChecked[catItemKey] {
+		t.Fatal("expected unrelated catalog selection preserved")
+	}
+	if m.status != "Selected 2 skills from acme/pack." || m.statusTone != statusToneOk {
+		t.Fatalf("unexpected status after select all: %q (tone %v)", m.status, m.statusTone)
+	}
+
+	// Second 'a' deselects all repo skills while keeping catalog item checked.
+	m, _ = updateModel(m, keyPress('a', "a", 0))
+	if m.discoverChecked[k1] || m.discoverChecked[k2] {
+		t.Fatalf("after second 'a': expected repo skills deselected, got %v", m.discoverChecked)
+	}
+	if !m.discoverChecked[catItemKey] {
+		t.Fatal("expected unrelated catalog selection preserved on deselect")
+	}
+	if m.status != "Deselected 2 skills from acme/pack." || m.statusTone != statusToneMuted {
+		t.Fatalf("unexpected status after deselect all: %q (tone %v)", m.status, m.statusTone)
+	}
+
+	// Repo mode with zero github items does nothing.
+	m.discoverRepoItems = nil
+	m.rebuildDiscoverItems()
+	m.status = "keep"
+	m, _ = updateModel(m, keyPress('a', "a", 0))
+	if m.status != "keep" {
+		t.Fatalf("expected status unchanged with no github items, got %q", m.status)
+	}
+}
+
+func TestDiscoverRepoFooterHints(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab: TabDiscover,
+		Catalog:    sampleDiscoverCatalog(),
+	})
+	m.discoverRepoMode = true
+	m.discoverRepoQuery = "acme/pack"
+
+	for _, w := range []int{1, 10, 20, 44, 72, 80, 102, 120, 160} {
+		footer := m.renderFooter(w)
+		if got := lipgloss.Width(footer); got > w {
+			t.Errorf("width %d: footer width %d > %d: %q", w, got, w, footer)
+		}
+		if strings.Contains(footer, "category") || strings.Contains(footer, "cat") || strings.Contains(footer, "←→") {
+			t.Errorf("width %d: repo footer advertised category: %q", w, footer)
+		}
+		if w >= 44 {
+			if !strings.Contains(footer, "select all") {
+				t.Errorf("width %d: repo footer missing 'select all': %q", w, footer)
+			}
+			if !strings.Contains(footer, "esc") {
+				t.Errorf("width %d: repo footer missing 'esc': %q", w, footer)
+			}
+		}
+	}
+}

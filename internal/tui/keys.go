@@ -3,28 +3,29 @@ package tui
 import "charm.land/bubbles/v2/key"
 
 type keyMap struct {
-	Tab1    key.Binding
-	Tab2    key.Binding
-	Tab3    key.Binding
-	NextTab key.Binding
-	PrevTab key.Binding
-	Up      key.Binding
-	Down    key.Binding
-	Left    key.Binding
-	Right   key.Binding
-	Toggle  key.Binding
-	Save    key.Binding
-	Add     key.Binding
-	Delete  key.Binding
-	Search  key.Binding
-	Sort    key.Binding
-	PrevCat key.Binding
-	NextCat key.Binding
-	PgUp    key.Binding
-	PgDown  key.Binding
-	Cancel  key.Binding
-	ForceQ  key.Binding
-	Quit    key.Binding
+	Tab1      key.Binding
+	Tab2      key.Binding
+	Tab3      key.Binding
+	NextTab   key.Binding
+	PrevTab   key.Binding
+	Up        key.Binding
+	Down      key.Binding
+	Left      key.Binding
+	Right     key.Binding
+	Toggle    key.Binding
+	SelectAll key.Binding
+	Save      key.Binding
+	Add       key.Binding
+	Delete    key.Binding
+	Search    key.Binding
+	Sort      key.Binding
+	PrevCat   key.Binding
+	NextCat   key.Binding
+	PgUp      key.Binding
+	PgDown    key.Binding
+	Cancel    key.Binding
+	ForceQ    key.Binding
+	Quit      key.Binding
 }
 
 func newKeyMap() keyMap {
@@ -68,6 +69,10 @@ func newKeyMap() keyMap {
 		Toggle: key.NewBinding(
 			key.WithKeys("space", "x"),
 			key.WithHelp("space", "toggle"),
+		),
+		SelectAll: key.NewBinding(
+			key.WithKeys("a"),
+			key.WithHelp("a", "select all"),
 		),
 		Save: key.NewBinding(
 			key.WithKeys("enter"),
