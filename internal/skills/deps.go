@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"go.yaml.in/yaml/v4"
@@ -88,13 +89,20 @@ func ParseDeps(data []byte) []DepRef {
 }
 
 // DeclaredDepNames returns sorted, deduplicated normalized dependency names
-// declared in data, excluding selfName.
+// declared in data, excluding selfName and links that escape more than one
+// parent directory (such as ../../etc/SKILL.md).
 func DeclaredDepNames(selfName string, data []byte) []string {
 	var names []string
 	seen := make(map[string]bool)
 	for _, ref := range ParseDeps(data) {
 		if ref.Name == "" || strings.EqualFold(ref.Name, selfName) {
 			continue
+		}
+		if ref.Source == "link" {
+			cleaned := path.Clean(ref.Raw)
+			if cleaned == ".." || strings.HasPrefix(cleaned, "../../") {
+				continue
+			}
 		}
 		low := strings.ToLower(ref.Name)
 		if seen[low] {
@@ -105,6 +113,16 @@ func DeclaredDepNames(selfName string, data []byte) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// ReadSkillMDDeps reads dir/SKILL.md with a regular-file check and 256 KiB cap
+// and returns its DeclaredDepNames.
+func ReadSkillMDDeps(dir, selfName string) []string {
+	raw := readFileLimited(filepath.Join(dir, "SKILL.md"), 256<<10)
+	if len(raw) == 0 {
+		return nil
+	}
+	return DeclaredDepNames(selfName, raw)
 }
 
 func splitFrontmatterAndBody(data []byte) (yamlBlock, body string) {
@@ -304,7 +322,7 @@ func cleanMarkdownLinkTarget(raw string) string {
 
 func hasControlChars(s string) bool {
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return true
 		}
 	}

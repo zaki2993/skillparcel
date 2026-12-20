@@ -320,14 +320,12 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	}
 
 	depNames := slices.Clone(rec.Depends)
-	if readableDir != "" {
-		if raw, err := os.ReadFile(filepath.Join(readableDir, "SKILL.md")); err == nil {
-			depNames = mergeDepNames(depNames, skills.DeclaredDepNames(rec.Name, raw))
-		}
-	} else if m.cacheDir != "" && rec.Hash != "" {
-		cacheMD := filepath.Join(m.cacheDir, rec.Hash, rec.Name, "SKILL.md")
-		if raw, err := os.ReadFile(cacheMD); err == nil {
-			depNames = mergeDepNames(depNames, skills.DeclaredDepNames(rec.Name, raw))
+	// Use live SKILL.md only for pre-Phase-8 managed records with no stored depends.
+	if len(depNames) == 0 {
+		if readableDir != "" {
+			depNames = skills.ReadSkillMDDeps(readableDir, rec.Name)
+		} else if m.cacheDir != "" && rec.Hash != "" {
+			depNames = skills.ReadSkillMDDeps(filepath.Join(m.cacheDir, rec.Hash, rec.Name), rec.Name)
 		}
 	}
 	deps := skills.CheckDeps(rec.Name, depNames, presentDeps)
@@ -1028,14 +1026,22 @@ func (m Model) buildRemovePlan(rec store.SkillRecord) removePlan {
 
 func (m Model) allInstalledSkillDeps() map[string][]string {
 	out := make(map[string][]string)
+	managedNames := make(map[string]bool, len(m.state.Skills))
 	for _, r := range m.state.Skills {
-		if r.Name == "" || len(r.Depends) == 0 {
+		if r.Name == "" {
 			continue
 		}
-		out[r.Name] = mergeDepNames(out[r.Name], r.Depends)
+		managedNames[strings.ToLower(r.Name)] = true
+		if len(r.Depends) > 0 {
+			out[r.Name] = mergeDepNames(out[r.Name], r.Depends)
+		}
 	}
 	for _, f := range skills.Scan(uniqueAgentFolders(m.allAgents)) {
 		if f.Skill == nil || len(f.Skill.Depends) == 0 {
+			continue
+		}
+		// Skip managed records that already store resolver-confirmed depends.
+		if managedNames[strings.ToLower(f.Skill.Name)] && len(out[f.Skill.Name]) > 0 {
 			continue
 		}
 		out[f.Skill.Name] = mergeDepNames(out[f.Skill.Name], f.Skill.Depends)

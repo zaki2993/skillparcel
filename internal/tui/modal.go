@@ -1119,9 +1119,9 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		}
 		renderTargets(entry)
 		for _, miss := range entry.Prepared.MissingDeps {
-			label := miss.Name
+			label := sanitizeOneLine(miss.Name)
 			if label == "" {
-				label = miss.Raw
+				label = sanitizeOneLine(miss.Raw)
 			}
 			note := fmt.Sprintf("! Unresolved dependency: %s (not fetched automatically)", label)
 			for _, w := range wrapWords(note, innerW) {
@@ -1140,7 +1140,7 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		if len(content) > 0 {
 			content = append(content, "")
 		}
-		content = append(content, m.theme.sectionLabel.Render(truncateWidth("Dependencies (optional — Space toggles)", innerW)))
+		content = append(content, m.theme.sectionLabel.Render(truncateWidth("Dependencies (optional — Space toggles, PgUp/PgDn scroll)", innerW)))
 		for _, idx := range depIndices {
 			entry := m.modal.installEntries[idx]
 			s := entry.Prepared.Skill
@@ -1174,6 +1174,16 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 				}
 			}
 			renderTargets(entry)
+			for _, miss := range entry.Prepared.MissingDeps {
+				label := sanitizeOneLine(miss.Name)
+				if label == "" {
+					label = sanitizeOneLine(miss.Raw)
+				}
+				note := fmt.Sprintf("    ! Unresolved dependency: %s (not fetched automatically)", label)
+				for _, w := range wrapWords(note, innerW) {
+					content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+				}
+			}
 		}
 	}
 	return content, depLines

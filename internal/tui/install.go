@@ -206,42 +206,34 @@ func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill,
 		}
 
 		depGraph := skills.ResolveRepoDeps(dest, seedDirs, catalog.IgnoredSkillPath)
-		for lowName, deps := range depGraph.DepsBySkill {
-			if idx, ok := seedPos[lowName]; ok && prepared[idx].Skill != nil {
-				prepared[idx].Skill.Depends = mergeDepNames(prepared[idx].Skill.Depends, deps)
+		for lowName, idx := range seedPos {
+			if prepared[idx].Skill != nil {
+				// Replace raw DeclaredDepNames with resolver-confirmed names so
+				// mismatched folder names and escaped links do not leak into state.
+				prepared[idx].Skill.Depends = slices.Clone(depGraph.DepsBySkill[lowName])
 			}
-		}
-		for _, miss := range depGraph.Missing {
-			if idx, ok := seedPos[strings.ToLower(miss.RequiredBy)]; ok {
-				prepared[idx].MissingDeps = append(prepared[idx].MissingDeps, miss)
-			}
-		}
-		if depGraph.Capped && len(g.items) > 0 {
-			prepared[g.items[0]].DepCapped = true
 		}
 
+		depPos := make(map[string]int, len(depGraph.Resolved))
 		for _, dep := range depGraph.Resolved {
 			depSkill, derr := skills.ReadSource(dep.Dir)
 			if derr != nil {
 				for _, reqBy := range dep.RequiredBy {
-					if idx, ok := seedPos[strings.ToLower(reqBy)]; ok {
-						prepared[idx].MissingDeps = append(prepared[idx].MissingDeps, skills.MissingDep{
-							Name:       dep.Name,
-							Raw:        dep.RelPath + " (invalid SKILL.md)",
-							Source:     "frontmatter",
-							RequiredBy: reqBy,
-						})
-					}
+					depGraph.Missing = append(depGraph.Missing, skills.MissingDep{
+						Name:       dep.Name,
+						Raw:        dep.RelPath + " (invalid SKILL.md)",
+						Source:     "frontmatter",
+						RequiredBy: reqBy,
+					})
 				}
 				continue
 			}
 			depSkill.Source = g.repo.Tree(sha, dep.RelPath)
 			depSkill.Revision = sha
 			if deps, ok := depGraph.DepsBySkill[strings.ToLower(dep.Name)]; ok {
-				depSkill.Depends = mergeDepNames(depSkill.Depends, deps)
-			}
-			if deps, ok := depGraph.DepsBySkill[strings.ToLower(depSkill.Name)]; ok {
-				depSkill.Depends = mergeDepNames(depSkill.Depends, deps)
+				depSkill.Depends = slices.Clone(deps)
+			} else {
+				depSkill.Depends = slices.Clone(depGraph.DepsBySkill[strings.ToLower(depSkill.Name)])
 			}
 			depItem := DiscoverItem{
 				Key:         catalogKey(g.repo.String(), dep.RelPath),
@@ -250,6 +242,7 @@ func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill,
 				Path:        dep.RelPath,
 				Description: depSkill.Description,
 			}
+			idx := len(prepared)
 			prepared = append(prepared, PreparedSkill{
 				Item:       depItem,
 				Skill:      depSkill,
@@ -257,6 +250,21 @@ func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill,
 				IsDep:      true,
 				RequiredBy: slices.Clone(dep.RequiredBy),
 			})
+			depPos[strings.ToLower(dep.Name)] = idx
+			depPos[strings.ToLower(depSkill.Name)] = idx
+		}
+
+		// Attach unresolved/external dependency notes to both seed and dep entries.
+		for _, miss := range depGraph.Missing {
+			lowReq := strings.ToLower(miss.RequiredBy)
+			if idx, ok := seedPos[lowReq]; ok {
+				prepared[idx].MissingDeps = append(prepared[idx].MissingDeps, miss)
+			} else if idx, ok := depPos[lowReq]; ok {
+				prepared[idx].MissingDeps = append(prepared[idx].MissingDeps, miss)
+			}
+		}
+		if depGraph.Capped && len(g.items) > 0 {
+			prepared[g.items[0]].DepCapped = true
 		}
 	}
 	return prepared, nil

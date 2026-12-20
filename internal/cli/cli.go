@@ -278,10 +278,12 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			lines = append(lines, "  Agents: "+strings.Join(agentNamesOrIDs(all, r.Agents), ", "))
 		}
 		depNames := slices.Clone(r.Depends)
-		for _, f := range found {
-			if f.Skill != nil && strings.EqualFold(f.Skill.Name, r.Name) {
-				depNames = mergeDepNames(depNames, f.Skill.Depends)
-				break
+		if len(depNames) == 0 {
+			for _, f := range found {
+				if f.Skill != nil && strings.EqualFold(f.Skill.Name, r.Name) {
+					depNames = slices.Clone(f.Skill.Depends)
+					break
+				}
 			}
 		}
 		if deps := skills.CheckDeps(r.Name, depNames, presentDeps); len(deps) > 0 {

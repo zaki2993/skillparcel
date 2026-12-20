@@ -19,11 +19,12 @@ import (
 func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	const sha = "1111111111111111111111111111111111111111"
 	archive := makeZipArchive(t, "owner-repo-"+sha, map[string]string{
-		"skills/phase-loop/SKILL.md":        "---\nname: phase-loop\ndescription: Phased loop.\ndepends:\n  - ext/missing-repo\n---\nRead [full-stop](../full-stop/SKILL.md) and [already](../already-here/SKILL.md).\n",
-		"skills/full-stop/SKILL.md":         "---\nname: full-stop\ndescription: Stop at PR gate.\n---\nRead [full-send](../full-send/SKILL.md).\n",
+		"skills/phase-loop/SKILL.md":        "---\nname: phase-loop\ndescription: Phased loop.\ndepends:\n  - ext/missing-repo\n---\nRead [full-stop](../full-stop/SKILL.md), [already](../already-here/SKILL.md), and [esc](../../../etc/SKILL.md).\n",
+		"skills/full-stop/SKILL.md":         "---\nname: full-stop\ndescription: Stop at PR gate.\ndepends:\n  - ext/transitive-other\n---\nRead [full-send](../full-send/SKILL.md) and [shared](../shared-dir/SKILL.md).\n",
 		"skills/full-send/SKILL.md":         "---\nname: full-send\ndescription: Ship PR.\n---\nRun scripts/check.sh\n",
 		"skills/full-send/scripts/check.sh": "#!/bin/sh\necho ok\n",
 		"skills/already-here/SKILL.md":      "---\nname: already-here\ndescription: Already installed.\n---\nDone.\n",
+		"skills/shared-dir/SKILL.md":        "---\nname: shared-tool\ndescription: Shared helper.\n---\nHelper.\n",
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -63,8 +64,8 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareInstall failed: %v", err)
 	}
-	if len(prepared) != 4 { // phase-loop + full-stop + already-here + full-send
-		t.Fatalf("len(prepared) = %d, want 4", len(prepared))
+	if len(prepared) != 5 { // phase-loop + full-stop + already-here + full-send + shared-tool
+		t.Fatalf("len(prepared) = %d, want 5", len(prepared))
 	}
 
 	m := NewModel(Options{
@@ -83,13 +84,16 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	entries := m.buildInstallPreview(prepared)
 	m.openInstallPreviewModal(entries)
 
-	rendered := m.renderInstallPreviewModal(96, 28)
+	rendered := m.renderInstallPreviewModal(96, 40)
 	for _, want := range []string{
 		"phase-loop",
 		"Unresolved dependency: ext/missing-repo",
+		"Unresolved dependency: ext/transitive-other",
 		"Dependencies (optional",
+		"PgUp/PgDn scroll",
 		"[ ] full-stop",
 		"[ ] full-send",
+		"[ ] shared-tool",
 		"needed by phase-loop",
 		"needed by full-stop",
 		"Contains 1 script file",
@@ -137,6 +141,16 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	}
 	if !slices.Contains(saved.Skills[idx].Depends, "full-stop") {
 		t.Errorf("phase-loop Depends = %v, want full-stop", saved.Skills[idx].Depends)
+	}
+	if slices.Contains(saved.Skills[idx].Depends, "etc") {
+		t.Errorf("phase-loop Depends leaked escaped link etc: %v", saved.Skills[idx].Depends)
+	}
+	fsRecIdx := slices.IndexFunc(saved.Skills, func(r store.SkillRecord) bool { return r.Name == "full-stop" })
+	if fsRecIdx < 0 || !slices.Contains(saved.Skills[fsRecIdx].Depends, "shared-tool") {
+		t.Errorf("full-stop Depends = %+v, want shared-tool", saved.Skills)
+	}
+	if slices.Contains(saved.Skills[fsRecIdx].Depends, "shared-dir") {
+		t.Errorf("full-stop Depends leaked folder basename shared-dir: %v", saved.Skills[fsRecIdx].Depends)
 	}
 
 	// Installed tab shows live dependency status for full-stop (✓) and full-send (✗ missing).

@@ -81,6 +81,18 @@ Ignore inline ` + "`[ghost](../ghost/SKILL.md)`" + ` code.
 		t.Errorf("single depends = %v, want [helper-one]", got)
 	}
 
+	// Escaping links (more than one parent up) must not enter DeclaredDepNames.
+	escaped := []byte("---\nname: a\ndescription: A.\n---\nSee [etc](../../../etc/SKILL.md) and [ok](../ok-sib/SKILL.md).\n")
+	if got := DeclaredDepNames("a", escaped); !reflect.DeepEqual(got, []string{"ok-sib"}) {
+		t.Errorf("escaped DeclaredDepNames = %v, want [ok-sib]", got)
+	}
+
+	// C1 control characters (e.g. U+009B CSI) must be rejected in frontmatter depends.
+	c1 := []byte("---\nname: a\ndescription: A.\ndepends: \"evil\u009b[31m/repo\"\n---\n")
+	if got := ParseDeps(c1); len(got) != 0 {
+		t.Errorf("ParseDeps accepted C1 control char: %+v", got)
+	}
+
 	// Invalid depends shape must not break Read.
 	dir := filepath.Join(t.TempDir(), "weird")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

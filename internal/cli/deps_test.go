@@ -15,10 +15,11 @@ func TestAddWithDepsListAndRemoveWarning(t *testing.T) {
 	home := setupAgents(t, "codex")
 	const sha = "2222222222222222222222222222222222222222"
 	archive := makeRepoZip(t, "owner-repo-"+sha, []zipEntry{
-		{name: "skills/phase-loop/SKILL.md", content: "---\nname: phase-loop\ndescription: Loop.\ndepends:\n  - ext/other\n---\nRead [full-stop](../full-stop/SKILL.md).\n"},
-		{name: "skills/full-stop/SKILL.md", content: "---\nname: full-stop\ndescription: Stop.\n---\nRead [full-send](../full-send/SKILL.md).\n"},
+		{name: "skills/phase-loop/SKILL.md", content: "---\nname: phase-loop\ndescription: Loop.\ndepends:\n  - ext/other\n---\nRead [full-stop](../full-stop/SKILL.md) and [esc](../../../etc/SKILL.md).\n"},
+		{name: "skills/full-stop/SKILL.md", content: "---\nname: full-stop\ndescription: Stop.\ndepends:\n  - ext/trans-other\n---\nRead [full-send](../full-send/SKILL.md) and [shared](../shared-dir/SKILL.md).\n"},
 		{name: "skills/full-send/SKILL.md", content: "---\nname: full-send\ndescription: Send.\n---\nDone.\n"},
 		{name: "skills/full-send/scripts/run.sh", content: "#!/bin/sh\necho hi\n", mode: 0o755},
+		{name: "skills/shared-dir/SKILL.md", content: "---\nname: shared-tool\ndescription: Shared.\n---\nShared.\n"},
 	})
 	startFakeGitHub(t, "owner", "repo", sha, archive)
 
@@ -30,9 +31,11 @@ func TestAddWithDepsListAndRemoveWarning(t *testing.T) {
 	preview := out.String()
 	for _, want := range []string{
 		"unresolved dependency ext/other",
+		"unresolved dependency ext/trans-other",
 		"Missing dependencies (not included; re-run with --with-deps):",
 		"full-stop (needed by phase-loop)",
 		"full-send (needed by full-stop)",
+		"shared-tool (needed by full-stop)",
 		"contains 1 script",
 	} {
 		if !strings.Contains(preview, want) {
@@ -106,6 +109,49 @@ func TestAddWithDepsListAndRemoveWarning(t *testing.T) {
 	idx := slices.IndexFunc(state.Skills, func(r store.SkillRecord) bool { return r.Name == "phase-loop" })
 	if idx < 0 || !slices.Contains(state.Skills[idx].Depends, "full-stop") {
 		t.Errorf("state depends missing full-stop: %+v", state.Skills)
+	}
+	if slices.Contains(state.Skills[idx].Depends, "etc") {
+		t.Errorf("state depends leaked escaped link etc: %v", state.Skills[idx].Depends)
+	}
+
+	// Simulate pre-Phase-8 state (no Depends stored) and verify no-op reinstall persists Depends.
+	state.Skills[idx].Depends = nil
+	if err := store.SaveState(statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"add", "--skill", "phase-loop", "--yes", "owner/repo"}, &out, &errBuf); code != 0 {
+		t.Fatalf("no-op reinstall failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	reloaded, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rIdx := slices.IndexFunc(reloaded.Skills, func(r store.SkillRecord) bool { return r.Name == "phase-loop" })
+	if rIdx < 0 || !slices.Contains(reloaded.Skills[rIdx].Depends, "full-stop") {
+		t.Errorf("no-op reinstall did not persist depends: %+v", reloaded.Skills)
+	}
+}
+
+func TestAddPreviewLabelsConflictingDep(t *testing.T) {
+	home := setupAgents(t, "codex")
+	pack := filepath.Join(t.TempDir(), "pack")
+	mainDir := writeSkillDir(t, pack, "main-skill", "Main.", nil, nil)
+	if err := os.WriteFile(filepath.Join(mainDir, "SKILL.md"),
+		[]byte("---\nname: main-skill\ndescription: Main.\n---\nRead [helper](../helper-skill/SKILL.md).\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSkillDir(t, pack, "helper-skill", "Repo version.", nil, nil)
+	// Place a conflicting copy in Codex's skills folder.
+	writeSkillDir(t, filepath.Join(home, ".agents", "skills"), "helper-skill", "Different local version.", nil, nil)
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"add", mainDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("preview failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Additional dependencies") || !strings.Contains(out.String(), "[conflict on disk]") {
+		t.Errorf("preview should label conflicting dep:\n%s", out.String())
 	}
 }
 

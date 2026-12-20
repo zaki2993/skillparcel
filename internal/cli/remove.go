@@ -119,14 +119,21 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 
 func buildRemovePlan(rec store.SkillRecord, all []agents.Agent, state store.State) cliRemovePlan {
 	skillDeps := make(map[string][]string)
+	managedNames := make(map[string]bool, len(state.Skills))
 	for _, r := range state.Skills {
-		if r.Name == "" || len(r.Depends) == 0 {
+		if r.Name == "" {
 			continue
 		}
-		skillDeps[r.Name] = mergeDepNames(skillDeps[r.Name], r.Depends)
+		managedNames[strings.ToLower(r.Name)] = true
+		if len(r.Depends) > 0 {
+			skillDeps[r.Name] = mergeDepNames(skillDeps[r.Name], r.Depends)
+		}
 	}
 	for _, f := range skills.Scan(uniqueAgentFolders(all)) {
 		if f.Skill == nil || len(f.Skill.Depends) == 0 {
+			continue
+		}
+		if managedNames[strings.ToLower(f.Skill.Name)] && len(skillDeps[f.Skill.Name]) > 0 {
 			continue
 		}
 		skillDeps[f.Skill.Name] = mergeDepNames(skillDeps[f.Skill.Name], f.Skill.Depends)

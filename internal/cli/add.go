@@ -179,9 +179,8 @@ func loadLocalSkill(source, skillFilter, home string) (*loadedSource, error) {
 		MissingDeps: graph.Missing,
 		DepCapped:   graph.Capped,
 	}
-	if deps, ok := graph.DepsBySkill[strings.ToLower(s.Name)]; ok {
-		s.Depends = mergeDepNames(s.Depends, deps)
-	}
+	// Replace raw DeclaredDepNames with resolver-confirmed names.
+	s.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(s.Name)])
 	for _, dep := range graph.Resolved {
 		ds, derr := skills.ReadSource(dep.Dir)
 		if derr != nil {
@@ -196,10 +195,9 @@ func loadLocalSkill(source, skillFilter, home string) (*loadedSource, error) {
 			continue
 		}
 		if deps, ok := graph.DepsBySkill[strings.ToLower(dep.Name)]; ok {
-			ds.Depends = mergeDepNames(ds.Depends, deps)
-		}
-		if deps, ok := graph.DepsBySkill[strings.ToLower(ds.Name)]; ok {
-			ds.Depends = mergeDepNames(ds.Depends, deps)
+			ds.Depends = slices.Clone(deps)
+		} else {
+			ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(ds.Name)])
 		}
 		out.Deps = append(out.Deps, ds)
 		out.DepReqBy[strings.ToLower(ds.Name)] = slices.Clone(dep.RequiredBy)
@@ -342,9 +340,8 @@ func discoverRepoSkills(repoRoot, realRoot string, repo github.Repo, sha, skillF
 
 func buildLoadedSourceFromGraph(seeds []*skills.Skill, graph skills.DepGraph, repo github.Repo, sha string) *loadedSource {
 	for _, s := range seeds {
-		if deps, ok := graph.DepsBySkill[strings.ToLower(s.Name)]; ok {
-			s.Depends = mergeDepNames(s.Depends, deps)
-		}
+		// Replace raw DeclaredDepNames with resolver-confirmed names.
+		s.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(s.Name)])
 	}
 	res := &loadedSource{
 		Skills:      seeds,
@@ -368,10 +365,9 @@ func buildLoadedSourceFromGraph(seeds []*skills.Skill, graph skills.DepGraph, re
 		ds.Source = repo.Tree(sha, dep.RelPath)
 		ds.Revision = sha
 		if deps, ok := graph.DepsBySkill[strings.ToLower(dep.Name)]; ok {
-			ds.Depends = mergeDepNames(ds.Depends, deps)
-		}
-		if deps, ok := graph.DepsBySkill[strings.ToLower(ds.Name)]; ok {
-			ds.Depends = mergeDepNames(ds.Depends, deps)
+			ds.Depends = slices.Clone(deps)
+		} else {
+			ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(ds.Name)])
 		}
 		res.Deps = append(res.Deps, ds)
 		res.DepReqBy[strings.ToLower(ds.Name)] = slices.Clone(dep.RequiredBy)
@@ -474,14 +470,8 @@ func buildAddPreview(loaded *loadedSource, selected, all []agents.Agent, state s
 		seedIdx[strings.ToLower(s.Name)] = len(entries)
 		entries = append(entries, e)
 	}
-	for _, miss := range loaded.MissingDeps {
-		if idx, ok := seedIdx[strings.ToLower(miss.RequiredBy)]; ok {
-			entries[idx].MissingDeps = append(entries[idx].MissingDeps, miss)
-		}
-	}
-	if loaded.DepCapped && len(entries) > 0 {
-		entries[0].DepCapped = true
-	}
+	depEntryIdx := make(map[string]int, len(loaded.Deps))
+	depOptIdx := make(map[string]int, len(loaded.Deps))
 	for _, ds := range loaded.Deps {
 		if ds == nil {
 			continue
@@ -491,10 +481,28 @@ func buildAddPreview(loaded *loadedSource, selected, all []agents.Agent, state s
 			continue
 		}
 		if withDeps {
+			depEntryIdx[strings.ToLower(ds.Name)] = len(entries)
 			entries = append(entries, e)
 		} else {
+			depOptIdx[strings.ToLower(ds.Name)] = len(optionalDeps)
 			optionalDeps = append(optionalDeps, e)
 		}
+	}
+	// Attach unresolved/external dependency notes to seed, included dep, or optional dep entries.
+	for _, miss := range loaded.MissingDeps {
+		lowReq := strings.ToLower(miss.RequiredBy)
+		if idx, ok := seedIdx[lowReq]; ok {
+			entries[idx].MissingDeps = append(entries[idx].MissingDeps, miss)
+		} else if idx, ok := depEntryIdx[lowReq]; ok {
+			entries[idx].MissingDeps = append(entries[idx].MissingDeps, miss)
+		} else if idx, ok := depOptIdx[lowReq]; ok {
+			optionalDeps[idx].MissingDeps = append(optionalDeps[idx].MissingDeps, miss)
+		} else if len(entries) > 0 {
+			entries[0].MissingDeps = append(entries[0].MissingDeps, miss)
+		}
+	}
+	if loaded.DepCapped && len(entries) > 0 {
+		entries[0].DepCapped = true
 	}
 	return entries, optionalDeps
 }
@@ -519,23 +527,43 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 		}
 		printPreviewTargets(out, home, e.Targets)
 		for _, miss := range e.MissingDeps {
-			label := miss.Name
+			label := sanitizeLine(miss.Name)
 			if label == "" {
-				label = miss.Raw
+				label = sanitizeLine(miss.Raw)
 			}
-			fmt.Fprintf(out, "  Note: unresolved dependency %s (not fetched automatically).\n", label)
+			if miss.RequiredBy != "" && !strings.EqualFold(miss.RequiredBy, e.Skill.Name) {
+				fmt.Fprintf(out, "  Note: unresolved dependency %s (needed by %s; not fetched automatically).\n", label, sanitizeLine(miss.RequiredBy))
+			} else {
+				fmt.Fprintf(out, "  Note: unresolved dependency %s (not fetched automatically).\n", label)
+			}
 		}
 		if e.DepCapped {
 			fmt.Fprintf(out, "  Note: dependency limit (%d) reached; extra dependencies were skipped.\n", skills.MaxResolvedDeps)
 		}
 	}
 	if len(optionalDeps) > 0 {
+		hasConflict := false
+		for _, d := range optionalDeps {
+			for _, t := range d.Targets {
+				if t.Status == skills.Blocked {
+					hasConflict = true
+					break
+				}
+			}
+		}
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, "Missing dependencies (not included; re-run with --with-deps):")
+		if hasConflict {
+			fmt.Fprintln(out, "Additional dependencies (not included; re-run with --with-deps):")
+		} else {
+			fmt.Fprintln(out, "Missing dependencies (not included; re-run with --with-deps):")
+		}
 		for _, d := range optionalDeps {
 			line := "  " + d.Skill.Name
 			if len(d.RequiredBy) > 0 {
 				line += " (needed by " + strings.Join(d.RequiredBy, ", ") + ")"
+			}
+			if slices.ContainsFunc(d.Targets, func(t cliPreviewTarget) bool { return t.Status == skills.Blocked }) {
+				line += " [conflict on disk]"
 			}
 			if len(d.Targets) > 0 {
 				line += "  " + shortPath(home, d.Targets[0].Dest)
@@ -543,6 +571,13 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 			fmt.Fprintln(out, line)
 			if d.Scripts > 0 {
 				fmt.Fprintf(out, "    Warning: contains %d %s. Skillparcel never runs scripts; review before use.\n", d.Scripts, pluralize(d.Scripts, "script", "scripts"))
+			}
+			for _, miss := range d.MissingDeps {
+				label := sanitizeLine(miss.Name)
+				if label == "" {
+					label = sanitizeLine(miss.Raw)
+				}
+				fmt.Fprintf(out, "    Note: unresolved dependency %s (not fetched automatically).\n", label)
 			}
 		}
 	}
@@ -699,6 +734,10 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 			stateChanged = true
 		} else if hadExisting && origHash == s.Hash && skillPresent > 0 {
 			cacheApprovedCopy(cacheDir, s)
+			if !slices.Equal(fresh.Skills[recIdx].Depends, rec.Depends) {
+				fresh.Skills[recIdx].Depends = rec.Depends
+				stateChanged = true
+			}
 		}
 	}
 
