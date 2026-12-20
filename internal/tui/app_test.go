@@ -2,6 +2,8 @@ package tui
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -175,5 +177,22 @@ func TestRunExitsOnQuitKey(t *testing.T) {
 	var out bytes.Buffer
 	if err := Run(Options{In: in, Out: &out}); err != nil {
 		t.Fatalf("Run returned error: %v", err)
+	}
+}
+
+func TestNormalizeRunError(t *testing.T) {
+	if err := normalizeRunError(nil); err != nil {
+		t.Fatalf("normalizeRunError(nil) = %v, want nil", err)
+	}
+	if err := normalizeRunError(tea.ErrInterrupted); err != nil {
+		t.Fatalf("normalizeRunError(tea.ErrInterrupted) = %v, want nil", err)
+	}
+	wrapped := fmt.Errorf("program stopped: %w", tea.ErrInterrupted)
+	if err := normalizeRunError(wrapped); err != nil {
+		t.Fatalf("normalizeRunError(wrapped) = %v, want nil", err)
+	}
+	sentinel := errors.New("terminal failed")
+	if err := normalizeRunError(sentinel); !errors.Is(err, sentinel) {
+		t.Fatalf("normalizeRunError(sentinel) = %v, want %v", err, sentinel)
 	}
 }

@@ -91,6 +91,45 @@ func TestRunReadOnlyCommandsCreateNoFiles(t *testing.T) {
 	}
 }
 
+func TestDeferredCommandsHelp(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"add --help", []string{"add", "--help"}},
+		{"remove -h", []string{"remove", "-h"}},
+		{"sync --help", []string{"sync", "--help"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolateEnv(t)
+			var stdout, stderr bytes.Buffer
+			code := Run(tt.args, &stdout, &stderr)
+
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0", code)
+			}
+			if stdout.Len() == 0 {
+				t.Error("stdout is empty, want help text")
+			}
+			if !strings.Contains(stdout.String(), "v2 Phases 5-6") {
+				t.Errorf("stdout = %q, want it to mention v2 Phases 5-6", stdout.String())
+			}
+			if stderr.Len() > 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+			entries, err := os.ReadDir(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) > 0 {
+				t.Errorf("Run(%v) created %d entries in HOME, want 0", tt.args, len(entries))
+			}
+		})
+	}
+}
+
 func TestAgentsReportsSavedConfig(t *testing.T) {
 	isolateEnv(t)
 	cfgPath, err := store.ConfigPath()

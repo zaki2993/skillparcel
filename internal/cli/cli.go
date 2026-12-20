@@ -85,8 +85,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		case "list":
 			return runList(fs.Args()[1:], stdout, stderr)
 		case "add", "remove", "sync":
-			fmt.Fprintf(stderr, "skillparcel: %q will be wired in v2 Phases 5-6.\n", cmd)
-			return 1
+			return runDeferred(cmd, fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}
@@ -97,6 +96,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return runTUI(stderr)
+}
+
+func runDeferred(cmd string, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if errors.Is(fs.Parse(args), flag.ErrHelp) {
+		fmt.Fprintf(stdout, "Usage: skillparcel %s\nThis command is planned for v2 Phases 5-6.\n", cmd)
+		return 0
+	}
+	fmt.Fprintf(stderr, "skillparcel: %q will be wired in v2 Phases 5-6.\n", cmd)
+	return 1
 }
 
 func runTUI(stderr io.Writer) int {

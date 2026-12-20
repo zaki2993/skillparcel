@@ -8,7 +8,6 @@ type theme struct {
 	brand       lipgloss.Style
 	tabActive   lipgloss.Style
 	tabInactive lipgloss.Style
-	tabKey      lipgloss.Style
 	pill        lipgloss.Style
 	pillEmpty   lipgloss.Style
 	panel       lipgloss.Style
@@ -47,8 +46,6 @@ func newTheme(isDark bool) theme {
 		tabInactive: lipgloss.NewStyle().
 			Foreground(mutedColor).
 			Padding(0, 1),
-		tabKey: lipgloss.NewStyle().
-			Foreground(dimColor),
 		pill: lipgloss.NewStyle().
 			Foreground(pillFg).
 			Background(pillBg).

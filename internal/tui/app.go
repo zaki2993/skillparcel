@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -80,6 +81,13 @@ func Run(opts Options) error {
 		progOpts = append(progOpts, tea.WithOutput(opts.Out))
 	}
 	_, err := tea.NewProgram(m, progOpts...).Run()
+	return normalizeRunError(err)
+}
+
+func normalizeRunError(err error) error {
+	if errors.Is(err, tea.ErrInterrupted) {
+		return nil
+	}
 	return err
 }
 
