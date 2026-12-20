@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,10 +23,167 @@ const (
 	statusToneErr
 )
 
+const (
+	unsavedAgentsKeptMsg = "Unsaved agent changes kept. Open Agents (3) to save or discard."
+	quitGuardPrefix      = "Unsaved agent changes. Press q again to quit"
+)
+
+func (m *Model) disarmQuit() {
+	if !m.quitArmed {
+		return
+	}
+	m.quitArmed = false
+	if strings.HasPrefix(m.status, quitGuardPrefix) {
+		m.setStatus("", statusToneMuted)
+	}
+}
+
+func (m Model) quitGuardMsg() string {
+	switch {
+	case m.tab == TabAgents && m.firstRun:
+		return quitGuardPrefix + ", Enter to save, or Esc to reset."
+	case m.tab == TabAgents:
+		return quitGuardPrefix + ", Enter to save, or Esc to discard."
+	case m.firstRun:
+		return quitGuardPrefix + ", or open Agents (3) to save or reset."
+	default:
+		return quitGuardPrefix + ", or open Agents (3) to save or discard."
+	}
+}
+
 func (m *Model) setStatus(text string, tone statusTone) {
 	m.status = text
 	m.statusTone = tone
 	m.discoverStatusOwned = false
+}
+
+func (m Model) switchTab(target Tab) (tea.Model, tea.Cmd) {
+	leavingAgentsDirty := m.tab == TabAgents && target != TabAgents && m.agentsDirty()
+	m.tab = target
+	if target == TabAgents {
+		m.refreshAgentSkillCounts()
+		if m.status == unsavedAgentsKeptMsg {
+			m.setStatus("", statusToneMuted)
+		}
+		return m, nil
+	}
+	var cmd tea.Cmd
+	if target == TabDiscover {
+		cmd = m.maybeLookupFocused()
+	} else if target == TabInstalled {
+		m.refreshInstalledTab()
+	}
+	if leavingAgentsDirty {
+		m.setStatus(unsavedAgentsKeptMsg, statusToneWarn)
+	}
+	return m, cmd
+}
+
+func (m *Model) syncAgentsSnapshot() {
+	m.savedAllAgents = cloneAgents(m.allAgents)
+	m.savedDetections = slices.Clone(m.detections)
+	m.savedSelected = make(map[string]bool, len(m.selected))
+	for id, on := range m.selected {
+		if on {
+			m.savedSelected[id] = true
+		}
+	}
+}
+
+func (m Model) agentsDirty() bool {
+	if len(m.allAgents) != len(m.savedAllAgents) {
+		return true
+	}
+	for i, a := range m.allAgents {
+		s := m.savedAllAgents[i]
+		if a.Command != s.Command || a.Name != s.Name || a.Custom != s.Custom {
+			return true
+		}
+		if !slices.Equal(a.Folders, s.Folders) {
+			return true
+		}
+		if m.selected[a.Command] != m.savedSelected[a.Command] {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) revertAgents() {
+	m.allAgents = cloneAgents(m.savedAllAgents)
+	m.detections = slices.Clone(m.savedDetections)
+	m.selected = make(map[string]bool, len(m.savedSelected))
+	for id, on := range m.savedSelected {
+		if on {
+			m.selected[id] = true
+		}
+	}
+	if len(m.allAgents) == 0 {
+		m.agentCursor = 0
+	} else if m.agentCursor >= len(m.allAgents) {
+		m.agentCursor = len(m.allAgents) - 1
+	}
+	m.refreshAgentSkillCounts()
+	if m.firstRun {
+		m.setStatus("Reset agents to detected defaults.", statusToneMuted)
+	} else {
+		m.setStatus("Discarded unsaved agent changes.", statusToneMuted)
+	}
+}
+
+func (m *Model) refreshAgentSkillCounts() {
+	m.agentSkillCounts = computeAgentSkillCounts(m.allAgents)
+}
+
+func computeAgentSkillCounts(all []agents.Agent) map[string]int {
+	counts := make(map[string]int, len(all))
+	folderEntries := make(map[string][]string)
+
+	readFolder := func(folder string) []string {
+		key := agents.ResolvePath(folder)
+		if cached, ok := folderEntries[key]; ok {
+			return cached
+		}
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			folderEntries[key] = nil
+			return nil
+		}
+		names := make([]string, 0, len(entries))
+		for _, ent := range entries {
+			if strings.HasPrefix(ent.Name(), ".") {
+				continue
+			}
+			if skillDirExistsOnDisk(filepath.Join(folder, ent.Name())) {
+				names = append(names, strings.ToLower(ent.Name()))
+			}
+		}
+		folderEntries[key] = names
+		return names
+	}
+
+	for _, a := range all {
+		seen := make(map[string]bool)
+		for _, folder := range a.Folders {
+			if folder == "" {
+				continue
+			}
+			for _, name := range readFolder(folder) {
+				seen[name] = true
+			}
+		}
+		counts[a.Command] = len(seen)
+	}
+	return counts
+}
+
+func cloneAgents(in []agents.Agent) []agents.Agent {
+	out := make([]agents.Agent, len(in))
+	for i, a := range in {
+		a.Folders = slices.Clone(a.Folders)
+		out[i] = a
+	}
+	return out
 }
 
 func (m Model) updateAgents(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -45,15 +203,45 @@ func (m Model) updateAgents(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case key.Matches(msg, m.keys.Add):
 		return m, m.openAddCustomModal()
+	case key.Matches(msg, m.keys.Edit):
+		return m, m.openEditFocusedCustom()
 	case key.Matches(msg, m.keys.Delete):
 		m.deleteFocusedAgent()
+	case key.Matches(msg, m.keys.Cancel):
+		if m.agentsDirty() {
+			m.revertAgents()
+		}
 	case key.Matches(msg, m.keys.Save):
 		m.saveAgents()
 	}
 	return m, nil
 }
 
+func (m *Model) openEditFocusedCustom() tea.Cmd {
+	if len(m.allAgents) == 0 {
+		return nil
+	}
+	a := m.allAgents[m.agentCursor]
+	if !a.Custom {
+		m.setStatus("Built-in agents cannot be edited.", statusToneWarn)
+		return nil
+	}
+	return m.openEditCustomModal(a)
+}
+
 func (m *Model) submitCustomAgent() {
+	editID := m.modal.editAgentID
+	editIdx := -1
+	if editID != "" {
+		editIdx = slices.IndexFunc(m.allAgents, func(a agents.Agent) bool {
+			return a.Command == editID
+		})
+		if editIdx < 0 {
+			m.closeModal()
+			return
+		}
+	}
+
 	name := strings.TrimSpace(m.modal.nameInput.Value())
 	if name == "" {
 		m.modal.errMsg = "Enter an agent name."
@@ -63,7 +251,10 @@ func (m *Model) submitCustomAgent() {
 		m.modal.errMsg = "Name cannot contain control characters."
 		return
 	}
-	for _, a := range m.allAgents {
+	for i, a := range m.allAgents {
+		if i == editIdx {
+			continue
+		}
 		if strings.EqualFold(a.Name, name) {
 			m.modal.errMsg = fmt.Sprintf("An agent named %q already exists.", a.Name)
 			return
@@ -83,11 +274,41 @@ func (m *Model) submitCustomAgent() {
 			return
 		}
 	}
-	for _, a := range m.allAgents {
+	for i, a := range m.allAgents {
+		if i == editIdx {
+			continue
+		}
 		if agents.Reads(a, cleanFolder) {
 			m.modal.errMsg = fmt.Sprintf("Folder already used by %s.", a.Name)
 			return
 		}
+	}
+
+	if editIdx >= 0 {
+		old := m.allAgents[editIdx]
+		oldFolder := ""
+		if len(old.Folders) > 0 {
+			oldFolder = filepath.Clean(old.Folders[0])
+		}
+		if name == old.Name && cleanFolder == oldFolder {
+			m.closeModal()
+			m.setStatus("No changes to custom agent.", statusToneMuted)
+			return
+		}
+		updated := old
+		updated.Name = name
+		updated.ConfigDir = cleanFolder
+		updated.Folders = []string{cleanFolder}
+		det := agents.Detect([]agents.Agent{updated}, m.lookPath)
+		m.allAgents[editIdx] = updated
+		if editIdx < len(m.detections) {
+			m.detections[editIdx] = det[0]
+		}
+		m.agentCursor = editIdx
+		m.refreshAgentSkillCounts()
+		m.closeModal()
+		m.setStatus(fmt.Sprintf("Updated custom agent %q. Press Enter to save.", name), statusToneOk)
+		return
 	}
 
 	existingIDs := make([]string, 0, len(m.allAgents)+len(m.savedAgents)+len(m.preservedCustom)+len(m.state.Skills))
@@ -120,6 +341,7 @@ func (m *Model) submitCustomAgent() {
 	m.detections = append(m.detections, det[0])
 	m.selected[id] = true
 	m.agentCursor = len(m.allAgents) - 1
+	m.refreshAgentSkillCounts()
 	m.closeModal()
 	m.setStatus(fmt.Sprintf("Added custom agent %q. Press Enter to save.", name), statusToneOk)
 }
@@ -133,13 +355,29 @@ func (m *Model) deleteFocusedAgent() {
 		m.setStatus("Built-in agents cannot be deleted. Press Space to toggle off.", statusToneWarn)
 		return
 	}
-	m.allAgents = slices.Delete(m.allAgents, m.agentCursor, m.agentCursor+1)
-	if m.agentCursor < len(m.detections) {
-		m.detections = slices.Delete(m.detections, m.agentCursor, m.agentCursor+1)
+	m.openDeleteCustomModal(a)
+}
+
+func (m *Model) confirmDeleteCustomAgent() {
+	id := m.modal.deleteAgentID
+	m.closeModal()
+	idx := slices.IndexFunc(m.allAgents, func(a agents.Agent) bool {
+		return a.Command == id && a.Custom
+	})
+	if idx < 0 {
+		return
+	}
+	a := m.allAgents[idx]
+	m.allAgents = slices.Delete(m.allAgents, idx, idx+1)
+	if idx < len(m.detections) {
+		m.detections = slices.Delete(m.detections, idx, idx+1)
 	}
 	delete(m.selected, a.Command)
+	delete(m.agentSkillCounts, a.Command)
 	if m.agentCursor >= len(m.allAgents) && len(m.allAgents) > 0 {
 		m.agentCursor = len(m.allAgents) - 1
+	} else if len(m.allAgents) == 0 {
+		m.agentCursor = 0
 	}
 	m.setStatus(fmt.Sprintf("Removed custom agent %q. Press Enter to save.", a.Name), statusToneWarn)
 }
@@ -182,11 +420,29 @@ func (m *Model) saveAgents() {
 			newlyAdded = append(newlyAdded, id)
 		}
 	}
+	var repointed []string
+	repointedHasSkills := false
+	for _, a := range m.allAgents {
+		if !a.Custom || len(a.Folders) == 0 || !slices.Contains(m.savedAgents, a.Command) {
+			continue
+		}
+		prevIdx := slices.IndexFunc(m.savedAllAgents, func(s agents.Agent) bool { return s.Command == a.Command })
+		if prevIdx >= 0 && len(m.savedAllAgents[prevIdx].Folders) > 0 &&
+			filepath.Clean(m.savedAllAgents[prevIdx].Folders[0]) != filepath.Clean(a.Folders[0]) {
+			repointed = append(repointed, a.Name)
+			if slices.Contains(selectedIDs, a.Command) && slices.ContainsFunc(m.state.Skills, func(sk store.SkillRecord) bool {
+				return slices.Contains(sk.Agents, a.Command)
+			}) {
+				repointedHasSkills = true
+			}
+		}
+	}
 
 	wasFirstRun := m.firstRun
 	m.config = newCfg
 	m.savedAgents = slices.Clone(selectedIDs)
 	m.activeAgents = resolveAgentNames(m.allAgents, selectedIDs)
+	m.syncAgentsSnapshot()
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 
@@ -198,14 +454,43 @@ func (m *Model) saveAgents() {
 		m.setStatus(fmt.Sprintf("✓ Saved %d %s. Browse Discover or edit Agents anytime.", count, label), statusToneOk)
 		return
 	}
+	repointedNote := ""
+	if len(repointed) > 0 {
+		joined := strings.Join(repointed, ", ")
+		if repointedHasSkills {
+			repointedNote = fmt.Sprintf("Old files for %s stay; press 2 to repair.", joined)
+		} else {
+			repointedNote = fmt.Sprintf("Old files for %s stay in old folder.", joined)
+		}
+	}
 	if len(newlyAdded) > 0 && len(m.state.Skills) > 0 {
-		m.openSyncModal(newlyAdded, resolveAgentNames(m.allAgents, newlyAdded))
+		syncNote := repointedNote
+		if repointedHasSkills {
+			syncNote = "Old files stay; press 2 to repair."
+		} else if len(repointed) > 0 {
+			syncNote = "Old files stay in old folder."
+		}
+		m.openSyncModal(newlyAdded, resolveAgentNames(m.allAgents, newlyAdded), syncNote, repointedHasSkills)
+		return
+	}
+	if repointedNote != "" {
+		tone := statusToneOk
+		if repointedHasSkills {
+			tone = statusToneWarn
+		}
+		m.setStatus(fmt.Sprintf("✓ Saved %d %s. %s", count, label, repointedNote), tone)
 		return
 	}
 	m.setStatus(fmt.Sprintf("✓ Saved %d %s.", count, label), statusToneOk)
 }
 
 func (m *Model) applySyncToExistingSkills() {
+	note := m.modal.syncNote
+	warn := m.modal.syncWarn
+	tone := statusToneOk
+	if warn {
+		tone = statusToneWarn
+	}
 	next := cloneState(m.state)
 	if m.statePath != "" {
 		fresh, err := store.LoadState(m.statePath)
@@ -216,7 +501,7 @@ func (m *Model) applySyncToExistingSkills() {
 		if len(fresh.Skills) == 0 {
 			m.state = fresh
 			m.closeModal()
-			m.setStatus("✓ Saved agents. No saved skills remain.", statusToneOk)
+			m.setStatus(appendNote("✓ Saved agents. No saved skills remain.", note), tone)
 			return
 		}
 		next = fresh
@@ -239,10 +524,18 @@ func (m *Model) applySyncToExistingSkills() {
 	m.refreshInstalledTab()
 	skillCount := len(next.Skills)
 	m.closeModal()
-	m.setStatus(
-		fmt.Sprintf("✓ Saved agents and marked %d %s for sync.", skillCount, pluralize(skillCount, "skill", "skills")),
-		statusToneOk,
-	)
+	msg := fmt.Sprintf("✓ Saved agents and marked %d %s for sync.", skillCount, pluralize(skillCount, "skill", "skills"))
+	if note != "" {
+		msg = appendNote(fmt.Sprintf("✓ Saved; synced %d %s.", skillCount, pluralize(skillCount, "skill", "skills")), note)
+	}
+	m.setStatus(msg, tone)
+}
+
+func appendNote(base, note string) string {
+	if note == "" {
+		return base
+	}
+	return base + " " + note
 }
 
 func (m Model) renderAgents(width, height int) string {
@@ -260,9 +553,14 @@ func (m Model) renderAgents(width, height int) string {
 		bannerLine := " " + truncateWidth(bannerText, max(1, width-2)) + " "
 		lines = append(lines, m.theme.banner.Width(width).Render(bannerLine))
 		used++
+	} else if !m.firstRun && m.agentsDirty() && height >= 4 {
+		bannerText := "Unsaved changes — press Enter to save, Esc to discard"
+		bannerLine := " " + truncateWidth(bannerText, max(1, width-2)) + " "
+		lines = append(lines, m.theme.bannerWarn.Width(width).Render(bannerLine))
+		used++
 	} else if height >= 5 {
-		ruleLen := min(width, max(12, min(48, width/2)))
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", ruleLen)))
+		summaryText := "Selected agents receive skills you install."
+		lines = append(lines, m.theme.muted.Render(truncateWidth(summaryText, width)))
 		used++
 	}
 
@@ -293,10 +591,13 @@ func (m Model) renderAgents(width, height int) string {
 
 func (m Model) renderAgentsSplit(width, height int) string {
 	gap := 2
-	leftW := max(28, (width-gap)*54/100)
+	leftW := max(32, (width-gap)*68/100)
+	if width-gap-leftW < 30 {
+		leftW = max(28, width-gap-30)
+	}
 	rightW := max(20, width-gap-leftW)
 
-	left := m.renderAgentList(leftW, height)
+	left := m.renderAgentListPane(leftW, height)
 	right := m.renderAgentInspector(rightW, height)
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
 }
@@ -313,6 +614,14 @@ func (m Model) renderAgentsStacked(width, height int) string {
 		detailH = 4
 	}
 	listH := max(1, height-detailH-1)
+	sharedLines := m.sharedFolderLines(width)
+	// Include shared-folder summary below list rows only when it fits comfortably.
+	if len(sharedLines) > 0 && listH >= len(m.allAgents)+1+len(sharedLines) {
+		list := m.renderAgentListPane(width, listH)
+		rule := m.theme.rule.Render(strings.Repeat("─", width))
+		detail := m.renderAgentDetailCompact(width, detailH)
+		return lipgloss.JoinVertical(lipgloss.Left, list, rule, detail)
+	}
 	if len(m.allAgents) < listH {
 		listH = max(1, len(m.allAgents))
 		detailH = max(1, height-listH-1)
@@ -324,19 +633,122 @@ func (m Model) renderAgentsStacked(width, height int) string {
 	return lipgloss.JoinVertical(lipgloss.Left, list, rule, detail)
 }
 
-func (m Model) renderAgentList(width, height int) string {
-	if height <= 0 {
-		return ""
+func (m Model) renderAgentListPane(width, height int) string {
+	shared := m.sharedFolderLines(width)
+	listH := height
+	showShared := false
+	if len(shared) > 0 && height >= len(m.allAgents)+1+len(shared) {
+		showShared = true
+		listH = len(m.allAgents)
 	}
-	start, end := visibleWindow(m.agentCursor, len(m.allAgents), height)
-	rows := make([]string, 0, height)
-	for i := start; i < end; i++ {
-		rows = append(rows, m.renderAgentRow(i, width))
+
+	rows := strings.Split(m.renderAgentList(width, listH), "\n")
+	if showShared {
+		if len(rows)+1+len(shared) <= height {
+			rows = append(rows, "")
+		}
+		rows = append(rows, shared...)
 	}
 	return fitLines(rows, height)
 }
 
-func (m Model) renderAgentRow(idx, width int) string {
+func (m Model) sharedFolderLines(width int) []string {
+	type group struct {
+		folder  string
+		readers []string
+	}
+	var groups []group
+	idxByResolved := make(map[string]int)
+	for _, a := range m.allAgents {
+		for _, f := range a.Folders {
+			if f == "" {
+				continue
+			}
+			key := agents.ResolvePath(f)
+			if i, ok := idxByResolved[key]; ok {
+				if !slices.Contains(groups[i].readers, a.Name) {
+					groups[i].readers = append(groups[i].readers, a.Name)
+				}
+				continue
+			}
+			idxByResolved[key] = len(groups)
+			groups = append(groups, group{folder: f, readers: []string{a.Name}})
+		}
+	}
+
+	var lines []string
+	for _, g := range groups {
+		if len(g.readers) < 2 {
+			continue
+		}
+		if len(lines) == 0 {
+			lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Shared folders", width)))
+		}
+		p := shortPath(m.home, g.folder)
+		text := p + ": " + strings.Join(g.readers, ", ")
+		lines = append(lines, m.theme.muted.Render(truncateWidth(text, width)))
+	}
+	return lines
+}
+
+type agentRowLayout struct {
+	prefixW   int
+	nameColW  int
+	pathColW  int
+	countColW int
+	badgeColW int
+	showBadge bool
+	showPath  bool
+	showCount bool
+}
+
+func (m Model) computeAgentRowLayout(width int) agentRowLayout {
+	l := agentRowLayout{prefixW: 6} // "▸ [x] "
+	for i, a := range m.allAgents {
+		l.nameColW = max(l.nameColW, lipgloss.Width(a.Name))
+		badge, _ := m.agentRowBadge(a, m.detectionFor(i))
+		l.badgeColW = max(l.badgeColW, lipgloss.Width(badge))
+		cnt := m.agentSkillCounts[a.Command]
+		cntStr := fmt.Sprintf("%d %s", cnt, pluralize(cnt, "skill", "skills"))
+		l.countColW = max(l.countColW, lipgloss.Width(cntStr))
+	}
+	l.nameColW = min(l.nameColW, 18)
+	l.showBadge = width >= 34 && width-l.prefixW-l.badgeColW-2 >= 8
+	if !l.showBadge {
+		l.nameColW = min(l.nameColW, max(1, width-l.prefixW))
+		return l
+	}
+	maxName := width - l.prefixW - l.badgeColW - 2
+	if l.nameColW > maxName {
+		l.nameColW = max(8, maxName)
+	}
+	remaining := width - l.prefixW - l.nameColW - l.badgeColW - 2
+	if remaining >= 14 {
+		l.showPath = true
+		if remaining-l.countColW-4 >= 16 {
+			l.showCount = true
+			l.pathColW = remaining - l.countColW - 4
+		} else {
+			l.pathColW = remaining - 2
+		}
+	}
+	return l
+}
+
+func (m Model) renderAgentList(width, height int) string {
+	if height <= 0 {
+		return ""
+	}
+	layout := m.computeAgentRowLayout(width)
+	start, end := visibleWindow(m.agentCursor, len(m.allAgents), height)
+	rows := make([]string, 0, height)
+	for i := start; i < end; i++ {
+		rows = append(rows, m.renderAgentRow(i, width, layout))
+	}
+	return fitLines(rows, height)
+}
+
+func (m Model) renderAgentRow(idx, width int, layout agentRowLayout) string {
 	a := m.allAgents[idx]
 	det := m.detectionFor(idx)
 	focused := idx == m.agentCursor
@@ -353,52 +765,85 @@ func (m Model) renderAgentRow(idx, width int) string {
 	}
 
 	badgePlain, badgeStyle := m.agentRowBadge(a, det)
-	prefixPlain := pointer + checkPlain + " "
+	namePlain := truncateWidth(a.Name, max(1, layout.nameColW))
+	namePad := max(0, layout.nameColW-lipgloss.Width(namePlain))
 
-	showBadge := width >= 34
-	badgeW := lipgloss.Width(badgePlain)
-	if showBadge && width-lipgloss.Width(prefixPlain)-badgeW-2 < 8 {
-		showBadge = false
-	}
-
-	maxNameW := width - lipgloss.Width(prefixPlain)
-	if showBadge {
-		maxNameW -= badgeW + 2
-	}
-	namePlain := truncateWidth(a.Name, max(1, maxNameW))
-
-	var row string
-	if showBadge {
-		pad := max(1, width-lipgloss.Width(prefixPlain)-lipgloss.Width(namePlain)-badgeW)
-		if focused {
-			row = m.theme.rowActive.Width(width).Render(
-				m.theme.accent.Render(pointer) +
-					checkStyle.Render(checkPlain) +
-					m.theme.rowActive.Render(" ") +
-					m.theme.bodyBold.Render(namePlain) +
-					m.theme.rowActive.Render(strings.Repeat(" ", pad)) +
-					badgeStyle.Render(badgePlain),
-			)
-		} else {
-			row = pointer +
-				checkStyle.Render(checkPlain) + " " +
-				m.theme.body.Render(namePlain) +
-				strings.Repeat(" ", pad) +
-				badgeStyle.Render(badgePlain)
+	var b strings.Builder
+	if focused {
+		b.WriteString(m.theme.accent.Render(pointer))
+		b.WriteString(checkStyle.Render(checkPlain))
+		b.WriteString(m.theme.rowActive.Render(" "))
+		b.WriteString(m.theme.bodyBold.Render(namePlain))
+		if namePad > 0 {
+			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", namePad)))
 		}
 	} else {
-		if focused {
-			row = m.theme.rowActive.Width(width).Render(
-				m.theme.accent.Render(pointer) +
-					checkStyle.Render(checkPlain) +
-					m.theme.rowActive.Render(" ") +
-					m.theme.bodyBold.Render(namePlain),
-			)
-		} else {
-			row = pointer +
-				checkStyle.Render(checkPlain) + " " +
-				m.theme.body.Render(namePlain)
+		b.WriteString(pointer)
+		b.WriteString(checkStyle.Render(checkPlain))
+		b.WriteString(" ")
+		b.WriteString(m.theme.body.Render(namePlain))
+		if namePad > 0 {
+			b.WriteString(strings.Repeat(" ", namePad))
 		}
+	}
+
+	used := layout.prefixW + layout.nameColW
+	if layout.showPath {
+		dest := agents.Destination(a, m.allAgents)
+		pathText := shortPath(m.home, dest)
+		if len(agents.Readers(dest, a.Name, m.allAgents)) > 0 {
+			withShared := pathText + " (shared)"
+			if lipgloss.Width(withShared) <= layout.pathColW {
+				pathText = withShared
+			}
+		}
+		pathText = truncateLeft(pathText, layout.pathColW)
+		pathPad := max(0, layout.pathColW-lipgloss.Width(pathText))
+		if focused {
+			b.WriteString(m.theme.rowActive.Render("  "))
+			b.WriteString(m.theme.muted.Render(pathText))
+			if pathPad > 0 {
+				b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", pathPad)))
+			}
+		} else {
+			b.WriteString("  ")
+			b.WriteString(m.theme.muted.Render(pathText))
+			if pathPad > 0 {
+				b.WriteString(strings.Repeat(" ", pathPad))
+			}
+		}
+		used += 2 + layout.pathColW
+	}
+
+	if layout.showCount {
+		cnt := m.agentSkillCounts[a.Command]
+		cntPlain := fmt.Sprintf("%d %s", cnt, pluralize(cnt, "skill", "skills"))
+		cntLead := max(0, layout.countColW-lipgloss.Width(cntPlain))
+		if focused {
+			b.WriteString(m.theme.rowActive.Render("  " + strings.Repeat(" ", cntLead)))
+			b.WriteString(m.theme.body.Render(cntPlain))
+		} else {
+			b.WriteString("  " + strings.Repeat(" ", cntLead))
+			b.WriteString(m.theme.muted.Render(cntPlain))
+		}
+		used += 2 + layout.countColW
+	}
+
+	if layout.showBadge {
+		badgeW := lipgloss.Width(badgePlain)
+		gap := max(2, width-used-badgeW)
+		if focused {
+			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", gap)))
+			b.WriteString(badgeStyle.Render(badgePlain))
+		} else {
+			b.WriteString(strings.Repeat(" ", gap))
+			b.WriteString(badgeStyle.Render(badgePlain))
+		}
+	}
+
+	row := b.String()
+	if focused {
+		row = m.theme.rowActive.Width(width).Render(row)
 	}
 	return truncateStyledLine(row, width)
 }
@@ -409,9 +854,9 @@ func (m Model) agentRowBadge(a agents.Agent, det agents.Detection) (string, lipg
 	}
 	switch det.State {
 	case agents.Installed:
-		return "● installed", m.theme.statusInstalled
+		return "● found", m.theme.statusInstalled
 	case agents.Unknown:
-		return "◐ detected", m.theme.statusDetected
+		return "◐ folder only", m.theme.statusDetected
 	default:
 		return "○ not found", m.theme.statusAbsent
 	}
@@ -433,6 +878,7 @@ func (m Model) renderAgentInspector(width, height int) string {
 	dest := agents.Destination(a, m.allAgents)
 	shortDest := shortPath(m.home, dest)
 	readers := agents.Readers(dest, a.Name, m.allAgents)
+	sharedNotes := m.agentSharedNotes(a, dest, readers)
 
 	lines := make([]string, 0, innerH)
 
@@ -466,11 +912,18 @@ func (m Model) renderAgentInspector(width, height int) string {
 
 	pushSection("Skills folder", shortDest, m.theme.bodyBold)
 
+	cnt := m.agentSkillCounts[a.Command]
+	skillSummary := fmt.Sprintf("%d %s readable", cnt, pluralize(cnt, "skill", "skills"))
+	if len(a.Folders) > 1 {
+		skillSummary += fmt.Sprintf(" across %d folders", len(a.Folders))
+	}
+	pushSection("Skills", skillSummary+".", m.theme.body)
+
 	statusText, statusStyle := m.detailStatus(det)
 	pushSection("Detection", statusText, statusStyle)
 
-	if len(readers) > 0 {
-		pushSection("Shared access", "Also read by "+strings.Join(readers, ", ")+".", m.theme.statusWarn)
+	if len(sharedNotes) > 0 {
+		pushSection("Shared access", strings.Join(sharedNotes, " "), m.theme.statusWarn)
 	}
 
 	if a.Reload != "" {
@@ -485,12 +938,33 @@ func (m Model) renderAgentInspector(width, height int) string {
 		Render(body)
 }
 
+func (m Model) agentSharedNotes(a agents.Agent, dest string, readers []string) []string {
+	var notes []string
+	if len(readers) > 0 {
+		notes = append(notes, "Also read by "+strings.Join(readers, ", ")+".")
+	}
+	destResolved := agents.ResolvePath(dest)
+	for _, f := range a.Folders {
+		if f == "" || agents.ResolvePath(f) == destResolved {
+			continue
+		}
+		other := agents.Readers(f, a.Name, m.allAgents)
+		if len(other) == 0 {
+			continue
+		}
+		notes = append(notes, "Also reads "+shortPath(m.home, f)+" with "+strings.Join(other, ", ")+".")
+	}
+	return notes
+}
+
 func (m Model) renderAgentDetailCompact(width, height int) string {
 	a := m.allAgents[m.agentCursor]
 	det := m.detectionFor(m.agentCursor)
 	dest := agents.Destination(a, m.allAgents)
 	shortDest := shortPath(m.home, dest)
 	readers := agents.Readers(dest, a.Name, m.allAgents)
+	sharedNotes := m.agentSharedNotes(a, dest, readers)
+	cnt := m.agentSkillCounts[a.Command]
 
 	lines := make([]string, 0, height)
 	kind := "Built-in"
@@ -499,7 +973,10 @@ func (m Model) renderAgentDetailCompact(width, height int) string {
 		kind = "Custom"
 		kindStyle = m.theme.statusCustom
 	}
-	head := m.theme.bodyBold.Render(truncateWidth(a.Name, max(1, width-len(kind)-2))) + "  " + kindStyle.Render(kind)
+	countText := fmt.Sprintf("%d %s", cnt, pluralize(cnt, "skill", "skills"))
+	rightMeta := countText + " · " + kind
+	head := m.theme.bodyBold.Render(truncateWidth(a.Name, max(1, width-lipgloss.Width(rightMeta)-2))) +
+		"  " + m.theme.muted.Render(countText+" · ") + kindStyle.Render(kind)
 	lines = append(lines, truncateStyledLine(head, width))
 
 	lines = append(lines, truncateStyledLine(
@@ -515,14 +992,13 @@ func (m Model) renderAgentDetailCompact(width, height int) string {
 		))
 	}
 	if height >= 4 {
-		if len(readers) > 0 {
-			warn := "Shared with " + strings.Join(readers, ", ")
-			lines = append(lines, m.theme.statusWarn.Render(truncateWidth(warn, width)))
+		if len(sharedNotes) > 0 {
+			lines = append(lines, m.theme.statusWarn.Render(truncateWidth(strings.Join(sharedNotes, " "), width)))
 		} else if a.Reload != "" {
 			lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+a.Reload, width)))
 		}
 	}
-	if height >= 5 && len(readers) > 0 && a.Reload != "" {
+	if height >= 5 && len(sharedNotes) > 0 && a.Reload != "" {
 		lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+a.Reload, width)))
 	}
 	return fitLines(lines, height)
@@ -533,20 +1009,44 @@ func (m Model) detailStatus(det agents.Detection) (string, lipgloss.Style) {
 	switch det.State {
 	case agents.Installed:
 		if detail != "" {
-			return "● installed — " + detail, m.theme.statusInstalled
+			return "● found — " + detail, m.theme.statusInstalled
 		}
-		return "● installed", m.theme.statusInstalled
+		return "● found", m.theme.statusInstalled
 	case agents.Unknown:
 		if detail != "" {
-			return "◐ detected — " + detail, m.theme.statusDetected
+			return "◐ folder only — " + detail, m.theme.statusDetected
 		}
-		return "◐ detected", m.theme.statusDetected
+		return "◐ folder only", m.theme.statusDetected
 	default:
 		if detail != "" {
 			return "○ not found — " + detail, m.theme.statusAbsent
 		}
 		return "○ not found", m.theme.statusAbsent
 	}
+}
+
+func truncateLeft(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	if maxWidth == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	w := 0
+	start := len(runes)
+	for i := len(runes) - 1; i >= 0; i-- {
+		rw := lipgloss.Width(string(runes[i]))
+		if w+rw > maxWidth-1 {
+			break
+		}
+		w += rw
+		start = i
+	}
+	return "…" + string(runes[start:])
 }
 
 func (m Model) detectionFor(idx int) agents.Detection {

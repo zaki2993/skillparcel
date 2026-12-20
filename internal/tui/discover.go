@@ -1006,6 +1006,7 @@ func (m *Model) refreshInstalledCache() {
 	m.installedSkills = installedSkills
 	m.installedByAgent = installedByAgent
 	m.installedPaths = installedPaths
+	m.refreshAgentSkillCounts()
 }
 
 func skillDirExistsOnDisk(dir string) bool {

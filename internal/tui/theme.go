@@ -20,6 +20,7 @@ type theme struct {
 	muted           lipgloss.Style
 	rule            lipgloss.Style
 	banner          lipgloss.Style
+	bannerWarn      lipgloss.Style
 	rowActive       lipgloss.Style
 	checkOn         lipgloss.Style
 	checkOff        lipgloss.Style
@@ -62,6 +63,7 @@ func newTheme(isDark bool) theme {
 	keyFg := ld(lipgloss.Color("#2B3345"), lipgloss.Color("#D4DBE8"))
 	rowBg := ld(lipgloss.Color("#ECEFF5"), lipgloss.Color("#212736"))
 	bannerBg := ld(lipgloss.Color("#EEF1FC"), lipgloss.Color("#1E2438"))
+	bannerWarnBg := ld(lipgloss.Color("#FDF3E1"), lipgloss.Color("#332A18"))
 	greenColor := ld(lipgloss.Color("#16794C"), lipgloss.Color("#4ADE80"))
 	amberColor := ld(lipgloss.Color("#9A6700"), lipgloss.Color("#FBBF24"))
 	redColor := ld(lipgloss.Color("#B42318"), lipgloss.Color("#F87171"))
@@ -112,6 +114,10 @@ func newTheme(isDark bool) theme {
 		banner: lipgloss.NewStyle().
 			Foreground(accentColor).
 			Background(bannerBg),
+		bannerWarn: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(amberColor).
+			Background(bannerWarnBg),
 		rowActive: lipgloss.NewStyle().
 			Background(rowBg),
 		checkOn: lipgloss.NewStyle().

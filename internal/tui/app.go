@@ -127,20 +127,25 @@ type Model struct {
 	theme        theme
 	keys         keyMap
 
-	home            string
-	configPath      string
-	statePath       string
-	cacheDir        string
-	config          store.Config
-	savedAgents     []string
-	preservedCustom []store.CustomAgent
-	firstRun        bool
-	state           store.State
-	allAgents       []agents.Agent
-	detections      []agents.Detection
-	lookPath        func(string) (string, error)
-	selected        map[string]bool
-	agentCursor     int
+	home             string
+	configPath       string
+	statePath        string
+	cacheDir         string
+	config           store.Config
+	savedAgents      []string
+	savedSelected    map[string]bool
+	savedAllAgents   []agents.Agent
+	savedDetections  []agents.Detection
+	preservedCustom  []store.CustomAgent
+	firstRun         bool
+	quitArmed        bool
+	state            store.State
+	allAgents        []agents.Agent
+	detections       []agents.Detection
+	agentSkillCounts map[string]int
+	lookPath         func(string) (string, error)
+	selected         map[string]bool
+	agentCursor      int
 
 	status     string
 	statusTone statusTone
@@ -312,6 +317,7 @@ func NewModel(opts Options) Model {
 		lookupInFlight:       make(map[string]bool),
 		lookupFailed:         make(map[string]string),
 	}
+	m.syncAgentsSnapshot()
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	m.rebuildDiscoverItems()
@@ -342,6 +348,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.modal.kind != modalNone {
+		if _, ok := msg.(tea.KeyPressMsg); ok {
+			m.disarmQuit()
+		}
 		return m.updateModal(msg)
 	}
 
@@ -350,40 +359,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if km, ok := msg.(tea.KeyPressMsg); ok {
-		switch {
-		case key.Matches(km, m.keys.Quit):
+		if key.Matches(km, m.keys.ForceQ) {
 			return m, tea.Quit
+		}
+		if key.Matches(km, m.keys.Quit) {
+			if m.agentsDirty() && !m.quitArmed {
+				m.quitArmed = true
+				m.setStatus(m.quitGuardMsg(), statusToneWarn)
+				return m, nil
+			}
+			return m, tea.Quit
+		}
+		m.disarmQuit()
+		switch {
 		case key.Matches(km, m.keys.Tab1):
-			m.tab = TabDiscover
-			cmd := m.maybeLookupFocused()
-			return m, cmd
+			return m.switchTab(TabDiscover)
 		case key.Matches(km, m.keys.Tab2):
-			m.tab = TabInstalled
-			m.refreshInstalledTab()
-			return m, nil
+			return m.switchTab(TabInstalled)
 		case key.Matches(km, m.keys.Tab3):
-			m.tab = TabAgents
-			return m, nil
+			return m.switchTab(TabAgents)
 		case key.Matches(km, m.keys.NextTab):
-			m.tab = (m.tab + 1) % tabCount
-			if m.tab == TabDiscover {
-				cmd := m.maybeLookupFocused()
-				return m, cmd
-			}
-			if m.tab == TabInstalled {
-				m.refreshInstalledTab()
-			}
-			return m, nil
+			return m.switchTab((m.tab + 1) % tabCount)
 		case key.Matches(km, m.keys.PrevTab):
-			m.tab = (m.tab + tabCount - 1) % tabCount
-			if m.tab == TabDiscover {
-				cmd := m.maybeLookupFocused()
-				return m, cmd
-			}
-			if m.tab == TabInstalled {
-				m.refreshInstalledTab()
-			}
-			return m, nil
+			return m.switchTab((m.tab + tabCount - 1) % tabCount)
 		}
 		if m.tab == TabAgents {
 			return m.updateAgents(km)
@@ -722,10 +720,14 @@ func (m Model) renderFooter(width int) string {
 	var fallback string
 	switch {
 	case m.modal.kind == modalAddCustom:
+		action := "add"
+		if m.modal.editAgentID != "" {
+			action = "save"
+		}
 		if width >= 40 {
 			hints = []hint{
 				{"tab", "switch"},
-				{"enter", "add"},
+				{"enter", action},
 				{"esc", "cancel"},
 			}
 		} else {
@@ -736,6 +738,21 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "tab enter esc"
+	case m.modal.kind == modalDeleteCustom:
+		if width >= 42 {
+			hints = []hint{
+				{"←→", "choose"},
+				{"enter", "confirm"},
+				{"esc", "cancel"},
+			}
+		} else {
+			hints = []hint{
+				{"←→", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
+		}
+		fallback = "←→ enter esc"
 	case m.modal.kind == modalSyncSkills:
 		if width >= 42 {
 			hints = []hint{
@@ -932,15 +949,52 @@ func (m Model) renderFooter(width int) string {
 		}
 		fallback = "s r d q"
 	case m.tab == TabAgents:
+		dirty := m.agentsDirty()
+		escDesc := "discard"
+		if m.firstRun {
+			escDesc = "reset"
+		}
 		switch {
+		case width >= 104 && dirty:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"space", "toggle"},
+				{"enter", "save"},
+				{"esc", escDesc},
+				{"a", "add"},
+				{"e", "edit"},
+				{"d", "del"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 94 && dirty:
+			hints = []hint{
+				{"space", "toggle"},
+				{"enter", "save"},
+				{"esc", escDesc},
+				{"a", "add"},
+				{"e", "edit"},
+				{"d", "del"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
 		case width >= 94:
 			hints = []hint{
 				{"↑↓", "move"},
 				{"space", "toggle"},
 				{"enter", "save"},
-				{"a", "add custom"},
-				{"d", "remove custom"},
+				{"a", "add"},
+				{"e", "edit"},
+				{"d", "del"},
 				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 68 && dirty:
+			hints = []hint{
+				{"space", "toggle"},
+				{"enter", "save"},
+				{"esc", escDesc},
+				{"a/e/d", "custom"},
 				{"q", "quit"},
 			}
 		case width >= 68:
@@ -949,8 +1003,8 @@ func (m Model) renderFooter(width int) string {
 				{"space", "toggle"},
 				{"enter", "save"},
 				{"a", "add"},
+				{"e", "edit"},
 				{"d", "del"},
-				{"1-3", "tabs"},
 				{"q", "quit"},
 			}
 		case width >= 40:
@@ -958,7 +1012,7 @@ func (m Model) renderFooter(width int) string {
 				{"↑↓", ""},
 				{"space", ""},
 				{"enter", ""},
-				{"a/d", ""},
+				{"a/e/d", ""},
 				{"1-3", ""},
 				{"q", ""},
 			}
@@ -967,11 +1021,12 @@ func (m Model) renderFooter(width int) string {
 				{"space", ""},
 				{"enter", ""},
 				{"a", ""},
+				{"e", ""},
 				{"d", ""},
 				{"q", ""},
 			}
 		}
-		fallback = "space enter a d q"
+		fallback = "space enter a e d q"
 	default:
 		switch {
 		case width >= 56:

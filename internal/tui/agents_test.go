@@ -323,11 +323,37 @@ func TestDeleteCustomAndBuiltInHint(t *testing.T) {
 		t.Errorf("status = %q, want built-in hint", m.status)
 	}
 
-	// Move to custom Cursor and delete with 'd', then save with Enter.
+	// Move to custom Cursor, press 'd' -> opens delete confirmation defaulting to Cancel.
 	m.agentCursor = len(m.allAgents) - 1
 	m, _ = updateModel(m, keyPress('d', "d", 0))
-	if len(m.allAgents) != countBefore-1 {
-		t.Fatalf("after deleting custom agent, len = %d, want %d", len(m.allAgents), countBefore-1)
+	if m.modal.kind != modalDeleteCustom || m.modal.deleteChoice != 1 {
+		t.Fatalf("modal = (%v, choice=%d), want modalDeleteCustom defaulting to Cancel (1)", m.modal.kind, m.modal.deleteChoice)
+	}
+	// Pressing Enter immediately cancels without deleting.
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalNone || len(m.allAgents) != countBefore {
+		t.Fatalf("Enter on default Cancel should keep agent (kind=%v, len=%d)", m.modal.kind, len(m.allAgents))
+	}
+	if !strings.Contains(m.status, "canceled") {
+		t.Errorf("status = %q, want cancel message", m.status)
+	}
+
+	// Open again, press Esc -> cancels without deleting.
+	m, _ = updateModel(m, keyPress('d', "d", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if m.modal.kind != modalNone || len(m.allAgents) != countBefore {
+		t.Fatalf("Esc should keep agent (kind=%v, len=%d)", m.modal.kind, len(m.allAgents))
+	}
+
+	// Open again, switch to Delete agent and confirm, then save with Enter.
+	m, _ = updateModel(m, keyPress('d', "d", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	if m.modal.deleteChoice != 0 {
+		t.Fatalf("deleteChoice = %d after Left, want 0", m.modal.deleteChoice)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalNone || len(m.allAgents) != countBefore-1 {
+		t.Fatalf("after deleting custom agent, kind=%v len = %d, want %d", m.modal.kind, len(m.allAgents), countBefore-1)
 	}
 	if !strings.Contains(m.status, `Removed custom agent "Cursor"`) {
 		t.Errorf("status = %q, want removed message", m.status)
@@ -498,8 +524,41 @@ func TestAgentsAndModalsLayoutBounds(t *testing.T) {
 			LookPath:    lookPath,
 			InitialTab:  TabAgents,
 		})
-		syncM.openSyncModal([]string{"pi"}, []string{"Pi"})
+		syncM.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
 		assertViewBounds(t, "modal-sync", syncM, sz.w, sz.h)
+
+		// 4. Delete custom confirmation modal.
+		delM := NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			Config:      cfg,
+			ConfigFound: true,
+			State:       state,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			InitialTab:  TabAgents,
+		})
+		delM.agentCursor = len(delM.allAgents) - 1
+		delM, _ = updateModel(delM, keyPress('d', "d", 0))
+		assertViewBounds(t, "modal-delete-custom", delM, sz.w, sz.h)
+
+		// 5. Dirty Agents tab with unsaved banner.
+		dirtyM := NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			Config:      cfg,
+			ConfigFound: true,
+			State:       state,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			InitialTab:  TabAgents,
+		})
+		dirtyM, _ = updateModel(dirtyM, keyPress(tea.KeySpace, " ", 0))
+		assertViewBounds(t, "agents-dirty", dirtyM, sz.w, sz.h)
 	}
 }
 
@@ -647,9 +706,11 @@ func TestDeleteAndReaddCustomAgentGetsFreshIDAndTriggersSync(t *testing.T) {
 		InitialTab:  TabAgents,
 	})
 
-	// Delete Cursor and save so it leaves savedAgents, while state.json still references custom:cursor.
+	// Delete Cursor (confirming modal) and save so it leaves savedAgents, while state.json still references custom:cursor.
 	m.agentCursor = len(m.allAgents) - 1
 	m, _ = updateModel(m, keyPress('d', "d", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 
 	// Re-add Cursor with a new folder.
@@ -809,7 +870,7 @@ func TestSyncModalSkipsWriteWhenStateDeletedConcurrently(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi"}, []string{"Pi"})
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
 
 	if err := os.Remove(statePath); err != nil {
 		t.Fatal(err)
@@ -857,7 +918,7 @@ func TestSyncModalKeepsModalOpenOnReadError(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi"}, []string{"Pi"})
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 	if m.modal.kind != modalSyncSkills {
 		t.Fatal("sync modal should stay open when state load fails")
@@ -886,7 +947,7 @@ func TestSyncModalButtonsVisibleAt40x12AndSingleRowAt80x24(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi", "opencode", "agy"}, []string{"Pi", "OpenCode", "Antigravity CLI"})
+	m.openSyncModal([]string{"pi", "opencode", "agy"}, []string{"Pi", "OpenCode", "Antigravity CLI"}, "", false)
 
 	assertViewBounds(t, "sync-40x12", m, 40, 12)
 	m40, _ := updateModel(m, tea.WindowSizeMsg{Width: 40, Height: 12})
@@ -936,5 +997,480 @@ func TestInspectorWrapsLongCustomFolderWithoutTruncation(t *testing.T) {
 	}
 	if !strings.Contains(inspector, "directory/name") {
 		t.Errorf("inspector missing end of wrapped folder path:\n%s", inspector)
+	}
+}
+
+func writeTestSkill(t *testing.T, base, name string) {
+	t.Helper()
+	dir := filepath.Join(base, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: Test.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentsBadgesInlinePathsCountsAndSharedFolders(t *testing.T) {
+	home, cfgPath, statePath, all, _, lookPath := testEnv(t)
+	// Create ~/.pi/agent so Pi reports "folder only" (agents.Unknown).
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Shared skill in ~/.agents/skills (seen by Codex, Pi, OpenCode, Antigravity).
+	writeTestSkill(t, filepath.Join(home, ".agents", "skills"), "shared-skill")
+	// Duplicate skill name in ~/.pi/agent/skills must count once for Pi.
+	writeTestSkill(t, filepath.Join(home, ".pi", "agent", "skills"), "shared-skill")
+	// Second skill unique to Claude Code (also read by OpenCode).
+	writeTestSkill(t, filepath.Join(home, ".claude", "skills"), "claude-only")
+
+	dets := agents.Detect(all, lookPath)
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	if got := m.agentSkillCounts["codex"]; got != 1 {
+		t.Errorf("codex skill count = %d, want 1", got)
+	}
+	if got := m.agentSkillCounts["pi"]; got != 1 {
+		t.Errorf("pi skill count = %d, want 1 (deduplicated across folders)", got)
+	}
+	if got := m.agentSkillCounts["opencode"]; got != 2 {
+		t.Errorf("opencode skill count = %d, want 2 (shared + claude)", got)
+	}
+	if got := m.agentSkillCounts["claude"]; got != 1 {
+		t.Errorf("claude skill count = %d, want 1", got)
+	}
+	if got := m.agentSkillCounts["agy"]; got != 1 {
+		t.Errorf("agy skill count = %d, want 1", got)
+	}
+
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	view := m.View().Content
+	for _, want := range []string{
+		"Selected agents receive skills you install.",
+		"~/.agents/skills",
+		"~/.claude/skills",
+		"● found",
+		"◐ folder only",
+		"○ not found",
+		"1 skill",
+		"2 skills",
+		"Shared folders",
+		"Codex, Pi, OpenCode, Antigravity CLI",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("120x30 Agents view missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "● installed") {
+		t.Errorf("view still uses ambiguous '● installed' badge:\n%s", view)
+	}
+
+	// Focusing Pi (index 2) must show that it also reads ~/.agents/skills.
+	m.agentCursor = 2
+	piView := m.renderAgentInspector(42, 22)
+	if !strings.Contains(piView, "~/.agents/skills") || !strings.Contains(piView, "Codex") {
+		t.Errorf("Pi inspector missing shared ~/.agents/skills note:\n%s", piView)
+	}
+
+	// Verify compact 80x24 view fits and still shows inline paths and counts.
+	assertViewBounds(t, "agents-80x24-phase7", m, 80, 24)
+	m80, _ := updateModel(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	view80 := m80.View().Content
+	if !strings.Contains(view80, "~/.agents/skills") || !strings.Contains(view80, "1 skill") {
+		t.Errorf("80x24 Agents view missing inline path or count:\n%s", view80)
+	}
+}
+
+func TestAgentsUnsavedBannerDiscardAndTabSwitchFeedback(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	cfg := store.Config{Agents: []string{"codex"}}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+	if m.agentsDirty() {
+		t.Fatal("freshly loaded saved config should not be dirty")
+	}
+
+	// Toggle Claude on -> dirty banner shows.
+	m.agentCursor = 1
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	if !m.agentsDirty() {
+		t.Fatal("expected agentsDirty after toggle")
+	}
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 100, Height: 28})
+	if !strings.Contains(m.View().Content, "Unsaved changes — press Enter to save, Esc to discard") {
+		t.Errorf("missing unsaved banner:\n%s", m.View().Content)
+	}
+
+	// Toggle Claude back off -> clean again.
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	if m.agentsDirty() {
+		t.Fatal("toggling back should clear dirty state")
+	}
+
+	// Toggle Pi on, switch to Discover -> draft stays and warn status appears.
+	m.agentCursor = 2
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	m, _ = updateModel(m, keyPress('1', "1", 0))
+	if m.tab != TabDiscover {
+		t.Fatalf("tab = %v, want TabDiscover", m.tab)
+	}
+	if !strings.Contains(m.status, "Unsaved agent changes kept") {
+		t.Errorf("status = %q, want unsaved warning", m.status)
+	}
+	if !m.selected["pi"] {
+		t.Fatal("draft toggle for Pi should be preserved across tab switch")
+	}
+
+	// Return to Agents -> redundant tab-switch warning clears, unsaved banner stays, Esc discards.
+	m, _ = updateModel(m, keyPress('3', "3", 0))
+	if m.status == unsavedAgentsKeptMsg {
+		t.Errorf("expected redundant tab-switch status to clear when returning to Agents")
+	}
+	if !m.agentsDirty() {
+		t.Fatal("expected dirty state to remain when returning to Agents")
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if m.agentsDirty() {
+		t.Fatal("Esc should discard unsaved changes")
+	}
+	if m.selected["pi"] || !m.selected["codex"] {
+		t.Fatalf("unexpected selection after Esc revert: %+v", m.selected)
+	}
+	if !strings.Contains(m.status, "Discarded unsaved agent changes") {
+		t.Errorf("status = %q, want discard confirmation", m.status)
+	}
+}
+
+func TestEditCustomAgentValidationPreserveIDAndSave(t *testing.T) {
+	home, cfgPath, statePath, _, _, lookPath := testEnv(t)
+	oldFolder := filepath.Join(home, ".cursor", "skills")
+	newFolder := filepath.Join(home, ".windsurf", "skills")
+	writeTestSkill(t, newFolder, "wind-skill")
+
+	all := agents.All(home, func(string) string { return "" }, []agents.CustomSpec{
+		{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder},
+	})
+	dets := agents.Detect(all, lookPath)
+	cfg := store.Config{
+		Agents: []string{"codex", "custom:cursor"},
+		Custom: []store.CustomAgent{{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder}},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	// Built-in agent cannot be edited.
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	if m.modal.kind != modalNone || !strings.Contains(m.status, "Built-in agents cannot be edited") {
+		t.Fatalf("editing built-in: kind=%v status=%q", m.modal.kind, m.status)
+	}
+
+	// Uncheck custom agent first, then open edit modal; selection state must be preserved.
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	if m.modal.kind != modalAddCustom || m.modal.editAgentID != "custom:cursor" {
+		t.Fatalf("edit modal = (%v, id=%q), want edit custom:cursor", m.modal.kind, m.modal.editAgentID)
+	}
+	if m.modal.nameInput.Value() != "Cursor" || m.modal.folderInput.Value() != "~/.cursor/skills" {
+		t.Fatalf("prefill = (%q, %q)", m.modal.nameInput.Value(), m.modal.folderInput.Value())
+	}
+
+	// Duplicate built-in name rejected.
+	m.modal.nameInput.SetValue("Codex")
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalAddCustom || !strings.Contains(m.modal.errMsg, "already exists") {
+		t.Fatalf("expected duplicate error, got kind=%v err=%q", m.modal.kind, m.modal.errMsg)
+	}
+
+	// Renaming and changing folder succeeds, keeps ID and unchecked state, and updates skill count.
+	m.modal.nameInput.SetValue("Windsurf")
+	m.modal.folderInput.SetValue("~/.windsurf/skills")
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalNone {
+		t.Fatalf("modal stayed open: %q", m.modal.errMsg)
+	}
+	edited := m.allAgents[len(m.allAgents)-1]
+	if edited.Command != "custom:cursor" || edited.Name != "Windsurf" || edited.Folders[0] != newFolder {
+		t.Fatalf("edited = %+v", edited)
+	}
+	if m.selected["custom:cursor"] {
+		t.Fatal("edit should preserve unchecked state")
+	}
+	if got := m.agentSkillCounts["custom:cursor"]; got != 1 {
+		t.Fatalf("skill count after edit = %d, want 1", got)
+	}
+	if !m.agentsDirty() {
+		t.Fatal("expected dirty after edit")
+	}
+
+	// Re-open edit and submit unchanged -> clean status.
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if !strings.Contains(m.status, "No changes") {
+		t.Errorf("status = %q, want no-changes message", m.status)
+	}
+
+	// Esc reverts the edit back to Cursor + oldFolder + checked.
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	reverted := m.allAgents[len(m.allAgents)-1]
+	if reverted.Name != "Cursor" || reverted.Folders[0] != oldFolder || !m.selected["custom:cursor"] {
+		t.Fatalf("after Esc revert: agent=%+v selected=%v", reverted, m.selected["custom:cursor"])
+	}
+
+	// Edit again and save to config.json.
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m.modal.nameInput.SetValue("Windsurf")
+	m.modal.folderInput.SetValue("~/.windsurf/skills")
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	got, found, err := store.Load(cfgPath)
+	if err != nil || !found {
+		t.Fatalf("store.Load = %+v, %v, %v", got, found, err)
+	}
+	wantCustom := []store.CustomAgent{{ID: "custom:cursor", Name: "Windsurf", Folder: newFolder}}
+	if !reflect.DeepEqual(got.Custom, wantCustom) {
+		t.Errorf("saved custom = %+v, want %+v", got.Custom, wantCustom)
+	}
+	if m.agentsDirty() {
+		t.Fatal("expected clean after save")
+	}
+}
+
+func TestAgentsQuitGuardAndFooterHints(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	// Make a dirty toggle.
+	m.agentCursor = 1
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+
+	// Dirty footer at width 94..103 must show esc discard.
+	for _, w := range []int{94, 98, 103} {
+		footer := m.renderFooter(w)
+		if !strings.Contains(footer, "esc") || !strings.Contains(footer, "discard") {
+			t.Errorf("width %d dirty footer missing 'esc discard': %q", w, footer)
+		}
+		if got := lipgloss.Width(footer); got > w {
+			t.Errorf("width %d dirty footer overflow: %d", w, got)
+		}
+	}
+
+	// First 'q' warns and does NOT quit.
+	var cmd tea.Cmd
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd != nil {
+		if _, ok := cmd().(tea.QuitMsg); ok {
+			t.Fatal("first 'q' with unsaved changes should not quit")
+		}
+	}
+	if !strings.Contains(m.status, "Press q again to quit") {
+		t.Errorf("status = %q, want quit warning", m.status)
+	}
+
+	// Pressing another key clears quitArmed and stale warning so the next 'q' warns again.
+	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	if strings.Contains(m.status, "Press q again") {
+		t.Errorf("status should clear after disarm, got %q", m.status)
+	}
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd != nil {
+		if _, ok := cmd().(tea.QuitMsg); ok {
+			t.Fatal("'q' after another key should warn again, not quit")
+		}
+	}
+
+	// A key handled by an open modal also disarms quitArmed.
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if m.quitArmed {
+		t.Fatal("modal Esc should disarm quitArmed")
+	}
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd != nil {
+		if _, ok := cmd().(tea.QuitMsg); ok {
+			t.Fatal("'q' after modal Esc should warn again, not quit")
+		}
+	}
+	if !strings.Contains(m.status, "Enter to save, or Esc to discard") {
+		t.Errorf("Agents tab quit-guard status = %q", m.status)
+	}
+
+	// Second consecutive 'q' quits.
+	m, cmd = updateModel(m, keyPress('q', "q", 0))
+	if cmd == nil {
+		t.Fatal("second consecutive 'q' should quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg, got %T", cmd())
+	}
+
+	// Ctrl+C always quits immediately even when dirty and unarmed.
+	m.quitArmed = false
+	_, cmd = updateModel(m, keyPress('c', "", tea.ModCtrl))
+	if cmd == nil {
+		t.Fatal("ctrl+c should quit immediately")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg on ctrl+c, got %T", cmd())
+	}
+}
+
+func TestFirstRunEscResetAndSameTabRescan(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	m := NewModel(Options{
+		Home:       home,
+		ConfigPath: cfgPath,
+		StatePath:  statePath,
+		AllAgents:  all,
+		Detections: dets,
+		LookPath:   lookPath,
+	})
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	if footer := m.renderFooter(100); !strings.Contains(footer, "esc") || !strings.Contains(footer, "reset") {
+		t.Errorf("first-run dirty footer missing 'esc reset': %q", footer)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if !strings.Contains(m.status, "Reset agents to detected defaults") {
+		t.Errorf("status = %q, want reset message", m.status)
+	}
+
+	// Pressing '2' while already on Installed must rescan disk.
+	m2 := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	if len(m2.installedItems) != 0 {
+		t.Fatalf("initial installedItems = %d, want 0", len(m2.installedItems))
+	}
+	writeTestSkill(t, filepath.Join(home, ".agents", "skills"), "added-later")
+	m2, _ = updateModel(m2, keyPress('2', "2", 0))
+	if len(m2.installedItems) != 1 || m2.installedItems[0].Name != "added-later" {
+		t.Fatalf("pressing '2' on Installed did not rescan disk: %+v", m2.installedItems)
+	}
+}
+
+func TestRepointedCustomAgentSaveWarnsOldFilesStay(t *testing.T) {
+	home, cfgPath, statePath, _, _, lookPath := testEnv(t)
+	oldFolder := filepath.Join(home, ".cursor", "skills")
+	newFolder := filepath.Join(home, ".cursor-new", "skills")
+	all := agents.All(home, func(string) string { return "" }, []agents.CustomSpec{
+		{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder},
+	})
+	dets := agents.Detect(all, lookPath)
+	cfg := store.Config{
+		Agents: []string{"codex", "custom:cursor"},
+		Custom: []store.CustomAgent{{ID: "custom:cursor", Name: "Cursor", Folder: oldFolder}},
+	}
+	state := store.State{
+		Skills: []store.SkillRecord{
+			{Name: "alpha", Source: "owner/alpha", Agents: []string{"codex", "custom:cursor"}},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      cfg,
+		ConfigFound: true,
+		State:       state,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabAgents,
+	})
+
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m.modal.folderInput.SetValue(newFolder)
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if !strings.Contains(m.status, "Old files for Cursor stay") || !strings.Contains(m.status, "repair") {
+		t.Errorf("status = %q, want repointed old-files warning with repair hint", m.status)
+	}
+
+	// Combined save: repoint custom agent AND add Pi with saved skills present.
+	// Closing the sync modal (Esc / Yes) must preserve the warning and fit in 80 columns.
+	anotherFolder := filepath.Join(home, ".cursor-third", "skills")
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m.modal.folderInput.SetValue(anotherFolder)
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m.agentCursor = 2 // Pi
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalSyncSkills {
+		t.Fatalf("expected sync modal on combined save, got %v", m.modal.kind)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if !strings.Contains(m.status, "press 2 to repair") || m.statusTone != statusToneWarn {
+		t.Errorf("combined save lost repoint warning after sync Esc: %q (tone=%v)", m.status, m.statusTone)
+	}
+	if line := m.renderStatusLine(78); lipgloss.Width(line) > 78 || !strings.Contains(line, "press 2 to repair") {
+		t.Errorf("rendered 80-col status truncated repair hint: %q", line)
+	}
+
+	// Combined save with Yes on sync modal must also fit 80 columns and keep warn tone.
+	fourthFolder := filepath.Join(home, ".cursor-fourth", "skills")
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m.modal.folderInput.SetValue(fourthFolder)
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m.agentCursor = 3 // OpenCode
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalSyncSkills {
+		t.Fatalf("expected sync modal on second combined save, got %v", m.modal.kind)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if !strings.Contains(m.status, "press 2 to repair") || m.statusTone != statusToneWarn {
+		t.Errorf("combined save lost repoint warning after sync Yes: %q (tone=%v)", m.status, m.statusTone)
+	}
+	if line := m.renderStatusLine(78); !strings.Contains(line, "press 2 to repair") {
+		t.Errorf("rendered 80-col Yes status truncated repair hint: %q", line)
 	}
 }
