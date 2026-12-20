@@ -994,6 +994,13 @@ func TestSetStatusClearsDiscoverStatusOwned(t *testing.T) {
 
 func TestDiscoverStacked80x24ShowsCompactAgents(t *testing.T) {
 	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	pgDir := filepath.Join(home, ".agents", "skills", "postgres-tuning")
+	if err := os.MkdirAll(pgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pgDir, "SKILL.md"), []byte("---\nname: postgres-tuning\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	m := NewModel(Options{
 		Home:        home,
 		ConfigPath:  cfgPath,
@@ -1006,7 +1013,7 @@ func TestDiscoverStacked80x24ShowsCompactAgents(t *testing.T) {
 					Name:   "postgres-tuning",
 					Agents: []string{"codex"},
 					Results: map[string]store.Result{
-						"codex": {Installed: true, Path: filepath.Join(home, ".agents", "skills", "postgres-tuning")},
+						"codex": {Installed: true, Path: pgDir},
 					},
 				},
 			},
@@ -1102,6 +1109,13 @@ func TestDiscoverAgentStatusFromStateAndDisk(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: react-best-practices\n---\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	pgDir := filepath.Join(home, ".agents", "skills", "postgres-tuning")
+	if err := os.MkdirAll(pgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pgDir, "SKILL.md"), []byte("---\nname: postgres-tuning\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	m := NewModel(Options{
 		Home:        home,
@@ -1115,7 +1129,7 @@ func TestDiscoverAgentStatusFromStateAndDisk(t *testing.T) {
 					Name:   "postgres-tuning",
 					Agents: []string{"codex"},
 					Results: map[string]store.Result{
-						"codex": {Installed: true, Path: filepath.Join(home, ".agents", "skills", "postgres-tuning")},
+						"codex": {Installed: true, Path: pgDir},
 					},
 				},
 			},

@@ -65,6 +65,12 @@ type removePlan struct {
 	Missing   []string // Missing owned paths to prune from state.
 }
 
+type repairPlan struct {
+	Record  store.SkillRecord
+	Skill   *skills.Skill
+	Targets []installPreviewTarget
+}
+
 func (m *Model) refreshInstalledTab() {
 	var focusName string
 	if m.installedCursor >= 0 && m.installedCursor < len(m.installedItems) {
@@ -420,7 +426,7 @@ func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Share):
 		m.startShareFocused()
 	case key.Matches(msg, m.keys.Repair):
-		m.repairFocused()
+		m.startRepairFocused()
 	case key.Matches(msg, m.keys.Delete):
 		m.startRemoveFocused()
 	}
@@ -437,20 +443,6 @@ func (m *Model) startShareFocused() {
 		m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
 		return
 	}
-	if !item.CanShare {
-		if item.ReadableDir == "" {
-			m.setStatus(fmt.Sprintf("No readable copy of %q on disk to share.", item.Name), statusToneWarn)
-		} else {
-			m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", item.Name), statusToneMuted)
-		}
-		return
-	}
-
-	s, err := skills.Read(item.ReadableDir)
-	if err != nil {
-		m.setStatus(fmt.Sprintf("Cannot read %q: %v", item.Name, err), statusToneErr)
-		return
-	}
 
 	var missingAgents []agents.Agent
 	for _, row := range item.AgentRows {
@@ -461,6 +453,26 @@ func (m *Model) startShareFocused() {
 	if len(missingAgents) == 0 {
 		m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", item.Name), statusToneMuted)
 		return
+	}
+
+	var s *skills.Skill
+	if item.Managed && item.Record != nil {
+		s = m.findApprovedLocalCopy(*item.Record)
+		if s == nil {
+			m.setStatus(fmt.Sprintf("Cannot share %q: no unchanged approved copy is available.", item.Name), statusToneErr)
+			return
+		}
+	} else {
+		if item.ReadableDir == "" {
+			m.setStatus(fmt.Sprintf("No readable copy of %q on disk to share.", item.Name), statusToneWarn)
+			return
+		}
+		var err error
+		s, err = skills.Read(item.ReadableDir)
+		if err != nil {
+			m.setStatus(fmt.Sprintf("Cannot read %q: %v", item.Name, err), statusToneErr)
+			return
+		}
 	}
 
 	targets := skills.Targets(missingAgents, m.allAgents, skillExistsFunc(s.Name))
@@ -506,6 +518,13 @@ func (m *Model) confirmShare() {
 	var rec store.SkillRecord
 	if hadExisting {
 		rec = fresh.Skills[recIdx]
+		if rec.Hash != s.Hash {
+			m.closeModal()
+			m.refreshInstalledCache()
+			m.refreshInstalledTab()
+			m.setStatus(fmt.Sprintf("%q changed in state.json. Refresh and try again.", s.Name), statusToneWarn)
+			return
+		}
 	} else {
 		rec = store.SkillRecord{
 			Name:   s.Name,
@@ -531,6 +550,7 @@ func (m *Model) confirmShare() {
 	}
 
 	created := 0
+	present := 0
 	blocked := 0
 	var installedAgents []agents.Agent
 	for _, t := range targets {
@@ -560,6 +580,7 @@ func (m *Model) confirmShare() {
 				installedAgents = append(installedAgents, a)
 			}
 		case skills.Present:
+			present++
 			for _, a := range t.Agents {
 				rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
 				if !slices.Contains(rec.Agents, a.Command) {
@@ -574,6 +595,11 @@ func (m *Model) confirmShare() {
 		}
 	}
 
+	if created > 0 || present > 0 {
+		cacheApprovedCopy(m.cacheDir, s)
+	}
+
+	var saveErr error
 	// Only persist state when we created a new copy or updated an existing managed record.
 	if created > 0 || hadExisting {
 		if hadExisting {
@@ -582,21 +608,32 @@ func (m *Model) confirmShare() {
 			fresh.Skills = append(fresh.Skills, rec)
 		}
 		if m.statePath != "" {
-			if err := store.SaveState(m.statePath, fresh); err != nil {
-				m.closeModal()
-				m.setStatus(fmt.Sprintf("Shared files, but cannot save state: %v", err), statusToneErr)
-				return
-			}
+			saveErr = store.SaveState(m.statePath, fresh)
 		}
-		m.state = fresh
+		if saveErr == nil {
+			m.state = fresh
+		}
 	}
 
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Shared files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
 
-	if created == 0 && blocked > 0 {
-		m.setStatus(fmt.Sprintf("Could not share %q (%d blocked).", s.Name, blocked), statusToneWarn)
+	if created == 0 {
+		switch {
+		case present > 0 && blocked > 0:
+			m.setStatus(fmt.Sprintf("%q already present in %d %s (%d blocked).", s.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn)
+		case blocked > 0:
+			m.setStatus(fmt.Sprintf("Could not share %q (%d blocked).", s.Name, blocked), statusToneWarn)
+		case present > 0:
+			m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", s.Name), statusToneMuted)
+		default:
+			m.setStatus(fmt.Sprintf("No copies of %q to share.", s.Name), statusToneMuted)
+		}
 		return
 	}
 	names := make([]string, len(installedAgents))
@@ -617,7 +654,7 @@ func (m *Model) confirmShare() {
 	m.setStatus(msg, tone)
 }
 
-func (m *Model) repairFocused() {
+func (m *Model) startRepairFocused() {
 	if len(m.installedItems) == 0 {
 		m.setStatus("No skills installed yet.", statusToneWarn)
 		return
@@ -653,12 +690,41 @@ func (m *Model) repairFocused() {
 		return
 	}
 
-	cacheApprovedCopy(m.cacheDir, approved)
+	targets := skills.Targets(missingAgents, m.allAgents, skillExistsFunc(approved.Name))
+	previewTargets := make([]installPreviewTarget, 0, len(targets))
+	for _, t := range targets {
+		st, reason := skills.Check(approved, t.Folder)
+		previewTargets = append(previewTargets, installPreviewTarget{
+			Folder: t.Folder,
+			Dest:   filepath.Join(t.Folder, approved.Name),
+			Agents: t.Agents,
+			Others: t.Others,
+			Status: st,
+			Reason: reason,
+		})
+	}
+	m.openRepairModal(repairPlan{
+		Record:  rec,
+		Skill:   approved,
+		Targets: previewTargets,
+	})
+}
+
+func (m *Model) confirmRepair() {
+	plan := m.modal.repairPlan
+	if plan.Skill == nil {
+		m.closeModal()
+		return
+	}
+
+	rec := plan.Record
+	approved := plan.Skill
 
 	fresh := cloneState(m.state)
 	if m.statePath != "" {
 		loaded, err := store.LoadState(m.statePath)
 		if err != nil {
+			m.closeModal()
 			m.setStatus(fmt.Sprintf("Cannot read state: %v", err), statusToneErr)
 			return
 		}
@@ -668,21 +734,32 @@ func (m *Model) repairFocused() {
 		return r.Name == rec.Name
 	})
 	if recIdx < 0 {
-		m.setStatus(fmt.Sprintf("%q is no longer tracked in state.json.", rec.Name), statusToneWarn)
+		m.closeModal()
+		m.refreshInstalledCache()
 		m.refreshInstalledTab()
+		m.setStatus(fmt.Sprintf("%q is no longer tracked in state.json.", rec.Name), statusToneWarn)
 		return
 	}
 	updated := fresh.Skills[recIdx]
+	if updated.Hash != rec.Hash {
+		m.closeModal()
+		m.refreshInstalledCache()
+		m.refreshInstalledTab()
+		m.setStatus(fmt.Sprintf("%q changed in state.json. Refresh and try again.", rec.Name), statusToneWarn)
+		return
+	}
 	if updated.Results == nil {
 		updated.Results = make(map[string]store.Result)
 	}
 
-	targets := skills.Targets(missingAgents, m.allAgents, skillExistsFunc(approved.Name))
+	cacheApprovedCopy(m.cacheDir, approved)
+
 	repaired := 0
+	present := 0
 	blocked := 0
 	var repairedAgents []agents.Agent
 
-	for _, t := range targets {
+	for _, t := range plan.Targets {
 		dest := filepath.Join(t.Folder, approved.Name)
 		st, reason := skills.Check(approved, t.Folder)
 		switch st {
@@ -708,6 +785,7 @@ func (m *Model) repairFocused() {
 				repairedAgents = append(repairedAgents, a)
 			}
 		case skills.Present:
+			present++
 			for _, a := range t.Agents {
 				updated.Results[a.Command] = store.Result{Path: dest, Installed: true}
 				if !slices.Contains(updated.Agents, a.Command) {
@@ -723,18 +801,32 @@ func (m *Model) repairFocused() {
 	}
 
 	fresh.Skills[recIdx] = updated
+	var saveErr error
 	if m.statePath != "" {
-		if err := store.SaveState(m.statePath, fresh); err != nil {
-			m.setStatus(fmt.Sprintf("Repaired files, but cannot save state: %v", err), statusToneErr)
-			return
-		}
+		saveErr = store.SaveState(m.statePath, fresh)
 	}
-	m.state = fresh
+	if saveErr == nil {
+		m.state = fresh
+	}
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
+	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Repaired files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
 
-	if repaired == 0 && blocked > 0 {
-		m.setStatus(fmt.Sprintf("Could not repair %q (%d blocked).", rec.Name, blocked), statusToneWarn)
+	if repaired == 0 {
+		switch {
+		case present > 0 && blocked > 0:
+			m.setStatus(fmt.Sprintf("%q already present in %d %s (%d blocked).", rec.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn)
+		case blocked > 0:
+			m.setStatus(fmt.Sprintf("Could not repair %q (%d blocked).", rec.Name, blocked), statusToneWarn)
+		case present > 0:
+			m.setStatus(fmt.Sprintf("%q is already installed for all missing agents.", rec.Name), statusToneMuted)
+		default:
+			m.setStatus(fmt.Sprintf("No copies of %q to repair.", rec.Name), statusToneMuted)
+		}
 		return
 	}
 	names := make([]string, len(repairedAgents))
@@ -886,27 +978,51 @@ func (m *Model) confirmRemove() {
 	var errs []string
 	remainingOwned := make([]string, 0, len(rec.Owned))
 
+	// Only delete paths approved in plan.Removable. Unpreviewed entries (such
+	// as paths added to state.json after the modal opened) stay untouched.
+	matchApproved := func(ownedPath string) (int, bool) {
+		for i, entry := range plan.Removable {
+			if ownedPath == entry.Path {
+				return i, true
+			}
+			if entry.Real != "" && (ownedPath == entry.Real || agents.ResolvePath(ownedPath) == entry.Real) {
+				return i, true
+			}
+		}
+		return -1, false
+	}
+
+	attemptDone := make([]bool, len(plan.Removable))
+	attemptRemoved := make([]bool, len(plan.Removable))
+
 	for _, ownedPath := range rec.Owned {
-		real := agents.ResolvePath(ownedPath)
-		st, err := skills.Compare(ownedPath, rec.Hash)
-		switch {
-		case st == skills.Missing:
-			continue // Prune missing entries.
-		case err != nil:
-			remainingOwned = append(remainingOwned, ownedPath)
-			keptCount++
-		case st == skills.Same:
-			if rerr := skills.Remove(ownedPath, rec.Hash, real); rerr != nil {
+		if idx, ok := matchApproved(ownedPath); ok {
+			if !attemptDone[idx] {
+				attemptDone[idx] = true
+				entry := plan.Removable[idx]
+				st, cerr := skills.Compare(entry.Path, rec.Hash)
+				if cerr == nil && st == skills.Missing {
+					attemptRemoved[idx] = true
+				} else if rerr := skills.Remove(entry.Path, rec.Hash, entry.Real); rerr != nil {
+					errs = append(errs, sanitizeOneLine(rerr.Error()))
+				} else {
+					attemptRemoved[idx] = true
+					removedCount++
+				}
+			}
+			if !attemptRemoved[idx] {
 				remainingOwned = append(remainingOwned, ownedPath)
 				keptCount++
-				errs = append(errs, sanitizeOneLine(rerr.Error()))
-			} else {
-				removedCount++
 			}
-		default: // Changed or Link
-			remainingOwned = append(remainingOwned, ownedPath)
-			keptCount++
+			continue
 		}
+
+		// Not approved in plan.Removable: never remove from disk.
+		if slices.Contains(plan.Missing, ownedPath) {
+			continue
+		}
+		remainingOwned = append(remainingOwned, ownedPath)
+		keptCount++
 	}
 
 	if len(remainingOwned) == 0 {
@@ -924,17 +1040,20 @@ func (m *Model) confirmRemove() {
 		fresh.Skills[recIdx] = rec
 	}
 
+	var saveErr error
 	if m.statePath != "" {
-		if err := store.SaveState(m.statePath, fresh); err != nil {
-			m.closeModal()
-			m.setStatus(fmt.Sprintf("Removed files, but cannot save state: %v", err), statusToneErr)
-			return
-		}
+		saveErr = store.SaveState(m.statePath, fresh)
 	}
-	m.state = fresh
+	if saveErr == nil {
+		m.state = fresh
+	}
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Removed files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
 
 	// Also count any unowned copies shown in the plan so the message is honest.
 	unownedKept := 0

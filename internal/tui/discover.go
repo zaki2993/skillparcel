@@ -945,6 +945,11 @@ func (m *Model) refreshInstalledCache() {
 		}
 	}
 
+	agentByID := make(map[string]agents.Agent, len(m.allAgents))
+	for _, a := range m.allAgents {
+		agentByID[a.Command] = a
+	}
+
 	for _, rec := range m.state.Skills {
 		name := strings.TrimSpace(rec.Name)
 		if name == "" {
@@ -952,16 +957,31 @@ func (m *Model) refreshInstalledCache() {
 		}
 		if len(rec.Results) > 0 {
 			for agentID, res := range rec.Results {
-				if res.Installed {
+				if res.Installed && skillDirExistsOnDisk(res.Path) {
 					mark(agentID, name, res.Path)
 				}
 			}
 		} else if len(rec.Agents) > 0 {
 			for _, agentID := range rec.Agents {
-				mark(agentID, name, "")
+				a, ok := agentByID[agentID]
+				if !ok {
+					continue
+				}
+				for _, folder := range a.Folders {
+					candidate := filepath.Join(folder, name)
+					if skillDirExistsOnDisk(candidate) {
+						mark(agentID, name, candidate)
+						break
+					}
+				}
 			}
 		} else {
-			mark("", name, "")
+			for _, p := range rec.Owned {
+				if skillDirExistsOnDisk(p) {
+					mark("", name, "")
+					break
+				}
+			}
 		}
 	}
 
@@ -976,12 +996,7 @@ func (m *Model) refreshInstalledCache() {
 					continue
 				}
 				full := filepath.Join(folder, ent.Name())
-				info, err := os.Stat(full)
-				if err != nil || !info.IsDir() {
-					continue
-				}
-				skillMD := filepath.Join(full, "SKILL.md")
-				if mdInfo, err := os.Stat(skillMD); err == nil && !mdInfo.IsDir() {
+				if skillDirExistsOnDisk(full) {
 					mark(a.Command, ent.Name(), full)
 				}
 			}
@@ -991,6 +1006,18 @@ func (m *Model) refreshInstalledCache() {
 	m.installedSkills = installedSkills
 	m.installedByAgent = installedByAgent
 	m.installedPaths = installedPaths
+}
+
+func skillDirExistsOnDisk(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	mdInfo, err := os.Stat(filepath.Join(dir, "SKILL.md"))
+	return err == nil && !mdInfo.IsDir()
 }
 
 func (m Model) configuredAgents() []agents.Agent {

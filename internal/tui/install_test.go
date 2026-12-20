@@ -177,7 +177,7 @@ func TestDiscoverInstallLoadingCancelAndStaleReply(t *testing.T) {
 			return nil, errors.New("should be ignored")
 		},
 	})
-	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 45})
 
 	// Enter opens loading modal.
 	m, cmd := updateModel(m, keyPress(tea.KeyEnter, "", 0))
@@ -360,6 +360,137 @@ func TestDiscoverMultiSelectInstallFlowPreviewCacheAndProof(t *testing.T) {
 	discoverView := m.View().Content
 	if !strings.Contains(discoverView, "Codex ✓ ~/.agents/skills/postgres-tuning") {
 		t.Errorf("discover view missing Codex proof path:\n%s", discoverView)
+	}
+}
+
+func TestInstallHashConflictAndDuplicateBatchGuard(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+	v1 := makeTempSkill(t, "pg-v1", "postgres-tuning", "Version one.", nil)
+	v2 := makeTempSkill(t, "pg-v2", "postgres-tuning", "Version two.", nil)
+
+	codexFolder := filepath.Join(home, ".agents", "skills")
+	if err := skills.Install(v1, codexFolder); err != nil {
+		t.Fatal(err)
+	}
+	v1Real, _ := filepath.EvalSymlinks(filepath.Join(codexFolder, "postgres-tuning"))
+	st := store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "postgres-tuning",
+				Source: "https://github.com/acme/repo/tree/v1/postgres-tuning",
+				Hash:   v1.Hash,
+				Agents: []string{"codex"},
+				Owned:  []string{v1Real},
+			},
+		},
+	}
+	if err := store.SaveState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound: true,
+		State:       st,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabDiscover,
+		Catalog:     sampleDiscoverCatalog(),
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 45})
+
+	// Build preview with v2 (different hash) + a duplicate v2 entry in same batch.
+	entries := m.buildInstallPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "postgres-tuning", Repo: "acme/repo"}, Skill: v2, ShortSHA: "2222222"},
+		{Item: DiscoverItem{Name: "postgres-tuning", Repo: "acme/other"}, Skill: v2, ShortSHA: "3333333"},
+	})
+	m.openInstallPreviewModal(entries)
+	preview := m.View().Content
+	if !strings.Contains(preview, "Another version of postgres-tuning is already managed") {
+		t.Errorf("preview missing managed version conflict message:\n%s", preview)
+	}
+	if !strings.Contains(preview, "Duplicate skill") {
+		t.Errorf("preview missing duplicate batch message:\n%s", preview)
+	}
+
+	// Confirming install must leave v1 record and files untouched and not install v2 anywhere.
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "postgres-tuning")); !os.IsNotExist(err) {
+		t.Errorf("conflicting v2 should not be installed in claude folder")
+	}
+	loaded, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Skills) != 1 || loaded.Skills[0].Hash != v1.Hash || len(loaded.Skills[0].Owned) != 1 || loaded.Skills[0].Owned[0] != v1Real {
+		t.Fatalf("existing managed record was clobbered: %+v", loaded.Skills)
+	}
+	// Verify v1 file contents remain untouched.
+	data, err := os.ReadFile(filepath.Join(v1Real, "SKILL.md"))
+	if err != nil || !strings.Contains(string(data), "Version one.") {
+		t.Fatalf("existing v1 file modified or missing: err=%v data=%q", err, string(data))
+	}
+}
+
+func TestDiscoverDropsCheckmarkWhenDeletedOnDisk(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex"})
+	s := makeTempSkill(t, "pg-dir", "postgres-tuning", "Tune Postgres queries.", nil)
+	codexFolder := filepath.Join(home, ".agents", "skills")
+	if err := skills.Install(s, codexFolder); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(codexFolder, "postgres-tuning")
+	codexReal, _ := filepath.EvalSymlinks(dest)
+	st := store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "postgres-tuning",
+				Hash:   s.Hash,
+				Agents: []string{"codex"},
+				Owned:  []string{codexReal},
+				Results: map[string]store.Result{
+					"codex": {Path: dest, Installed: true},
+				},
+			},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"codex"}},
+		ConfigFound: true,
+		State:       st,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabDiscover,
+		Catalog:     sampleDiscoverCatalog(),
+	})
+	if !m.isSkillInstalled("postgres-tuning") || !m.isAgentSkillInstalled("codex", "postgres-tuning") {
+		t.Fatal("expected skill marked installed while present on disk")
+	}
+
+	// Delete the skill folder outside Skillparcel.
+	if err := os.RemoveAll(dest); err != nil {
+		t.Fatal(err)
+	}
+	m.refreshInstalledCache()
+	if m.isSkillInstalled("postgres-tuning") || m.isAgentSkillInstalled("codex", "postgres-tuning") {
+		t.Fatal("expected Discover to drop checkmark after folder is deleted on disk")
+	}
+
+	// Also verify fallback rec.Agents without Results does not show ✓ when missing on disk.
+	m.state.Skills[0].Results = nil
+	m.refreshInstalledCache()
+	if m.isSkillInstalled("postgres-tuning") || m.isAgentSkillInstalled("codex", "postgres-tuning") {
+		t.Fatal("expected Discover to drop checkmark for rec.Agents when folder is missing on disk")
 	}
 }
 

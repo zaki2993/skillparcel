@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -265,7 +266,12 @@ func findSkillInRepo(repoRoot, realRoot, skillID, name string) (targetDir, clean
 		if relDir == "" {
 			relDir = "."
 		}
-		raw, err := os.ReadFile(p)
+		f, err := os.Open(p)
+		if err != nil {
+			return nil
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+		f.Close()
 		if err != nil {
 			return nil
 		}
@@ -444,17 +450,49 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func hasExistingOwnedCopy(rec store.SkillRecord) bool {
+	for _, p := range rec.Owned {
+		if p == "" {
+			continue
+		}
+		if _, err := os.Lstat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEntry {
 	selected := m.configuredAgents()
 	entries := make([]installPreviewEntry, 0, len(prepared))
+	seenNames := make(map[string]bool, len(prepared))
 	for _, p := range prepared {
 		if p.Skill == nil {
 			continue
 		}
 		targets := skills.Targets(selected, m.allAgents, skillExistsFunc(p.Skill.Name))
+		var blockReason string
+		if seenNames[p.Skill.Name] {
+			blockReason = fmt.Sprintf("Duplicate skill %q in this install batch. Skipped.", p.Skill.Name)
+		} else {
+			seenNames[p.Skill.Name] = true
+			if recIdx := slices.IndexFunc(m.state.Skills, func(r store.SkillRecord) bool {
+				return r.Name == p.Skill.Name
+			}); recIdx >= 0 {
+				existing := m.state.Skills[recIdx]
+				if existing.Hash != p.Skill.Hash && hasExistingOwnedCopy(existing) {
+					blockReason = fmt.Sprintf("Another version of %s is already managed. Remove it in Installed first.", p.Skill.Name)
+				}
+			}
+		}
+
 		previewTargets := make([]installPreviewTarget, 0, len(targets))
 		for _, t := range targets {
 			st, reason := skills.Check(p.Skill, t.Folder)
+			if blockReason != "" {
+				st = skills.Blocked
+				reason = blockReason
+			}
 			previewTargets = append(previewTargets, installPreviewTarget{
 				Folder: t.Folder,
 				Dest:   filepath.Join(t.Folder, p.Skill.Name),
@@ -500,17 +538,24 @@ func (m *Model) confirmInstall() {
 	var installedKeys []string
 	installedAgentsMap := make(map[string]bool)
 	var installedAgentList []agents.Agent
+	seenNames := make(map[string]bool, len(entries))
 	createdTotal := 0
 	presentTotal := 0
 	blockedTotal := 0
 	stateChanged := false
+	var skipNotes []string
 
 	for _, entry := range entries {
 		s := entry.Prepared.Skill
 		if s == nil {
 			continue
 		}
-		cacheApprovedCopy(m.cacheDir, s)
+		if seenNames[s.Name] {
+			blockedTotal += max(1, len(entry.Targets))
+			skipNotes = append(skipNotes, fmt.Sprintf("Duplicate skill %q skipped", s.Name))
+			continue
+		}
+		seenNames[s.Name] = true
 
 		recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
 			return r.Name == s.Name
@@ -520,12 +565,18 @@ func (m *Model) confirmInstall() {
 		if hadExisting {
 			rec = fresh.Skills[recIdx]
 			if rec.Hash != s.Hash {
+				if hasExistingOwnedCopy(rec) {
+					blockedTotal += max(1, len(entry.Targets))
+					skipNotes = append(skipNotes, fmt.Sprintf("Another version of %s is already managed. Remove it in Installed first.", s.Name))
+					continue
+				}
 				rec.Owned = nil
 				rec.Results = nil
 			}
 		} else {
 			rec = store.SkillRecord{Name: s.Name}
 		}
+		cacheApprovedCopy(m.cacheDir, s)
 		rec.Source = s.Source
 		rec.Hash = s.Hash
 		rec.Revision = s.Revision
@@ -597,24 +648,32 @@ func (m *Model) confirmInstall() {
 		}
 	}
 
+	var saveErr error
 	if stateChanged && m.statePath != "" {
-		if err := store.SaveState(m.statePath, fresh); err != nil {
-			m.closeModal()
-			m.setStatus(fmt.Sprintf("Installed files, but cannot save state: %v", err), statusToneErr)
-			return
-		}
+		saveErr = store.SaveState(m.statePath, fresh)
 	}
-	if stateChanged {
+	if stateChanged && saveErr == nil {
 		m.state = fresh
 	}
 
-	for _, k := range installedKeys {
-		delete(m.discoverChecked, k)
-		delete(m.discoverCheckedItems, k)
+	if saveErr == nil {
+		for _, k := range installedKeys {
+			delete(m.discoverChecked, k)
+			delete(m.discoverCheckedItems, k)
+		}
 	}
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Installed files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
+
+	if createdTotal == 0 && presentTotal == 0 && len(skipNotes) > 0 {
+		m.setStatus(skipNotes[0], statusToneWarn)
+		return
+	}
 
 	var parts []string
 	if createdTotal > 0 {

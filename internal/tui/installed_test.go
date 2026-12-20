@@ -228,6 +228,24 @@ func TestInstalledRepairFromCacheAndSibling(t *testing.T) {
 			InitialTab:  TabInstalled,
 		})
 		m, _ = updateModel(m, keyPress('r', "r", 0))
+		if m.modal.kind != modalRepairConfirm {
+			t.Fatalf("expected modalRepairConfirm, got %v (status=%q)", m.modal.kind, m.status)
+		}
+		if m.modal.repairChoice != 0 {
+			t.Fatalf("repairChoice = %d, want 0 (Repair default)", m.modal.repairChoice)
+		}
+		modalView := m.View().Content
+		if !strings.Contains(modalView, "~/.agents/skills/repair-me") || !strings.Contains(modalView, "~/.claude/skills/repair-me") {
+			t.Errorf("repair modal missing destination folders:\n%s", modalView)
+		}
+		// Nothing written before confirm.
+		if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "repair-me", "SKILL.md")); !os.IsNotExist(err) {
+			t.Fatalf("codex copy written before confirming repair")
+		}
+		m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+		if m.modal.kind != modalNone {
+			t.Fatalf("expected modal closed after confirm, got %v", m.modal.kind)
+		}
 		if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "repair-me", "SKILL.md")); err != nil {
 			t.Fatalf("codex copy not restored: %v (status=%q)", err, m.status)
 		}
@@ -237,6 +255,112 @@ func TestInstalledRepairFromCacheAndSibling(t *testing.T) {
 		loaded, _ := store.LoadState(statePath)
 		if len(loaded.Skills[0].Owned) != 2 {
 			t.Fatalf("Owned = %v, want 2 restored paths", loaded.Skills[0].Owned)
+		}
+	})
+
+	t.Run("esc cancel writes nothing", func(t *testing.T) {
+		home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+		s := makeTempSkill(t, "cancel-repair", "cancel-repair", "Repairable skill.", nil)
+		if err := skills.Install(s, filepath.Join(home, ".agents", "skills")); err != nil {
+			t.Fatal(err)
+		}
+		codexReal, _ := filepath.EvalSymlinks(filepath.Join(home, ".agents", "skills", "cancel-repair"))
+		st := store.State{
+			Skills: []store.SkillRecord{
+				{
+					Name:   "cancel-repair",
+					Source: "https://github.com/acme/repo/tree/main/cancel-repair",
+					Hash:   s.Hash,
+					Agents: []string{"codex", "claude"},
+					Owned:  []string{codexReal},
+				},
+			},
+		}
+		if err := store.SaveState(statePath, st); err != nil {
+			t.Fatal(err)
+		}
+
+		m := NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			CacheDir:    cacheDir,
+			Config:      store.Config{Agents: []string{"codex", "claude"}},
+			ConfigFound: true,
+			State:       st,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			InitialTab:  TabInstalled,
+		})
+		m, _ = updateModel(m, keyPress('r', "r", 0))
+		if m.modal.kind != modalRepairConfirm {
+			t.Fatalf("expected modalRepairConfirm, got %v", m.modal.kind)
+		}
+		m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+		if m.modal.kind != modalNone || m.status != "Repair canceled." {
+			t.Fatalf("expected Repair canceled, got modal=%v status=%q", m.modal.kind, m.status)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "cancel-repair")); !os.IsNotExist(err) {
+			t.Fatalf("claude copy should not exist after canceling repair")
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, s.Hash, "cancel-repair")); !os.IsNotExist(err) {
+			t.Fatalf("cache should not be written when repair is canceled")
+		}
+	})
+
+	t.Run("hash change in state aborts repair", func(t *testing.T) {
+		home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+		s := makeTempSkill(t, "race-repair", "race-repair", "Repairable skill.", nil)
+		cacheApprovedCopy(cacheDir, s)
+		st := store.State{
+			Skills: []store.SkillRecord{
+				{
+					Name:   "race-repair",
+					Source: "https://github.com/acme/repo/tree/main/race-repair",
+					Hash:   s.Hash,
+					Agents: []string{"codex", "claude"},
+				},
+			},
+		}
+		if err := store.SaveState(statePath, st); err != nil {
+			t.Fatal(err)
+		}
+
+		m := NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			CacheDir:    cacheDir,
+			Config:      store.Config{Agents: []string{"codex", "claude"}},
+			ConfigFound: true,
+			State:       st,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			InitialTab:  TabInstalled,
+		})
+		m, _ = updateModel(m, keyPress('r', "r", 0))
+		if m.modal.kind != modalRepairConfirm {
+			t.Fatalf("expected modalRepairConfirm, got %v", m.modal.kind)
+		}
+
+		// Simulate another process updating the record's hash before confirm.
+		changed := cloneState(st)
+		changed.Skills[0].Hash = "different-hash"
+		if err := store.SaveState(statePath, changed); err != nil {
+			t.Fatal(err)
+		}
+
+		m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+		if m.modal.kind != modalNone {
+			t.Fatalf("expected modal closed, got %v", m.modal.kind)
+		}
+		if !strings.Contains(m.status, "changed in state.json") {
+			t.Fatalf("expected hash-change abort message, got %q", m.status)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "race-repair")); !os.IsNotExist(err) {
+			t.Fatalf("should not write files after hash change in state.json")
 		}
 	})
 
@@ -276,6 +400,10 @@ func TestInstalledRepairFromCacheAndSibling(t *testing.T) {
 			InitialTab:  TabInstalled,
 		})
 		m, _ = updateModel(m, keyPress('r', "r", 0))
+		if m.modal.kind != modalRepairConfirm {
+			t.Fatalf("expected modalRepairConfirm, got %v (status=%q)", m.modal.kind, m.status)
+		}
+		m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 		if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "sibling-skill", "SKILL.md")); err != nil {
 			t.Fatalf("claude copy not restored from sibling: %v (status=%q)", err, m.status)
 		}
@@ -423,6 +551,241 @@ func TestInstalledRemoveRules(t *testing.T) {
 	}
 }
 
+func TestInstalledRemovePreviewHonestyAndSymlinkRaceGuard(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+	s := makeTempSkill(t, "race-remove", "race-remove", "Managed skill.", nil)
+
+	// Set up a symlinked parent directory for codex's copy so we can swap the target.
+	realRootA := filepath.Join(t.TempDir(), "real-a")
+	realRootB := filepath.Join(t.TempDir(), "real-b")
+	if err := skills.Install(s, realRootA); err != nil {
+		t.Fatal(err)
+	}
+	if err := skills.Install(s, realRootB); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(t.TempDir(), "link-parent")
+	if err := os.Symlink(realRootA, linkParent); err != nil {
+		t.Fatal(err)
+	}
+	swappedOwned := filepath.Join(linkParent, "race-remove")
+
+	// Set up a second copy that will be added to state.json AFTER opening the Remove modal.
+	lateFolder := filepath.Join(home, ".claude", "skills")
+	if err := skills.Install(s, lateFolder); err != nil {
+		t.Fatal(err)
+	}
+	lateReal, _ := filepath.EvalSymlinks(filepath.Join(lateFolder, "race-remove"))
+
+	st := store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "race-remove",
+				Source: "https://github.com/acme/repo/tree/main/race-remove",
+				Hash:   s.Hash,
+				Agents: []string{"codex"},
+				Owned:  []string{swappedOwned},
+			},
+		},
+	}
+	if err := store.SaveState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound: true,
+		State:       st,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 110, Height: 28})
+
+	// Open Remove modal; captures realRootA/race-remove as approved Real.
+	m, _ = updateModel(m, keyPress('d', "d", 0))
+	if m.modal.kind != modalRemoveConfirm {
+		t.Fatalf("expected modalRemoveConfirm, got %v", m.modal.kind)
+	}
+
+	// 1) Swap symlink parent to realRootB (identical copy at a different real path).
+	if err := os.Remove(linkParent); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realRootB, linkParent); err != nil {
+		t.Fatal(err)
+	}
+	// 2) Add unpreviewed path to state.json after the modal opened.
+	updated := cloneState(st)
+	updated.Skills[0].Owned = append(updated.Skills[0].Owned, lateReal)
+	if err := store.SaveState(statePath, updated); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch to Remove and confirm.
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+
+	// Both realRootB/race-remove and lateReal MUST stay untouched!
+	if _, err := os.Stat(filepath.Join(realRootB, "race-remove", "SKILL.md")); err != nil {
+		t.Errorf("swapped symlink target was deleted despite preview Real mismatch: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(lateReal, "SKILL.md")); err != nil {
+		t.Errorf("unpreviewed path added after opening modal was deleted: %v", err)
+	}
+	if !strings.Contains(m.status, "another folder") {
+		t.Errorf("expected symlink guard error in status, got %q", m.status)
+	}
+	loaded, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Skills) != 1 || len(loaded.Skills[0].Owned) != 2 {
+		t.Errorf("expected both owned paths retained in state, got %+v", loaded.Skills)
+	}
+}
+
+func TestInstalledShareManagedRefusesModifiedAndCaches(t *testing.T) {
+	t.Run("refuses locally modified only copy", func(t *testing.T) {
+		home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+		s := makeTempSkill(t, "mod-share", "mod-share", "Managed skill.", nil)
+		codexFolder := filepath.Join(home, ".agents", "skills")
+		if err := skills.Install(s, codexFolder); err != nil {
+			t.Fatal(err)
+		}
+		codexDir := filepath.Join(codexFolder, "mod-share")
+		codexReal, _ := filepath.EvalSymlinks(codexDir)
+		// Modify locally and do not populate cache.
+		if err := os.WriteFile(filepath.Join(codexDir, "extra.txt"), []byte("dirty"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		st := store.State{
+			Skills: []store.SkillRecord{
+				{
+					Name:   "mod-share",
+					Source: "https://github.com/acme/repo/tree/main/mod-share",
+					Hash:   s.Hash,
+					Agents: []string{"codex"},
+					Owned:  []string{codexReal},
+				},
+			},
+		}
+		if err := store.SaveState(statePath, st); err != nil {
+			t.Fatal(err)
+		}
+
+		m := NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			CacheDir:    cacheDir,
+			Config:      store.Config{Agents: []string{"codex", "claude"}},
+			ConfigFound: true,
+			State:       st,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			InitialTab:  TabInstalled,
+		})
+		m, _ = updateModel(m, keyPress('s', "s", 0))
+		if m.modal.kind != modalNone {
+			t.Fatalf("share modal must not open for modified-only managed skill, got %v", m.modal.kind)
+		}
+		if !strings.Contains(m.status, "no unchanged approved copy") {
+			t.Fatalf("expected refusal message, got %q", m.status)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "mod-share")); !os.IsNotExist(err) {
+			t.Fatalf("must not copy modified skill to claude")
+		}
+	})
+
+	t.Run("caches approved copy and aborts on hash change", func(t *testing.T) {
+		home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+		s := makeTempSkill(t, "ok-share", "ok-share", "Managed skill.", nil)
+		codexFolder := filepath.Join(home, ".agents", "skills")
+		if err := skills.Install(s, codexFolder); err != nil {
+			t.Fatal(err)
+		}
+		codexReal, _ := filepath.EvalSymlinks(filepath.Join(codexFolder, "ok-share"))
+		st := store.State{
+			Skills: []store.SkillRecord{
+				{
+					Name:   "ok-share",
+					Source: "https://github.com/acme/repo/tree/main/ok-share",
+					Hash:   s.Hash,
+					Agents: []string{"codex"},
+					Owned:  []string{codexReal},
+				},
+			},
+		}
+		if err := store.SaveState(statePath, st); err != nil {
+			t.Fatal(err)
+		}
+
+		m := NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			CacheDir:    cacheDir,
+			Config:      store.Config{Agents: []string{"codex", "claude"}},
+			ConfigFound: true,
+			State:       st,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			InitialTab:  TabInstalled,
+		})
+		m, _ = updateModel(m, keyPress('s', "s", 0))
+		if m.modal.kind != modalShareConfirm {
+			t.Fatalf("expected modalShareConfirm, got %v (status=%q)", m.modal.kind, m.status)
+		}
+		m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+		if _, err := os.Stat(filepath.Join(cacheDir, s.Hash, "ok-share", "SKILL.md")); err != nil {
+			t.Fatalf("confirmShare did not cache approved copy: %v", err)
+		}
+
+		// Now verify hash-change abort.
+		m2 := NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			CacheDir:    cacheDir,
+			Config:      store.Config{Agents: []string{"codex", "claude", "pi"}},
+			ConfigFound: true,
+			State:       m.state,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			InitialTab:  TabInstalled,
+		})
+		// Manually remove claude copy so Share can target it.
+		_ = os.RemoveAll(filepath.Join(home, ".claude", "skills", "ok-share"))
+		m2.refreshInstalledTab()
+		m2, _ = updateModel(m2, keyPress('s', "s", 0))
+		if m2.modal.kind != modalShareConfirm {
+			t.Fatalf("expected modalShareConfirm, got %v (status=%q)", m2.modal.kind, m2.status)
+		}
+		changed := cloneState(m2.state)
+		changed.Skills[0].Hash = "changed-hash"
+		if err := store.SaveState(statePath, changed); err != nil {
+			t.Fatal(err)
+		}
+		m2, _ = updateModel(m2, keyPress(tea.KeyEnter, "", 0))
+		if !strings.Contains(m2.status, "changed in state.json") {
+			t.Fatalf("expected hash-change abort status, got %q", m2.status)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "ok-share")); !os.IsNotExist(err) {
+			t.Fatalf("must not write claude copy after hash change")
+		}
+	})
+}
+
 func TestInstalledAndModalsNarrowBounds(t *testing.T) {
 	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
 	s := makeTempSkill(t, "long-skill", "long-skill", "A skill with a detailed description for narrow terminal checks.", nil)
@@ -462,6 +825,10 @@ func TestInstalledAndModalsNarrowBounds(t *testing.T) {
 
 		m.startShareFocused()
 		assertBounds(t, "shareModal", m.View().Content, sz.w, sz.h)
+		m.closeModal()
+
+		m.startRepairFocused()
+		assertBounds(t, "repairModal", m.View().Content, sz.w, sz.h)
 		m.closeModal()
 
 		m.startRemoveFocused()

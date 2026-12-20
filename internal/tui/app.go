@@ -564,6 +564,38 @@ func (m Model) agentsPillText() string {
 	return strings.Join(m.activeAgents, ", ")
 }
 
+func (m Model) panelContentSize() (contentW, contentH int) {
+	w := m.width
+	if w <= 0 {
+		w = defaultWidth
+	}
+	h := m.height
+	if h <= 0 {
+		h = defaultHeight
+	}
+	padX := 0
+	if w >= 60 {
+		padX = 1
+	}
+	innerW := max(1, w-2*padX)
+	if h <= 2 {
+		return innerW, 1
+	}
+	showStatus := m.status != "" && h >= 5
+	panelH := h - 2
+	if showStatus {
+		panelH = h - 3
+	}
+	if innerW < 6 || panelH < 3 {
+		return innerW, panelH
+	}
+	pPadX, pPadY := 2, 1
+	if innerW < 52 || panelH < 9 {
+		pPadX, pPadY = 1, 0
+	}
+	return max(1, innerW-2-2*pPadX), max(1, panelH-2-2*pPadY)
+}
+
 func (m Model) renderPanel(width, height int) string {
 	// Drop the frame when the terminal is too small for borders plus a body line.
 	if width < 6 || height < 3 {
@@ -732,7 +764,7 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "esc ^c"
-	case m.modal.kind == modalInstallPreview, m.modal.kind == modalShareConfirm, m.modal.kind == modalRemoveConfirm:
+	case m.modal.kind == modalInstallPreview, m.modal.kind == modalShareConfirm, m.modal.kind == modalRepairConfirm, m.modal.kind == modalRemoveConfirm:
 		if width >= 54 {
 			hints = []hint{
 				{"←→", "choose"},

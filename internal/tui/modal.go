@@ -20,6 +20,7 @@ const (
 	modalInstallLoading
 	modalInstallPreview
 	modalShareConfirm
+	modalRepairConfirm
 	modalRemoveConfirm
 )
 
@@ -50,6 +51,11 @@ type modalState struct {
 	shareTargets []installPreviewTarget
 	shareChoice  int // 0 = Share (default), 1 = Cancel
 	shareScroll  int
+
+	// Repair confirmation modal state.
+	repairPlan   repairPlan
+	repairChoice int // 0 = Repair (default), 1 = Cancel
+	repairScroll int
 
 	// Remove confirmation modal state.
 	removePlan   removePlan
@@ -119,6 +125,15 @@ func (m *Model) openShareModal(item installedSkillItem, s *skills.Skill, targets
 	}
 }
 
+func (m *Model) openRepairModal(plan repairPlan) {
+	m.modal = modalState{
+		kind:         modalRepairConfirm,
+		repairPlan:   plan,
+		repairChoice: 0, // Default to Repair.
+		repairScroll: 0,
+	}
+}
+
 func (m *Model) openRemoveModal(plan removePlan) {
 	m.modal = modalState{
 		kind:         modalRemoveConfirm,
@@ -153,6 +168,8 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateInstallPreviewModal(msg)
 	case modalShareConfirm:
 		return m.updateShareConfirmModal(msg)
+	case modalRepairConfirm:
+		return m.updateRepairConfirmModal(msg)
 	case modalRemoveConfirm:
 		return m.updateRemoveConfirmModal(msg)
 	default:
@@ -266,18 +283,16 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.modal.installChoice = 1 - m.modal.installChoice
 		return m, nil
 	case key.Matches(km, m.keys.Up):
-		if m.modal.previewScroll > 0 {
-			m.modal.previewScroll--
-		}
+		m.scrollModal(&m.modal.previewScroll, -1)
 		return m, nil
 	case key.Matches(km, m.keys.Down):
-		m.modal.previewScroll++
+		m.scrollModal(&m.modal.previewScroll, 1)
 		return m, nil
 	case key.Matches(km, m.keys.PgUp):
-		m.modal.previewScroll = max(0, m.modal.previewScroll-5)
+		m.scrollModal(&m.modal.previewScroll, -5)
 		return m, nil
 	case key.Matches(km, m.keys.PgDown):
-		m.modal.previewScroll += 5
+		m.scrollModal(&m.modal.previewScroll, 5)
 		return m, nil
 	case km.Code == tea.KeyEnter:
 		if m.modal.installChoice == 0 {
@@ -307,12 +322,10 @@ func (m Model) updateShareConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.modal.shareChoice = 1 - m.modal.shareChoice
 		return m, nil
 	case key.Matches(km, m.keys.Up):
-		if m.modal.shareScroll > 0 {
-			m.modal.shareScroll--
-		}
+		m.scrollModal(&m.modal.shareScroll, -1)
 		return m, nil
 	case key.Matches(km, m.keys.Down):
-		m.modal.shareScroll++
+		m.scrollModal(&m.modal.shareScroll, 1)
 		return m, nil
 	case km.Code == tea.KeyEnter:
 		if m.modal.shareChoice == 0 {
@@ -320,6 +333,39 @@ func (m Model) updateShareConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.closeModal()
 			m.setStatus("Share canceled.", statusToneMuted)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) updateRepairConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.closeModal()
+		m.setStatus("Repair canceled.", statusToneMuted)
+		return m, nil
+	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
+		m.modal.repairChoice = 1 - m.modal.repairChoice
+		return m, nil
+	case key.Matches(km, m.keys.Up):
+		m.scrollModal(&m.modal.repairScroll, -1)
+		return m, nil
+	case key.Matches(km, m.keys.Down):
+		m.scrollModal(&m.modal.repairScroll, 1)
+		return m, nil
+	case km.Code == tea.KeyEnter:
+		if m.modal.repairChoice == 0 {
+			m.confirmRepair()
+		} else {
+			m.closeModal()
+			m.setStatus("Repair canceled.", statusToneMuted)
 		}
 		return m, nil
 	}
@@ -342,12 +388,10 @@ func (m Model) updateRemoveConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.modal.removeChoice = 1 - m.modal.removeChoice
 		return m, nil
 	case key.Matches(km, m.keys.Up):
-		if m.modal.removeScroll > 0 {
-			m.modal.removeScroll--
-		}
+		m.scrollModal(&m.modal.removeScroll, -1)
 		return m, nil
 	case key.Matches(km, m.keys.Down):
-		m.modal.removeScroll++
+		m.scrollModal(&m.modal.removeScroll, 1)
 		return m, nil
 	case km.Code == tea.KeyEnter:
 		if m.modal.removeChoice == 0 {
@@ -373,6 +417,8 @@ func (m Model) renderModal(width, height int) string {
 		return m.renderInstallPreviewModal(width, height)
 	case modalShareConfirm:
 		return m.renderShareConfirmModal(width, height)
+	case modalRepairConfirm:
+		return m.renderRepairConfirmModal(width, height)
 	case modalRemoveConfirm:
 		return m.renderRemoveConfirmModal(width, height)
 	default:
@@ -600,8 +646,17 @@ func (m Model) renderInstallLoadingModal(width, height int) string {
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
-func (m Model) renderInstallPreviewModal(width, height int) string {
-	boxW := min(width, 76)
+type choiceModalLayout struct {
+	boxW      int
+	padX      int
+	padY      int
+	hasBorder bool
+	innerW    int
+	innerH    int
+}
+
+func computeChoiceModalLayout(width, height, maxBoxW int) choiceModalLayout {
+	boxW := min(width, maxBoxW)
 	if boxW < 24 {
 		boxW = width
 	}
@@ -614,9 +669,92 @@ func (m Model) renderInstallPreviewModal(width, height int) string {
 	if hasBorder {
 		borderSize = 2
 	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
+	return choiceModalLayout{
+		boxW:      boxW,
+		padX:      padX,
+		padY:      padY,
+		hasBorder: hasBorder,
+		innerW:    max(1, boxW-borderSize-2*padX),
+		innerH:    max(1, height-borderSize-2*padY),
+	}
+}
 
+func (m Model) choiceButtonLines(innerW int, primaryLabel, secondaryLabel string, choice int) []string {
+	primaryStyle, secondaryStyle := m.theme.btnInactive, m.theme.btnInactive
+	if choice == 0 {
+		primaryStyle = m.theme.btnActive
+	} else {
+		secondaryStyle = m.theme.btnActive
+	}
+	buttonsRow := primaryStyle.Render(primaryLabel) + "  " + secondaryStyle.Render(secondaryLabel)
+	if lipgloss.Width(buttonsRow) <= innerW {
+		return []string{buttonsRow}
+	}
+	return []string{
+		primaryStyle.Render(truncateWidth(primaryLabel, max(1, innerW-2))),
+		secondaryStyle.Render(truncateWidth(secondaryLabel, max(1, innerW-2))),
+	}
+}
+
+func scrollableModalMaxScroll(innerH, contentLen, btnLineCount int) int {
+	headerLines := 1 // title
+	if innerH >= 6 {
+		headerLines++ // rule
+	}
+	if innerH >= 9 {
+		headerLines++ // blank line
+	}
+	reserveBottom := btnLineCount
+	if innerH >= 7 && headerLines+1+reserveBottom < innerH {
+		reserveBottom++
+	}
+	avail := max(0, innerH-headerLines-reserveBottom)
+	if avail <= 0 || contentLen <= avail {
+		return 0
+	}
+	indicatorReserve := 0
+	if avail >= 3 {
+		indicatorReserve = 1
+	}
+	winH := max(1, avail-indicatorReserve)
+	return max(0, contentLen-winH)
+}
+
+func (m Model) currentModalMaxScroll() int {
+	contentW, contentH := m.panelContentSize()
+	switch m.modal.kind {
+	case modalInstallPreview:
+		lay := computeChoiceModalLayout(contentW, contentH, 76)
+		content := m.installPreviewLines(lay.innerW)
+		btnLines := m.choiceButtonLines(lay.innerW, "Install", "Cancel", m.modal.installChoice)
+		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
+	case modalShareConfirm:
+		lay := computeChoiceModalLayout(contentW, contentH, 72)
+		content := m.shareConfirmLines(lay.innerW)
+		btnLines := m.choiceButtonLines(lay.innerW, "Share", "Cancel", m.modal.shareChoice)
+		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
+	case modalRepairConfirm:
+		lay := computeChoiceModalLayout(contentW, contentH, 72)
+		content := m.repairConfirmLines(lay.innerW)
+		btnLines := m.choiceButtonLines(lay.innerW, "Repair", "Cancel", m.modal.repairChoice)
+		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
+	case modalRemoveConfirm:
+		lay := computeChoiceModalLayout(contentW, contentH, 72)
+		content := m.removeConfirmLines(lay.innerW)
+		btnLines := m.choiceButtonLines(lay.innerW, "Remove", "Cancel", m.modal.removeChoice)
+		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
+	default:
+		return 0
+	}
+}
+
+func (m *Model) scrollModal(offset *int, delta int) {
+	maxScroll := m.currentModalMaxScroll()
+	cur := min(maxScroll, max(0, *offset))
+	*offset = min(maxScroll, max(0, cur+delta))
+}
+
+func (m Model) installPreviewLines(innerW int) []string {
 	var content []string
 	for ei, entry := range m.modal.installEntries {
 		s := entry.Prepared.Skill
@@ -676,33 +814,22 @@ func (m Model) renderInstallPreviewModal(width, height int) string {
 			}
 		}
 	}
+	return content
+}
 
+func (m Model) renderInstallPreviewModal(width, height int) string {
+	lay := computeChoiceModalLayout(width, height, 76)
+	content := m.installPreviewLines(lay.innerW)
 	count := len(m.modal.installEntries)
 	title := fmt.Sprintf("Install %d %s?", count, pluralize(count, "skill", "skills"))
 	return m.renderScrollableChoiceModal(
-		width, height, boxW, padX, padY, hasBorder, innerW, innerH,
+		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
 		title, content, m.modal.previewScroll,
 		"Install", "Cancel", m.modal.installChoice,
 	)
 }
 
-func (m Model) renderShareConfirmModal(width, height int) string {
-	boxW := min(width, 72)
-	if boxW < 24 {
-		boxW = width
-	}
-	padX, padY := 2, 1
-	if boxW < 40 || height < 10 {
-		padX, padY = 1, 0
-	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
-
+func (m Model) shareConfirmLines(innerW int) []string {
 	item := m.modal.shareItem
 	var content []string
 	intro := fmt.Sprintf("Copy %q to remaining selected agents:", item.Name)
@@ -741,32 +868,68 @@ func (m Model) renderShareConfirmModal(width, height int) string {
 			}
 		}
 	}
+	return content
+}
 
-	title := fmt.Sprintf("Share %s?", item.Name)
+func (m Model) renderShareConfirmModal(width, height int) string {
+	lay := computeChoiceModalLayout(width, height, 72)
+	content := m.shareConfirmLines(lay.innerW)
+	title := fmt.Sprintf("Share %s?", m.modal.shareItem.Name)
 	return m.renderScrollableChoiceModal(
-		width, height, boxW, padX, padY, hasBorder, innerW, innerH,
+		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
 		title, content, m.modal.shareScroll,
 		"Share", "Cancel", m.modal.shareChoice,
 	)
 }
 
-func (m Model) renderRemoveConfirmModal(width, height int) string {
-	boxW := min(width, 72)
-	if boxW < 24 {
-		boxW = width
+func (m Model) repairConfirmLines(innerW int) []string {
+	plan := m.modal.repairPlan
+	var content []string
+	intro := fmt.Sprintf("Restore missing approved copies of %q:", plan.Record.Name)
+	for _, w := range wrapWords(intro, innerW) {
+		content = append(content, m.theme.body.Render(truncateWidth(w, innerW)))
 	}
-	padX, padY := 2, 1
-	if boxW < 40 || height < 10 {
-		padX, padY = 1, 0
+	content = append(content, "")
+	for _, t := range plan.Targets {
+		agentNames := make([]string, len(t.Agents))
+		for i, a := range t.Agents {
+			agentNames[i] = a.Name
+		}
+		statusLabel := "restore"
+		style := m.theme.statusInstalled
+		if t.Status == skills.Present {
+			statusLabel = "already installed"
+			style = m.theme.muted
+		} else if t.Status == skills.Blocked {
+			statusLabel = "blocked"
+			style = m.theme.statusWarn
+		}
+		content = append(content, style.Render(truncateWidth(fmt.Sprintf("  %s: %s", strings.Join(agentNames, ", "), statusLabel), innerW)))
+		content = append(content, m.theme.body.Render(truncateWidth("    "+shortPath(m.home, t.Dest), innerW)))
+		if len(t.Others) > 0 {
+			content = append(content, m.theme.muted.Render(truncateWidth("    also read by "+strings.Join(t.Others, ", "), innerW)))
+		}
+		if t.Status == skills.Blocked && t.Reason != "" {
+			for _, w := range wrapWords(t.Reason, max(1, innerW-4)) {
+				content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
+			}
+		}
 	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
+	return content
+}
 
+func (m Model) renderRepairConfirmModal(width, height int) string {
+	lay := computeChoiceModalLayout(width, height, 72)
+	content := m.repairConfirmLines(lay.innerW)
+	title := fmt.Sprintf("Repair %s?", m.modal.repairPlan.Record.Name)
+	return m.renderScrollableChoiceModal(
+		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
+		title, content, m.modal.repairScroll,
+		"Repair", "Cancel", m.modal.repairChoice,
+	)
+}
+
+func (m Model) removeConfirmLines(innerW int) []string {
 	plan := m.modal.removePlan
 	var content []string
 	if len(plan.Removable) > 0 {
@@ -791,10 +954,15 @@ func (m Model) renderRemoveConfirmModal(width, height int) string {
 			content = append(content, m.theme.muted.Render(truncateWidth(line, innerW)))
 		}
 	}
+	return content
+}
 
-	title := fmt.Sprintf("Remove %s?", plan.Name)
+func (m Model) renderRemoveConfirmModal(width, height int) string {
+	lay := computeChoiceModalLayout(width, height, 72)
+	content := m.removeConfirmLines(lay.innerW)
+	title := fmt.Sprintf("Remove %s?", m.modal.removePlan.Name)
 	return m.renderScrollableChoiceModal(
-		width, height, boxW, padX, padY, hasBorder, innerW, innerH,
+		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
 		title, content, m.modal.removeScroll,
 		"Remove", "Cancel", m.modal.removeChoice,
 	)
@@ -810,22 +978,7 @@ func (m Model) renderScrollableChoiceModal(
 	primaryLabel, secondaryLabel string,
 	choice int,
 ) string {
-	primaryStyle, secondaryStyle := m.theme.btnInactive, m.theme.btnInactive
-	if choice == 0 {
-		primaryStyle = m.theme.btnActive
-	} else {
-		secondaryStyle = m.theme.btnActive
-	}
-	buttonsRow := primaryStyle.Render(primaryLabel) + "  " + secondaryStyle.Render(secondaryLabel)
-	var btnLines []string
-	if lipgloss.Width(buttonsRow) <= innerW {
-		btnLines = []string{buttonsRow}
-	} else {
-		btnLines = []string{
-			primaryStyle.Render(truncateWidth(primaryLabel, max(1, innerW-2))),
-			secondaryStyle.Render(truncateWidth(secondaryLabel, max(1, innerW-2))),
-		}
-	}
+	btnLines := m.choiceButtonLines(innerW, primaryLabel, secondaryLabel, choice)
 
 	lines := make([]string, 0, innerH)
 	lines = append(lines, m.theme.title.Render(truncateWidth(title, innerW)))
