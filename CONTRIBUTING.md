@@ -31,4 +31,4 @@ sp --help
 
 ## Catalog
 
-The automated v2 catalog builder arrives in Phase 2 of `PLAN.md`.
+Run `go run ./cmd/build-catalog -out internal/catalog/catalog.json.gz` to rebuild the embedded catalog. GitHub Actions runs it daily in [.github/workflows/refresh-catalog.yml](.github/workflows/refresh-catalog.yml).
