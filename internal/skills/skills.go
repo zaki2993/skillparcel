@@ -148,6 +148,16 @@ type header struct {
 	Compatibility string `yaml:"compatibility"`
 }
 
+// ParseFrontmatter extracts trimmed name and description fields from SKILL.md
+// frontmatter. It returns empty strings if the header is missing or invalid.
+func ParseFrontmatter(data []byte) (name, description string) {
+	h, err := frontmatter(data)
+	if err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(h.Name), strings.TrimSpace(h.Description)
+}
+
 // frontmatter parses the YAML header between the --- lines at the start of SKILL.md.
 func frontmatter(data []byte) (header, error) {
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")

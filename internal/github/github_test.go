@@ -196,3 +196,162 @@ func TestResolveAndDownload(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubTokenHeader(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Write([]byte(sha))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	t.Setenv("GITHUB_TOKEN", "")
+	if _, err := Resolve(context.Background(), Repo{"o", "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "" {
+		t.Errorf("Authorization with empty token = %q, want empty", gotAuth)
+	}
+
+	t.Setenv("GITHUB_TOKEN", "secret-token")
+	if _, err := Resolve(context.Background(), Repo{"o", "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer secret-token" {
+		t.Errorf("Authorization with token = %q, want %q", gotAuth, "Bearer secret-token")
+	}
+}
+
+func TestFetchRepoMeta(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/Owner/Repo" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{
+			"owner": {"login": "Owner"},
+			"name": "Repo",
+			"default_branch": "main",
+			"stargazers_count": 4200,
+			"description": "  Great skills  ",
+			"license": {"spdx_id": "MIT"},
+			"topics": ["ai", "agents"]
+		}`))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	meta, err := FetchRepoMeta(context.Background(), Repo{"Owner", "Repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Owner != "Owner" || meta.Name != "Repo" || meta.DefaultBranch != "main" ||
+		meta.Stars != 4200 || meta.Description != "Great skills" || meta.License != "MIT" ||
+		strings.Join(meta.Topics, ",") != "ai,agents" {
+		t.Errorf("unexpected meta: %+v", meta)
+	}
+}
+
+func TestFetchRepoMetaSkipsNoAssertionLicense(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"owner":{"login":"o"},"name":"r","default_branch":"main","license":{"spdx_id":"NOASSERTION"}}`))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	meta, err := FetchRepoMeta(context.Background(), Repo{"o", "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.License != "" {
+		t.Errorf("License = %q, want empty for NOASSERTION", meta.License)
+	}
+}
+
+func TestFindSkillFiles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/o/r/git/trees/release/v1" || r.URL.RawQuery != "recursive=1" {
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{
+			"tree": [
+				{"path": "skills/zeta/SKILL.md", "type": "blob"},
+				{"path": "SKILL.md", "type": "blob"},
+				{"path": "skills/alpha/SKILL.md", "type": "blob"},
+				{"path": "skills/dir/SKILL.md", "type": "tree"},
+				{"path": "skills/readme/README.md", "type": "blob"},
+				{"path": "../escape/SKILL.md", "type": "blob"},
+				{"path": "a\\b/SKILL.md", "type": "blob"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	old := BaseURL
+	BaseURL = srv.URL
+	t.Cleanup(func() { BaseURL = old })
+
+	got, err := FindSkillFiles(context.Background(), Repo{"o", "r"}, "release/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "SKILL.md skills/alpha/SKILL.md skills/zeta/SKILL.md"
+	if strings.Join(got, " ") != want {
+		t.Errorf("FindSkillFiles = %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
+func TestFetchRawFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/o/r/main/skills/my%20skill/SKILL.md":
+			w.Write([]byte("---\nname: demo\ndescription: hi\n---\n"))
+		case "/o/r/main/big/SKILL.md":
+			w.Write(bytes.Repeat([]byte("a"), maxRawFile+1))
+		case "/o/r/main/missing/SKILL.md":
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected raw path: %s", r.URL.EscapedPath())
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	old := RawBaseURL
+	RawBaseURL = srv.URL
+	t.Cleanup(func() { RawBaseURL = old })
+
+	ctx := context.Background()
+	repo := Repo{"o", "r"}
+
+	data, err := FetchRawFile(ctx, repo, "main", "skills/my skill/SKILL.md")
+	if err != nil || !strings.Contains(string(data), "name: demo") {
+		t.Errorf("FetchRawFile valid = %q, %v", data, err)
+	}
+	if _, err := FetchRawFile(ctx, repo, "main", "big/SKILL.md"); err == nil || !strings.Contains(err.Error(), "256 KB") {
+		t.Errorf("FetchRawFile big = %v, want size limit error", err)
+	}
+	if _, err := FetchRawFile(ctx, repo, "main", "missing/SKILL.md"); err == nil {
+		t.Error("FetchRawFile missing succeeded, want error")
+	}
+	for _, bad := range []string{"", "../secret", "/etc/passwd", `a\b`} {
+		if _, err := FetchRawFile(ctx, repo, "main", bad); err == nil {
+			t.Errorf("FetchRawFile(%q) succeeded, want unsafe path error", bad)
+		}
+	}
+	if _, err := FetchRawFile(ctx, repo, "../main", "SKILL.md"); err == nil {
+		t.Error("FetchRawFile with unsafe ref succeeded, want error")
+	}
+}

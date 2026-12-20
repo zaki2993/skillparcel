@@ -124,6 +124,9 @@ func get(ctx context.Context, r Repo, p, accept string) (*http.Response, error) 
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "skillparcel")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach GitHub: %w", err)

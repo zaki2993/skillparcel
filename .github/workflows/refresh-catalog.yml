@@ -1,0 +1,53 @@
+name: Refresh catalog
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Rebuild catalog
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go run ./cmd/build-catalog -out internal/catalog/catalog.json.gz
+      - name: Test catalog
+        run: go test ./internal/catalog/...
+      - name: Check for changes
+        id: diff
+        run: |
+          if git diff --quiet internal/catalog/catalog.json.gz; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open or update pull request
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin refresh-catalog || true
+          git checkout -B refresh-catalog
+          git add internal/catalog/catalog.json.gz
+          git commit -m "chore(catalog): refresh embedded skill catalog"
+          git push --force-with-lease origin refresh-catalog
+          existing=$(gh pr list --head refresh-catalog --state open --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            gh pr create \
+              --base main \
+              --head refresh-catalog \
+              --title "chore(catalog): refresh embedded skill catalog" \
+              --body "Automated daily rebuild of \`internal/catalog/catalog.json.gz\` via \`cmd/build-catalog\`."
+          fi
