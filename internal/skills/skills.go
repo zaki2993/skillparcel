@@ -53,6 +53,18 @@ var namePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // Read reads the skill in dir and checks it against the Agent Skills
 // specification. The error lists each problem on its own line.
 func Read(dir string) (*Skill, error) {
+	return readSkill(dir, true)
+}
+
+// ReadSource reads the skill in dir and runs every check in Read except
+// requiring the folder basename to match SKILL.md's name. Use it when reading
+// a skill directly from a repository checkout whose folder name differs from
+// its declared skill name.
+func ReadSource(dir string) (*Skill, error) {
+	return readSkill(dir, false)
+}
+
+func readSkill(dir string, requireFolderMatch bool) (*Skill, error) {
 	source, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -92,7 +104,7 @@ func Read(dir string) (*Skill, error) {
 		problems = append(problems, fmt.Errorf("the name %q is longer than 64 characters", name))
 	case !namePattern.MatchString(name):
 		problems = append(problems, fmt.Errorf("the name %q may only use a-z, 0-9, and single hyphens between them", name))
-	case name != folder:
+	case requireFolderMatch && name != folder:
 		problems = append(problems, fmt.Errorf("the name %q must match the folder name %q", name, folder))
 	}
 	switch n := utf8.RuneCountInString(header.Description); {

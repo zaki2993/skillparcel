@@ -1,0 +1,1429 @@
+package tui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+type installedAgentStatus int
+
+const (
+	agentStatusNotSelected installedAgentStatus = iota
+	agentStatusPresent
+	agentStatusMissing
+	agentStatusModified
+	agentStatusLink
+	agentStatusBlocked
+)
+
+type installedAgentRow struct {
+	Agent    agents.Agent
+	Selected bool
+	Assigned bool
+	Path     string
+	Status   installedAgentStatus
+	Owned    bool
+	Detail   string
+}
+
+type installedSkillItem struct {
+	Name        string
+	Managed     bool
+	Description string
+	Source      string
+	Revision    string
+	Hash        string
+	Record      *store.SkillRecord
+	ReadableDir string
+	AgentRows   []installedAgentRow
+	Health      string
+	CanRepair   bool
+}
+
+type removeCopyItem struct {
+	Path   string
+	Real   string
+	Reason string // Empty for removable Same copies.
+}
+
+type removePlan struct {
+	Name      string
+	Hash      string
+	Removable []removeCopyItem
+	Kept      []removeCopyItem
+	Missing   []string // Missing owned paths to prune from state.
+}
+
+type repairPlan struct {
+	Record  store.SkillRecord
+	Skill   *skills.Skill
+	Targets []installPreviewTarget
+}
+
+func (m *Model) refreshInstalledTab() {
+	var focusName string
+	if m.installedCursor >= 0 && m.installedCursor < len(m.installedItems) {
+		focusName = m.installedItems[m.installedCursor].Name
+	}
+
+	allFolders := uniqueAgentFolders(m.allAgents)
+	found := skills.Scan(allFolders)
+
+	managedNames := make(map[string]bool)
+	managedReals := make(map[string]bool)
+	items := make([]installedSkillItem, 0, len(m.state.Skills)+len(found))
+
+	for i := range m.state.Skills {
+		rec := m.state.Skills[i]
+		if strings.TrimSpace(rec.Name) == "" {
+			continue
+		}
+		item := m.buildManagedInstalledItem(rec, found)
+		items = append(items, item)
+		managedNames[strings.ToLower(rec.Name)] = true
+		for _, p := range rec.Owned {
+			managedReals[p] = true
+			managedReals[agents.ResolvePath(p)] = true
+		}
+		for _, row := range item.AgentRows {
+			if row.Status != agentStatusMissing && row.Status != agentStatusNotSelected && row.Path != "" {
+				managedReals[agents.ResolvePath(row.Path)] = true
+			}
+		}
+	}
+
+	// Group remaining valid disk skills as personal skills.
+	personalGroups := make(map[string][]skills.Found)
+	var personalOrder []string
+	for _, f := range found {
+		if f.Skill == nil {
+			continue
+		}
+		lowName := strings.ToLower(f.Skill.Name)
+		if managedNames[lowName] || managedReals[f.Real] || managedReals[f.Path] {
+			continue
+		}
+		if _, exists := personalGroups[lowName]; !exists {
+			personalOrder = append(personalOrder, lowName)
+		}
+		personalGroups[lowName] = append(personalGroups[lowName], f)
+	}
+	for _, key := range personalOrder {
+		items = append(items, m.buildPersonalInstalledItem(personalGroups[key]))
+	}
+
+	slices.SortFunc(items, func(a, b installedSkillItem) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	m.installedItems = items
+	if focusName != "" {
+		if idx := slices.IndexFunc(items, func(it installedSkillItem) bool {
+			return strings.EqualFold(it.Name, focusName)
+		}); idx >= 0 {
+			m.installedCursor = idx
+			return
+		}
+	}
+	if m.installedCursor >= len(items) {
+		m.installedCursor = max(0, len(items)-1)
+	}
+	if m.installedCursor < 0 {
+		m.installedCursor = 0
+	}
+}
+
+func uniqueAgentFolders(all []agents.Agent) []string {
+	var folders []string
+	seen := make(map[string]bool)
+	for _, a := range all {
+		for _, f := range a.Folders {
+			if f == "" || seen[f] {
+				continue
+			}
+			seen[f] = true
+			folders = append(folders, f)
+		}
+	}
+	return folders
+}
+
+func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.Found) installedSkillItem {
+	recCopy := rec
+	recCopy.Agents = slices.Clone(rec.Agents)
+	recCopy.Owned = slices.Clone(rec.Owned)
+	if rec.Results != nil {
+		res := make(map[string]store.Result, len(rec.Results))
+		for k, v := range rec.Results {
+			res[k] = v
+		}
+		recCopy.Results = res
+	}
+
+	ownedSet := make(map[string]bool, len(rec.Owned)*2)
+	for _, p := range rec.Owned {
+		ownedSet[p] = true
+		ownedSet[agents.ResolvePath(p)] = true
+	}
+
+	rows := make([]installedAgentRow, 0, len(m.allAgents))
+	var readableDir string
+	var fallbackReadable string
+	var desc string
+
+	expected := 0
+	presentCount := 0
+	missingCount := 0
+	editedCount := 0
+	linkCount := 0
+	canRepair := false
+
+	for _, a := range m.allAgents {
+		selected := slices.Contains(m.savedAgents, a.Command)
+		assigned := slices.Contains(rec.Agents, a.Command)
+		dest := m.resolveManagedAgentPath(a, rec)
+		owned := ownedSet[dest] || ownedSet[agents.ResolvePath(dest)]
+
+		st, cmpErr := skills.Compare(dest, rec.Hash)
+		var rowStatus installedAgentStatus
+		var detail string
+		switch st {
+		case skills.Same:
+			rowStatus = agentStatusPresent
+			if readableDir == "" {
+				readableDir = dest
+			}
+		case skills.Changed:
+			if cmpErr != nil {
+				rowStatus = agentStatusBlocked
+				detail = sanitizeOneLine(cmpErr.Error())
+			} else {
+				rowStatus = agentStatusModified
+				editedCount++
+			}
+			if fallbackReadable == "" {
+				if s, err := skills.Read(dest); err == nil {
+					fallbackReadable = dest
+					if desc == "" {
+						desc = s.Description
+					}
+				}
+			}
+		case skills.Link:
+			rowStatus = agentStatusLink
+			linkCount++
+			detail = "symbolic link"
+		default: // Missing
+			if assigned || selected {
+				rowStatus = agentStatusMissing
+				canRepair = true
+			} else {
+				rowStatus = agentStatusNotSelected
+			}
+		}
+
+		if assigned || selected {
+			expected++
+			switch rowStatus {
+			case agentStatusPresent:
+				presentCount++
+			case agentStatusMissing:
+				missingCount++
+			}
+		}
+
+		rows = append(rows, installedAgentRow{
+			Agent:    a,
+			Selected: selected,
+			Assigned: assigned,
+			Path:     dest,
+			Status:   rowStatus,
+			Owned:    owned,
+			Detail:   detail,
+		})
+	}
+
+	if readableDir == "" {
+		readableDir = fallbackReadable
+	}
+
+	// Read description from disk copy first, then cache.
+	if desc == "" {
+		for _, f := range found {
+			if f.Skill != nil && strings.EqualFold(f.Skill.Name, rec.Name) && f.Skill.Description != "" {
+				desc = f.Skill.Description
+				if readableDir == "" {
+					readableDir = f.Path
+				}
+				break
+			}
+		}
+	}
+	if desc == "" && m.cacheDir != "" && rec.Hash != "" {
+		cacheMD := filepath.Join(m.cacheDir, rec.Hash, rec.Name, "SKILL.md")
+		if raw, err := os.ReadFile(cacheMD); err == nil {
+			_, d := skills.ParseFrontmatter(raw)
+			desc = strings.TrimSpace(d)
+		}
+	}
+
+	health := managedHealthLabel(expected, presentCount, missingCount, editedCount, linkCount)
+	return installedSkillItem{
+		Name:        rec.Name,
+		Managed:     true,
+		Description: desc,
+		Source:      rec.Source,
+		Revision:    rec.Revision,
+		Hash:        rec.Hash,
+		Record:      &recCopy,
+		ReadableDir: readableDir,
+		AgentRows:   rows,
+		Health:      health,
+		CanRepair:   canRepair,
+	}
+}
+
+func (m Model) resolveManagedAgentPath(a agents.Agent, rec store.SkillRecord) string {
+	// Prefer a folder that already has this skill's entry.
+	for _, folder := range a.Folders {
+		candidate := filepath.Join(folder, rec.Name)
+		if _, err := os.Lstat(candidate); err == nil {
+			return candidate
+		}
+	}
+	// Next prefer recorded result path if it belongs to this agent.
+	if res, ok := rec.Results[a.Command]; ok && res.Path != "" {
+		if agents.Reads(a, filepath.Dir(res.Path)) {
+			return res.Path
+		}
+	}
+	return filepath.Join(agents.Destination(a, m.allAgents), rec.Name)
+}
+
+func managedHealthLabel(expected, present, missing, edited, links int) string {
+	if expected == 0 {
+		if edited > 0 {
+			return "edited"
+		}
+		if links > 0 {
+			return "link"
+		}
+		return "unassigned"
+	}
+	var parts []string
+	if missing == 0 && edited == 0 && links == 0 {
+		return fmt.Sprintf("%d/%d", present, expected)
+	}
+	if missing > 0 {
+		if present == 0 && edited == 0 && links == 0 {
+			return "missing"
+		}
+		parts = append(parts, fmt.Sprintf("%d missing", missing))
+	}
+	if edited > 0 {
+		parts = append(parts, "edited")
+	}
+	if links > 0 {
+		parts = append(parts, "link")
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("%d/%d", present, expected)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillItem {
+	first := group[0]
+	name := first.Skill.Name
+	desc := first.Skill.Description
+
+	rows := make([]installedAgentRow, 0, len(m.allAgents))
+
+	for _, a := range m.allAgents {
+		selected := slices.Contains(m.savedAgents, a.Command)
+		var matchedPath string
+		for _, f := range group {
+			if agents.Reads(a, filepath.Dir(f.Path)) {
+				matchedPath = f.Path
+				break
+			}
+		}
+		if matchedPath != "" {
+			rows = append(rows, installedAgentRow{
+				Agent:    a,
+				Selected: selected,
+				Assigned: selected,
+				Path:     matchedPath,
+				Status:   agentStatusPresent,
+			})
+			continue
+		}
+		dest := filepath.Join(agents.Destination(a, m.allAgents), name)
+		st := agentStatusNotSelected
+		if selected {
+			st = agentStatusMissing
+		}
+		rows = append(rows, installedAgentRow{
+			Agent:    a,
+			Selected: selected,
+			Assigned: selected,
+			Path:     dest,
+			Status:   st,
+		})
+	}
+
+	return installedSkillItem{
+		Name:        name,
+		Managed:     false,
+		Description: desc,
+		Source:      shortPath(m.home, first.Path),
+		ReadableDir: first.Path,
+		AgentRows:   rows,
+		Health:      "personal",
+		CanRepair:   false,
+	}
+}
+
+func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.Up):
+		if m.installedCursor > 0 {
+			m.installedCursor--
+		}
+	case key.Matches(msg, m.keys.Down):
+		if m.installedCursor < len(m.installedItems)-1 {
+			m.installedCursor++
+		}
+	case key.Matches(msg, m.keys.PgUp):
+		if m.installedCursor > 0 {
+			m.installedCursor = max(0, m.installedCursor-max(5, m.height-10))
+		}
+	case key.Matches(msg, m.keys.PgDown):
+		if len(m.installedItems) > 0 && m.installedCursor < len(m.installedItems)-1 {
+			m.installedCursor = min(len(m.installedItems)-1, m.installedCursor+max(5, m.height-10))
+		}
+	case key.Matches(msg, m.keys.Share):
+		m.startShareFocused()
+	case key.Matches(msg, m.keys.Repair):
+		m.startRepairFocused()
+	case key.Matches(msg, m.keys.Delete):
+		m.startRemoveFocused()
+	}
+	return m, nil
+}
+
+func (m *Model) startShareFocused() {
+	if len(m.installedItems) == 0 {
+		m.setStatus("No skills installed yet.", statusToneWarn)
+		return
+	}
+	item := m.installedItems[m.installedCursor]
+	if len(m.savedAgents) == 0 {
+		m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
+		return
+	}
+
+	var missingAgents []agents.Agent
+	for _, row := range item.AgentRows {
+		if row.Selected && row.Status == agentStatusMissing {
+			missingAgents = append(missingAgents, row.Agent)
+		}
+	}
+	if len(missingAgents) == 0 {
+		m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", item.Name), statusToneMuted)
+		return
+	}
+
+	var s *skills.Skill
+	if item.Managed && item.Record != nil {
+		s = m.findApprovedLocalCopy(*item.Record)
+		if s == nil {
+			m.setStatus(fmt.Sprintf("Cannot share %q: no unchanged approved copy is available.", item.Name), statusToneErr)
+			return
+		}
+	} else {
+		if item.ReadableDir == "" {
+			m.setStatus(fmt.Sprintf("No readable copy of %q on disk to share.", item.Name), statusToneWarn)
+			return
+		}
+		var err error
+		s, err = skills.Read(item.ReadableDir)
+		if err != nil {
+			m.setStatus(fmt.Sprintf("Cannot read %q: %v", item.Name, err), statusToneErr)
+			return
+		}
+	}
+
+	targets := skills.Targets(missingAgents, m.allAgents, skillExistsFunc(s.Name))
+	previewTargets := make([]installPreviewTarget, 0, len(targets))
+	for _, t := range targets {
+		st, reason := skills.Check(s, t.Folder)
+		previewTargets = append(previewTargets, installPreviewTarget{
+			Folder: t.Folder,
+			Dest:   filepath.Join(t.Folder, s.Name),
+			Agents: t.Agents,
+			Others: t.Others,
+			Status: st,
+			Reason: reason,
+		})
+	}
+	m.openShareModal(item, s, previewTargets)
+}
+
+func (m *Model) confirmShare() {
+	s := m.modal.shareSkill
+	targets := m.modal.shareTargets
+	item := m.modal.shareItem
+	if s == nil {
+		m.closeModal()
+		return
+	}
+
+	fresh := cloneState(m.state)
+	if m.statePath != "" {
+		loaded, err := store.LoadState(m.statePath)
+		if err != nil {
+			m.closeModal()
+			m.setStatus(fmt.Sprintf("Cannot read state: %v", err), statusToneErr)
+			return
+		}
+		fresh = loaded
+	}
+
+	recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
+		return r.Name == s.Name
+	})
+	hadExisting := recIdx >= 0
+	var rec store.SkillRecord
+	if hadExisting {
+		rec = fresh.Skills[recIdx]
+		if rec.Hash != s.Hash {
+			m.closeModal()
+			m.refreshInstalledCache()
+			m.refreshInstalledTab()
+			m.setStatus(fmt.Sprintf("%q changed in state.json. Refresh and try again.", s.Name), statusToneWarn)
+			return
+		}
+	} else {
+		rec = store.SkillRecord{
+			Name:   s.Name,
+			Source: s.Source,
+			Hash:   s.Hash,
+		}
+	}
+	if rec.Results == nil {
+		rec.Results = make(map[string]store.Result)
+	}
+
+	// Preserve existing agent locations in Results WITHOUT adding unowned
+	// pre-existing personal copies to rec.Owned.
+	if !hadExisting {
+		for _, row := range item.AgentRows {
+			if row.Status == agentStatusPresent && row.Path != "" {
+				rec.Results[row.Agent.Command] = store.Result{Path: row.Path, Installed: true}
+				if row.Selected && !slices.Contains(rec.Agents, row.Agent.Command) {
+					rec.Agents = append(rec.Agents, row.Agent.Command)
+				}
+			}
+		}
+	}
+
+	created := 0
+	present := 0
+	blocked := 0
+	var installedAgents []agents.Agent
+	for _, t := range targets {
+		dest := filepath.Join(t.Folder, s.Name)
+		st, reason := skills.Check(s, t.Folder)
+		switch st {
+		case skills.New:
+			if err := skills.Install(s, t.Folder); err != nil {
+				blocked++
+				for _, a := range t.Agents {
+					rec.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: err.Error()}
+				}
+				continue
+			}
+			created++
+			// Only record newly created Skillparcel copies in Owned.
+			if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
+				if !slices.Contains(rec.Owned, realPath) {
+					rec.Owned = append(rec.Owned, realPath)
+				}
+			}
+			for _, a := range t.Agents {
+				rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+				if !slices.Contains(rec.Agents, a.Command) {
+					rec.Agents = append(rec.Agents, a.Command)
+				}
+				installedAgents = append(installedAgents, a)
+			}
+		case skills.Present:
+			present++
+			for _, a := range t.Agents {
+				rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+				if !slices.Contains(rec.Agents, a.Command) {
+					rec.Agents = append(rec.Agents, a.Command)
+				}
+			}
+		default:
+			blocked++
+			for _, a := range t.Agents {
+				rec.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: reason}
+			}
+		}
+	}
+
+	var saveErr error
+	// Only persist state and cache when we created a new copy or updated an existing managed record.
+	if created > 0 || hadExisting {
+		cacheApprovedCopy(m.cacheDir, s)
+		if hadExisting {
+			fresh.Skills[recIdx] = rec
+		} else {
+			fresh.Skills = append(fresh.Skills, rec)
+		}
+		if m.statePath != "" {
+			saveErr = store.SaveState(m.statePath, fresh)
+		}
+		if saveErr == nil {
+			m.state = fresh
+		}
+	}
+
+	m.refreshInstalledCache()
+	m.refreshInstalledTab()
+	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Shared files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
+
+	if created == 0 {
+		switch {
+		case present > 0 && blocked > 0:
+			m.setStatus(fmt.Sprintf("%q already present in %d %s (%d blocked).", s.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn)
+		case blocked > 0:
+			m.setStatus(fmt.Sprintf("Could not share %q (%d blocked).", s.Name, blocked), statusToneWarn)
+		case present > 0:
+			m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", s.Name), statusToneMuted)
+		default:
+			m.setStatus(fmt.Sprintf("No copies of %q to share.", s.Name), statusToneMuted)
+		}
+		return
+	}
+	names := make([]string, len(installedAgents))
+	for i, a := range installedAgents {
+		names[i] = a.Name
+	}
+	msg := fmt.Sprintf("✓ Shared %q to %s.", s.Name, strings.Join(names, ", "))
+	if blocked > 0 {
+		msg += fmt.Sprintf(" %d blocked.", blocked)
+	}
+	if hints := collectReloadHints(installedAgents); hints != "" {
+		msg += " " + hints
+	}
+	tone := statusToneOk
+	if blocked > 0 {
+		tone = statusToneWarn
+	}
+	m.setStatus(msg, tone)
+}
+
+func (m *Model) startRepairFocused() {
+	if len(m.installedItems) == 0 {
+		m.setStatus("No skills installed yet.", statusToneWarn)
+		return
+	}
+	item := m.installedItems[m.installedCursor]
+	if !item.Managed || item.Record == nil {
+		m.setStatus("Only managed skills can be repaired. Press s to share a personal skill.", statusToneWarn)
+		return
+	}
+	if !item.CanRepair {
+		m.setStatus(fmt.Sprintf("%q has no missing copies to repair.", item.Name), statusToneMuted)
+		return
+	}
+
+	rec := *item.Record
+	approved := m.findApprovedLocalCopy(rec)
+	if approved == nil {
+		m.setStatus(
+			fmt.Sprintf("No local approved copy of %q found. Reinstall it from Discover.", rec.Name),
+			statusToneErr,
+		)
+		return
+	}
+
+	var missingAgents []agents.Agent
+	for _, row := range item.AgentRows {
+		if (row.Assigned || row.Selected) && row.Status == agentStatusMissing {
+			missingAgents = append(missingAgents, row.Agent)
+		}
+	}
+	if len(missingAgents) == 0 {
+		m.setStatus(fmt.Sprintf("%q has no missing copies to repair.", item.Name), statusToneMuted)
+		return
+	}
+
+	targets := skills.Targets(missingAgents, m.allAgents, skillExistsFunc(approved.Name))
+	previewTargets := make([]installPreviewTarget, 0, len(targets))
+	for _, t := range targets {
+		st, reason := skills.Check(approved, t.Folder)
+		previewTargets = append(previewTargets, installPreviewTarget{
+			Folder: t.Folder,
+			Dest:   filepath.Join(t.Folder, approved.Name),
+			Agents: t.Agents,
+			Others: t.Others,
+			Status: st,
+			Reason: reason,
+		})
+	}
+	m.openRepairModal(repairPlan{
+		Record:  rec,
+		Skill:   approved,
+		Targets: previewTargets,
+	})
+}
+
+func (m *Model) confirmRepair() {
+	plan := m.modal.repairPlan
+	if plan.Skill == nil {
+		m.closeModal()
+		return
+	}
+
+	rec := plan.Record
+	approved := plan.Skill
+
+	fresh := cloneState(m.state)
+	if m.statePath != "" {
+		loaded, err := store.LoadState(m.statePath)
+		if err != nil {
+			m.closeModal()
+			m.setStatus(fmt.Sprintf("Cannot read state: %v", err), statusToneErr)
+			return
+		}
+		fresh = loaded
+	}
+	recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
+		return r.Name == rec.Name
+	})
+	if recIdx < 0 {
+		m.closeModal()
+		m.refreshInstalledCache()
+		m.refreshInstalledTab()
+		m.setStatus(fmt.Sprintf("%q is no longer tracked in state.json.", rec.Name), statusToneWarn)
+		return
+	}
+	updated := fresh.Skills[recIdx]
+	if updated.Hash != rec.Hash {
+		m.closeModal()
+		m.refreshInstalledCache()
+		m.refreshInstalledTab()
+		m.setStatus(fmt.Sprintf("%q changed in state.json. Refresh and try again.", rec.Name), statusToneWarn)
+		return
+	}
+	if updated.Results == nil {
+		updated.Results = make(map[string]store.Result)
+	}
+
+	cacheApprovedCopy(m.cacheDir, approved)
+
+	repaired := 0
+	present := 0
+	blocked := 0
+	var repairedAgents []agents.Agent
+
+	for _, t := range plan.Targets {
+		dest := filepath.Join(t.Folder, approved.Name)
+		st, reason := skills.Check(approved, t.Folder)
+		switch st {
+		case skills.New:
+			if err := skills.Install(approved, t.Folder); err != nil {
+				blocked++
+				for _, a := range t.Agents {
+					updated.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: err.Error()}
+				}
+				continue
+			}
+			repaired++
+			if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
+				if !slices.Contains(updated.Owned, realPath) {
+					updated.Owned = append(updated.Owned, realPath)
+				}
+			}
+			for _, a := range t.Agents {
+				updated.Results[a.Command] = store.Result{Path: dest, Installed: true}
+				if !slices.Contains(updated.Agents, a.Command) {
+					updated.Agents = append(updated.Agents, a.Command)
+				}
+				repairedAgents = append(repairedAgents, a)
+			}
+		case skills.Present:
+			present++
+			for _, a := range t.Agents {
+				updated.Results[a.Command] = store.Result{Path: dest, Installed: true}
+				if !slices.Contains(updated.Agents, a.Command) {
+					updated.Agents = append(updated.Agents, a.Command)
+				}
+			}
+		default:
+			blocked++
+			for _, a := range t.Agents {
+				updated.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: reason}
+			}
+		}
+	}
+
+	fresh.Skills[recIdx] = updated
+	var saveErr error
+	if m.statePath != "" {
+		saveErr = store.SaveState(m.statePath, fresh)
+	}
+	if saveErr == nil {
+		m.state = fresh
+	}
+	m.refreshInstalledCache()
+	m.refreshInstalledTab()
+	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Repaired files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
+
+	if repaired == 0 {
+		switch {
+		case present > 0 && blocked > 0:
+			m.setStatus(fmt.Sprintf("%q already present in %d %s (%d blocked).", rec.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn)
+		case blocked > 0:
+			m.setStatus(fmt.Sprintf("Could not repair %q (%d blocked).", rec.Name, blocked), statusToneWarn)
+		case present > 0:
+			m.setStatus(fmt.Sprintf("%q is already installed for all missing agents.", rec.Name), statusToneMuted)
+		default:
+			m.setStatus(fmt.Sprintf("No copies of %q to repair.", rec.Name), statusToneMuted)
+		}
+		return
+	}
+	names := make([]string, len(repairedAgents))
+	for i, a := range repairedAgents {
+		names[i] = a.Name
+	}
+	msg := fmt.Sprintf("✓ Repaired %d %s of %q", repaired, pluralize(repaired, "copy", "copies"), rec.Name)
+	if len(names) > 0 {
+		msg += " for " + strings.Join(names, ", ")
+	}
+	msg += "."
+	if blocked > 0 {
+		msg += fmt.Sprintf(" %d blocked.", blocked)
+	}
+	if hints := collectReloadHints(repairedAgents); hints != "" {
+		msg += " " + hints
+	}
+	tone := statusToneOk
+	if blocked > 0 {
+		tone = statusToneWarn
+	}
+	m.setStatus(msg, tone)
+}
+
+func (m Model) findApprovedLocalCopy(rec store.SkillRecord) *skills.Skill {
+	// 1. Check cache first.
+	if m.cacheDir != "" && rec.Hash != "" {
+		cacheDir := filepath.Join(m.cacheDir, rec.Hash, rec.Name)
+		if s, err := skills.Read(cacheDir); err == nil && s.Hash == rec.Hash {
+			return s
+		}
+	}
+	// 2. Fall back to any matching copy on disk.
+	var candidates []string
+	candidates = append(candidates, rec.Owned...)
+	for _, a := range m.allAgents {
+		for _, folder := range a.Folders {
+			candidates = append(candidates, filepath.Join(folder, rec.Name))
+		}
+	}
+	seen := make(map[string]bool)
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		real := agents.ResolvePath(c)
+		if seen[real] {
+			continue
+		}
+		seen[real] = true
+		if s, err := skills.Read(c); err == nil && s.Hash == rec.Hash {
+			return s
+		}
+	}
+	return nil
+}
+
+func (m *Model) startRemoveFocused() {
+	if len(m.installedItems) == 0 {
+		m.setStatus("No skills installed yet.", statusToneWarn)
+		return
+	}
+	item := m.installedItems[m.installedCursor]
+	if !item.Managed || item.Record == nil {
+		m.setStatus("Personal skills are never deleted by Skillparcel.", statusToneWarn)
+		return
+	}
+	plan := m.buildRemovePlan(*item.Record)
+	m.openRemoveModal(plan)
+}
+
+func (m Model) buildRemovePlan(rec store.SkillRecord) removePlan {
+	plan := removePlan{
+		Name: rec.Name,
+		Hash: rec.Hash,
+	}
+	ownedSet := make(map[string]bool, len(rec.Owned)*2)
+	seenOwned := make(map[string]bool)
+	for _, ownedPath := range rec.Owned {
+		real := agents.ResolvePath(ownedPath)
+		ownedSet[ownedPath] = true
+		ownedSet[real] = true
+		if seenOwned[real] {
+			continue
+		}
+		seenOwned[real] = true
+
+		st, err := skills.Compare(ownedPath, rec.Hash)
+		switch {
+		case st == skills.Missing:
+			plan.Missing = append(plan.Missing, ownedPath)
+		case err != nil:
+			plan.Kept = append(plan.Kept, removeCopyItem{Path: ownedPath, Real: real, Reason: sanitizeOneLine(err.Error())})
+		case st == skills.Same:
+			plan.Removable = append(plan.Removable, removeCopyItem{Path: ownedPath, Real: real})
+		case st == skills.Changed:
+			plan.Kept = append(plan.Kept, removeCopyItem{Path: ownedPath, Real: real, Reason: "modified locally"})
+		case st == skills.Link:
+			plan.Kept = append(plan.Kept, removeCopyItem{Path: ownedPath, Real: real, Reason: "symbolic link"})
+		}
+	}
+
+	// Explicitly show any non-owned copies found in agent folders that will be left untouched.
+	seenUnowned := make(map[string]bool)
+	for _, a := range m.allAgents {
+		for _, folder := range a.Folders {
+			candidate := filepath.Join(folder, rec.Name)
+			if _, err := os.Lstat(candidate); err != nil {
+				continue
+			}
+			real := agents.ResolvePath(candidate)
+			if ownedSet[candidate] || ownedSet[real] || seenUnowned[real] {
+				continue
+			}
+			seenUnowned[real] = true
+			plan.Kept = append(plan.Kept, removeCopyItem{Path: candidate, Real: real, Reason: "not owned by Skillparcel"})
+		}
+	}
+	return plan
+}
+
+func (m *Model) confirmRemove() {
+	plan := m.modal.removePlan
+	fresh := cloneState(m.state)
+	if m.statePath != "" {
+		loaded, err := store.LoadState(m.statePath)
+		if err != nil {
+			m.closeModal()
+			m.setStatus(fmt.Sprintf("Cannot read state: %v", err), statusToneErr)
+			return
+		}
+		fresh = loaded
+	}
+
+	recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
+		return r.Name == plan.Name && r.Hash == plan.Hash
+	})
+	if recIdx < 0 {
+		m.closeModal()
+		m.refreshInstalledCache()
+		m.refreshInstalledTab()
+		m.setStatus(fmt.Sprintf("%q is no longer tracked in state.json.", plan.Name), statusToneWarn)
+		return
+	}
+
+	rec := fresh.Skills[recIdx]
+	removedCount := 0
+	keptCount := 0
+	var errs []string
+	remainingOwned := make([]string, 0, len(rec.Owned))
+
+	// Only delete paths approved in plan.Removable. Unpreviewed entries (such
+	// as paths added to state.json after the modal opened) stay untouched.
+	matchApproved := func(ownedPath string) (int, bool) {
+		for i, entry := range plan.Removable {
+			if ownedPath == entry.Path {
+				return i, true
+			}
+			if entry.Real != "" && (ownedPath == entry.Real || agents.ResolvePath(ownedPath) == entry.Real) {
+				return i, true
+			}
+		}
+		return -1, false
+	}
+
+	attemptDone := make([]bool, len(plan.Removable))
+	attemptRemoved := make([]bool, len(plan.Removable))
+
+	for _, ownedPath := range rec.Owned {
+		if idx, ok := matchApproved(ownedPath); ok {
+			if !attemptDone[idx] {
+				attemptDone[idx] = true
+				entry := plan.Removable[idx]
+				st, cerr := skills.Compare(entry.Path, rec.Hash)
+				if cerr == nil && st == skills.Missing {
+					attemptRemoved[idx] = true
+				} else if rerr := skills.Remove(entry.Path, rec.Hash, entry.Real); rerr != nil {
+					errs = append(errs, sanitizeOneLine(rerr.Error()))
+				} else {
+					attemptRemoved[idx] = true
+					removedCount++
+				}
+			}
+			if !attemptRemoved[idx] {
+				remainingOwned = append(remainingOwned, ownedPath)
+				keptCount++
+			}
+			continue
+		}
+
+		// Not approved in plan.Removable: never remove from disk.
+		if slices.Contains(plan.Missing, ownedPath) {
+			continue
+		}
+		remainingOwned = append(remainingOwned, ownedPath)
+		keptCount++
+	}
+
+	if len(remainingOwned) == 0 {
+		fresh.Skills = slices.Delete(fresh.Skills, recIdx, recIdx+1)
+	} else {
+		rec.Owned = remainingOwned
+		for agentID, res := range rec.Results {
+			if res.Installed && res.Path != "" {
+				if st, _ := skills.Compare(res.Path, rec.Hash); st == skills.Missing {
+					res.Installed = false
+					rec.Results[agentID] = res
+				}
+			}
+		}
+		fresh.Skills[recIdx] = rec
+	}
+
+	var saveErr error
+	if m.statePath != "" {
+		saveErr = store.SaveState(m.statePath, fresh)
+	}
+	if saveErr == nil {
+		m.state = fresh
+	}
+	m.refreshInstalledCache()
+	m.refreshInstalledTab()
+	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Removed files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
+
+	// Also count any unowned copies shown in the plan so the message is honest.
+	unownedKept := 0
+	for _, k := range plan.Kept {
+		if k.Reason == "not owned by Skillparcel" {
+			unownedKept++
+		}
+	}
+	totalKept := keptCount + unownedKept
+
+	switch {
+	case len(errs) > 0:
+		m.setStatus(fmt.Sprintf("Removed %d, kept %d (%s).", removedCount, totalKept, errs[0]), statusToneWarn)
+	case removedCount == 0 && totalKept > 0:
+		m.setStatus(fmt.Sprintf("No unchanged copies removed. %d kept untouched.", totalKept), statusToneWarn)
+	case totalKept > 0:
+		m.setStatus(fmt.Sprintf("✓ Removed %d %s of %q. %d kept untouched.", removedCount, pluralize(removedCount, "copy", "copies"), plan.Name, totalKept), statusToneOk)
+	default:
+		m.setStatus(fmt.Sprintf("✓ Removed %q.", plan.Name), statusToneOk)
+	}
+}
+
+func (m Model) renderInstalled(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	lines := make([]string, 0, height)
+	lines = append(lines, m.theme.title.Render(truncateWidth("Installed", width)))
+	used := 1
+
+	if height >= 5 {
+		ruleLen := min(width, max(12, min(48, width/2)))
+		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", ruleLen)))
+		used++
+	}
+	if height-used >= 6 {
+		lines = append(lines, "")
+		used++
+	}
+
+	bodyH := max(1, height-used)
+	if len(m.installedItems) == 0 {
+		lines = append(lines, m.theme.muted.Render(truncateWidth("No skills installed yet.", width)))
+		if bodyH >= 2 {
+			lines = append(lines, m.theme.accent.Render(truncateWidth("Press 1 to discover and install skills.", width)))
+		}
+		return fitLines(lines, height)
+	}
+
+	var body string
+	if m.width >= 80 && width >= 62 {
+		body = m.renderInstalledSplit(width, bodyH)
+	} else {
+		body = m.renderInstalledStacked(width, bodyH)
+	}
+	lines = append(lines, strings.Split(body, "\n")...)
+	return fitLines(lines, height)
+}
+
+func (m Model) renderInstalledSplit(width, height int) string {
+	gap := 2
+	leftW := max(26, (width-gap)*46/100)
+	rightW := max(24, width-gap-leftW)
+
+	left := m.renderInstalledList(leftW, height)
+	right := m.renderInstalledInspector(rightW, height)
+	return lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
+}
+
+func (m Model) renderInstalledStacked(width, height int) string {
+	if height <= 4 {
+		return m.renderInstalledList(width, height)
+	}
+	detailH := 4
+	if height >= 13 {
+		detailH = 6
+	} else if height >= 10 {
+		detailH = 5
+	}
+	listH := max(2, height-detailH-1)
+	if len(m.installedItems) < listH {
+		listH = max(1, len(m.installedItems))
+		detailH = max(1, height-listH-1)
+	}
+	list := m.renderInstalledList(width, listH)
+	rule := m.theme.rule.Render(strings.Repeat("─", width))
+	detail := m.renderInstalledDetailCompact(width, detailH)
+	return lipgloss.JoinVertical(lipgloss.Left, list, rule, detail)
+}
+
+func (m Model) renderInstalledList(width, height int) string {
+	if height <= 0 {
+		return ""
+	}
+	start, end := visibleWindow(m.installedCursor, len(m.installedItems), height)
+	rows := make([]string, 0, height)
+	for i := start; i < end; i++ {
+		rows = append(rows, m.renderInstalledRow(i, width))
+	}
+	return fitLines(rows, height)
+}
+
+func (m Model) renderInstalledRow(idx, width int) string {
+	item := m.installedItems[idx]
+	focused := idx == m.installedCursor
+
+	pointer := "  "
+	if focused {
+		pointer = "▸ "
+	}
+
+	badgePlain := "personal"
+	badgeStyle := m.theme.muted
+	if item.Managed {
+		badgePlain = "managed"
+		badgeStyle = m.theme.statusCustom
+	}
+
+	healthPlain := item.Health
+	healthStyle := m.installedHealthStyle(item)
+
+	showHealth := healthPlain != "" && width >= 28 && !(healthPlain == "personal" && badgePlain == "personal")
+	showBadge := width >= 36
+	if showBadge && width-lipgloss.Width(pointer)-lipgloss.Width(badgePlain)-lipgloss.Width(healthPlain)-4 < 8 {
+		showBadge = false
+	}
+
+	rightPartsW := 0
+	if showBadge {
+		rightPartsW += lipgloss.Width(badgePlain) + 2
+	}
+	if showHealth {
+		rightPartsW += lipgloss.Width(healthPlain) + 2
+	}
+	maxNameW := max(1, width-lipgloss.Width(pointer)-rightPartsW)
+	namePlain := truncateWidth(item.Name, maxNameW)
+
+	used := lipgloss.Width(pointer) + lipgloss.Width(namePlain)
+	if showBadge {
+		used += lipgloss.Width(badgePlain)
+	}
+	if showHealth {
+		used += lipgloss.Width(healthPlain)
+		if showBadge {
+			used += 2
+		}
+	}
+	gap := max(1, width-used)
+	if !showBadge && !showHealth {
+		gap = 0
+	}
+
+	var b strings.Builder
+	if focused {
+		b.WriteString(m.theme.accent.Render(pointer))
+		b.WriteString(m.theme.bodyBold.Render(namePlain))
+		if gap > 0 {
+			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", gap)))
+		}
+		if showBadge {
+			b.WriteString(badgeStyle.Render(badgePlain))
+		}
+		if showHealth {
+			if showBadge {
+				b.WriteString(m.theme.rowActive.Render("  "))
+			}
+			b.WriteString(healthStyle.Render(healthPlain))
+		}
+		return truncateStyledLine(m.theme.rowActive.Width(width).Render(b.String()), width)
+	}
+
+	b.WriteString(pointer)
+	b.WriteString(m.theme.body.Render(namePlain))
+	if gap > 0 {
+		b.WriteString(strings.Repeat(" ", gap))
+	}
+	if showBadge {
+		b.WriteString(badgeStyle.Render(badgePlain))
+	}
+	if showHealth {
+		if showBadge {
+			b.WriteString("  ")
+		}
+		b.WriteString(healthStyle.Render(healthPlain))
+	}
+	return truncateStyledLine(b.String(), width)
+}
+
+func (m Model) installedHealthStyle(item installedSkillItem) lipgloss.Style {
+	if !item.Managed {
+		return m.theme.muted
+	}
+	switch {
+	case strings.Contains(item.Health, "missing"):
+		return m.theme.statusWarn
+	case strings.Contains(item.Health, "edited"), strings.Contains(item.Health, "link"):
+		return m.theme.statusDetected
+	case item.Health == "unassigned":
+		return m.theme.muted
+	default:
+		return m.theme.statusInstalled
+	}
+}
+
+func (m Model) renderInstalledInspector(width, height int) string {
+	if width < 14 || height < 5 || len(m.installedItems) == 0 {
+		return m.renderInstalledDetailCompact(width, height)
+	}
+	padX, padY := 2, 1
+	if width < 32 || height < 10 {
+		padX, padY = 1, 0
+	}
+	innerW := max(1, width-2-2*padX)
+	innerH := max(1, height-2-2*padY)
+
+	item := m.installedItems[m.installedCursor]
+	lines := make([]string, 0, innerH)
+
+	// Title + managed/personal badge.
+	badge := m.theme.badgeBuiltin.Render("personal")
+	if item.Managed {
+		badge = m.theme.badgeCustom.Render("managed")
+	}
+	titleSpace := max(1, innerW-lipgloss.Width(badge)-1)
+	nameStr := m.theme.title.Render(truncateWidth(item.Name, titleSpace))
+	gap := max(1, innerW-lipgloss.Width(nameStr)-lipgloss.Width(badge))
+	if lipgloss.Width(nameStr)+gap+lipgloss.Width(badge) <= innerW {
+		lines = append(lines, nameStr+strings.Repeat(" ", gap)+badge)
+	} else {
+		lines = append(lines, nameStr)
+	}
+	lines = append(lines, m.theme.rule.Render(strings.Repeat("─", innerW)))
+
+	// Description.
+	if item.Description != "" && len(lines) < innerH {
+		wrapped := wrapWordsHard(item.Description, innerW)
+		maxDesc := min(len(wrapped), 3)
+		for i := 0; i < maxDesc && len(lines) < innerH; i++ {
+			line := wrapped[i]
+			if i == maxDesc-1 && len(wrapped) > maxDesc {
+				line = truncateWidth(line, max(1, innerW-1)) + "…"
+			}
+			lines = append(lines, m.theme.body.Render(truncateWidth(line, innerW)))
+		}
+	}
+
+	// Source / revision or disk location.
+	if item.Source != "" && len(lines) < innerH {
+		if innerH >= 14 {
+			lines = append(lines, "")
+		}
+		label := "Location"
+		val := item.Source
+		if item.Managed {
+			label = "Source"
+			if item.Revision != "" {
+				val = item.Source + " (" + shortSHA(item.Revision) + ")"
+			}
+		}
+		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth(label, innerW)))
+		for _, w := range wrapWordsHard(val, innerW) {
+			if len(lines) >= innerH {
+				break
+			}
+			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
+		}
+	}
+
+	// Per-agent status and exact paths.
+	if len(lines) < innerH {
+		if innerH >= 14 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Agents", innerW)))
+		for _, row := range item.AgentRows {
+			if len(lines) >= innerH {
+				break
+			}
+			sym, text, style := m.installedAgentDisplay(row)
+			var line string
+			switch row.Status {
+			case agentStatusPresent:
+				line = fmt.Sprintf("%s %s  %s", row.Agent.Name, sym, shortPath(m.home, row.Path))
+			case agentStatusNotSelected:
+				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
+			default:
+				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
+				if row.Path != "" {
+					line += "  " + shortPath(m.home, row.Path)
+				}
+			}
+			if lipgloss.Width(line) <= innerW || row.Status == agentStatusNotSelected || row.Path == "" {
+				lines = append(lines, style.Render(truncateWidth(line, innerW)))
+				continue
+			}
+			head := fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
+			lines = append(lines, style.Render(truncateWidth(head, innerW)))
+			if len(lines) < innerH {
+				lines = append(lines, m.theme.muted.Render(truncateWidth("  "+shortPath(m.home, row.Path), innerW)))
+			}
+		}
+	}
+
+	// Reload hints for present selected agents (or all present agents if none selected).
+	var presentAgents []agents.Agent
+	for _, row := range item.AgentRows {
+		if row.Selected && (row.Status == agentStatusPresent || row.Status == agentStatusModified) {
+			presentAgents = append(presentAgents, row.Agent)
+		}
+	}
+	if len(presentAgents) == 0 {
+		for _, row := range item.AgentRows {
+			if row.Status == agentStatusPresent || row.Status == agentStatusModified {
+				presentAgents = append(presentAgents, row.Agent)
+			}
+		}
+	}
+	if hints := collectReloadHints(presentAgents); hints != "" && len(lines) < innerH {
+		if innerH >= 14 && len(lines)+2 < innerH {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Reload", innerW)))
+		for _, w := range wrapWordsHard(hints, innerW) {
+			if len(lines) >= innerH {
+				break
+			}
+			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
+		}
+	}
+
+	body := fitLines(lines, innerH)
+	return m.theme.inspector.
+		Padding(padY, padX).
+		Width(width).
+		Height(height).
+		Render(body)
+}
+
+func (m Model) installedAgentDisplay(row installedAgentRow) (symbol, label string, style lipgloss.Style) {
+	switch row.Status {
+	case agentStatusPresent:
+		return "✓", "installed", m.theme.statusInstalled
+	case agentStatusMissing:
+		return "✗", "missing", m.theme.statusWarn
+	case agentStatusModified:
+		return "~", "modified", m.theme.statusDetected
+	case agentStatusLink:
+		return "!", "link", m.theme.statusWarn
+	case agentStatusBlocked:
+		return "!", "error", m.theme.statusErr
+	default:
+		return "·", "not selected", m.theme.statusAbsent
+	}
+}
+
+func (m Model) renderInstalledDetailCompact(width, height int) string {
+	if height <= 0 || len(m.installedItems) == 0 {
+		return fitLines([]string{m.theme.muted.Render(truncateWidth("No skill selected.", width))}, height)
+	}
+	item := m.installedItems[m.installedCursor]
+	lines := make([]string, 0, height)
+
+	kind := "personal"
+	kindStyle := m.theme.muted
+	if item.Managed {
+		kind = "managed"
+		kindStyle = m.theme.statusCustom
+	}
+	head := m.theme.bodyBold.Render(truncateWidth(item.Name, max(1, width-len(kind)-2))) + "  " + kindStyle.Render(kind)
+	lines = append(lines, truncateStyledLine(head, width))
+
+	if item.Description != "" && height >= 4 {
+		lines = append(lines, m.theme.body.Render(truncateWidth(item.Description, width)))
+	}
+	for _, row := range item.AgentRows {
+		if len(lines) >= height {
+			break
+		}
+		if row.Status == agentStatusNotSelected {
+			continue
+		}
+		sym, _, style := m.installedAgentDisplay(row)
+		text := fmt.Sprintf("%s %s %s", row.Agent.Name, sym, shortPath(m.home, row.Path))
+		lines = append(lines, style.Render(truncateWidth(text, width)))
+	}
+	return fitLines(lines, height)
+}

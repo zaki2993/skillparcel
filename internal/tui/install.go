@@ -1,0 +1,712 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/catalog"
+	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+const installPrepareTimeout = 2 * time.Minute
+
+// PreparedSkill is a downloaded and validated skill ready for install preview.
+type PreparedSkill struct {
+	Item     DiscoverItem
+	Skill    *skills.Skill
+	ShortSHA string
+}
+
+type installPreparedMsg struct {
+	seq      int
+	prepared []PreparedSkill
+	err      error
+}
+
+type installPreviewTarget struct {
+	Folder string
+	Dest   string
+	Agents []agents.Agent
+	Others []string
+	Status skills.Status
+	Reason string
+}
+
+type installPreviewEntry struct {
+	Prepared PreparedSkill
+	Scripts  int
+	Targets  []installPreviewTarget
+}
+
+func skillExistsFunc(name string) func(folder string) bool {
+	return func(folder string) bool {
+		_, err := os.Lstat(filepath.Join(folder, name))
+		return err == nil
+	}
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+func countScripts(s *skills.Skill) int {
+	n := 0
+	for _, f := range s.Files {
+		if f.Script() {
+			n++
+		}
+	}
+	return n
+}
+
+func countRegularFiles(s *skills.Skill) int {
+	n := 0
+	for _, f := range s.Files {
+		if !f.Dir {
+			n++
+		}
+	}
+	return n
+}
+
+func cacheApprovedCopy(cacheDir string, s *skills.Skill) {
+	if cacheDir == "" || s == nil || s.Hash == "" {
+		return
+	}
+	cacheFolder := filepath.Join(cacheDir, s.Hash)
+	if status, _ := skills.Check(s, cacheFolder); status == skills.New {
+		_ = skills.Install(s, cacheFolder)
+	}
+}
+
+func collectReloadHints(list []agents.Agent) string {
+	var seen []string
+	for _, a := range list {
+		hint := strings.TrimSpace(a.Reload)
+		if hint == "" || slices.Contains(seen, hint) {
+			continue
+		}
+		seen = append(seen, hint)
+	}
+	return strings.Join(seen, " ")
+}
+
+func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error) {
+	if len(items) == 0 {
+		return nil, fmt.Errorf("no skills selected")
+	}
+
+	type repoGroup struct {
+		repo  github.Repo
+		items []int // indices into items
+	}
+	var groups []repoGroup
+	groupIdx := make(map[string]int)
+
+	for i, item := range items {
+		rawRepo := strings.TrimSpace(item.Repo)
+		repo, ok := github.Parse(rawRepo)
+		if !ok {
+			return nil, fmt.Errorf("invalid GitHub repository %q for %q", rawRepo, item.Name)
+		}
+		key := strings.ToLower(repo.String())
+		if idx, exists := groupIdx[key]; exists {
+			groups[idx].items = append(groups[idx].items, i)
+		} else {
+			groupIdx[key] = len(groups)
+			groups = append(groups, repoGroup{repo: repo, items: []int{i}})
+		}
+	}
+
+	tmpRoot, err := os.MkdirTemp("", "skillparcel-install-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpRoot)
+
+	prepared := make([]PreparedSkill, len(items))
+	for gi, g := range groups {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		sha, err := github.Resolve(ctx, g.repo)
+		if err != nil {
+			return nil, fmt.Errorf("cannot resolve %s: %w", g.repo, err)
+		}
+		dest := filepath.Join(tmpRoot, fmt.Sprintf("repo-%d", gi))
+		if err := github.Download(ctx, g.repo, sha, dest); err != nil {
+			return nil, fmt.Errorf("cannot download %s: %w", g.repo, err)
+		}
+		realRoot, err := filepath.EvalSymlinks(dest)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, itemIdx := range g.items {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			item := items[itemIdx]
+			var skill *skills.Skill
+			var relPath string
+			if strings.TrimSpace(item.Path) != "" {
+				targetDir, cleanRel, err := resolveSafeRepoDir(dest, realRoot, item.Path)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", item.Name, err)
+				}
+				skill, err = skills.ReadSource(targetDir)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", item.Name, err)
+				}
+				relPath = cleanRel
+			} else {
+				targetDir, cleanRel, err := findSkillInRepo(dest, realRoot, item.SkillID, item.Name)
+				if err != nil {
+					return nil, fmt.Errorf("%s in %s: %w", item.Name, g.repo, err)
+				}
+				skill, err = skills.ReadSource(targetDir)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", item.Name, err)
+				}
+				relPath = cleanRel
+			}
+			skill.Source = g.repo.Tree(sha, relPath)
+			skill.Revision = sha
+			prepared[itemIdx] = PreparedSkill{
+				Item:     item,
+				Skill:    skill,
+				ShortSHA: shortSHA(sha),
+			}
+		}
+	}
+	return prepared, nil
+}
+
+func resolveSafeRepoDir(repoRoot, realRoot, rawPath string) (targetDir, cleanRel string, err error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || trimmed == "." {
+		return repoRoot, ".", nil
+	}
+	if containsControlChars(trimmed) || strings.ContainsRune(trimmed, '\\') {
+		return "", "", fmt.Errorf("unsafe skill path %q", rawPath)
+	}
+	if strings.HasPrefix(trimmed, "/") || path.IsAbs(trimmed) || filepath.IsAbs(trimmed) {
+		return "", "", fmt.Errorf("skill path %q must be relative", rawPath)
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", "", fmt.Errorf("skill path %q escapes the repository root", rawPath)
+	}
+	candidate := filepath.Join(repoRoot, filepath.FromSlash(cleaned))
+	if !isRelInside(filepath.Clean(candidate), filepath.Clean(repoRoot)) {
+		return "", "", fmt.Errorf("skill path %q escapes the repository root", rawPath)
+	}
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", "", fmt.Errorf("skill path %q not found in repository", rawPath)
+	}
+	if !isRelInside(resolved, realRoot) {
+		return "", "", fmt.Errorf("skill path %q escapes the repository root via symlink", rawPath)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return "", "", fmt.Errorf("skill path %q is not a folder", rawPath)
+	}
+	return resolved, cleaned, nil
+}
+
+func findSkillInRepo(repoRoot, realRoot, skillID, name string) (targetDir, cleanRel string, err error) {
+	type candidate struct {
+		dir      string
+		realDir  string
+		relDir   string
+		fmName   string
+		baseName string
+	}
+	var cands []candidate
+	walkErr := filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() || d.Name() != "SKILL.md" {
+			return nil
+		}
+		relFile, err := filepath.Rel(repoRoot, p)
+		if err != nil {
+			return nil
+		}
+		slashFile := filepath.ToSlash(relFile)
+		if catalog.IgnoredSkillPath(slashFile) {
+			return nil
+		}
+		dir := filepath.Dir(p)
+		realDir, err := filepath.EvalSymlinks(dir)
+		if err != nil || !isRelInside(realDir, realRoot) {
+			return nil
+		}
+		relDir := path.Dir(slashFile)
+		if relDir == "" {
+			relDir = "."
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return nil
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+		f.Close()
+		if err != nil {
+			return nil
+		}
+		fmName, _ := skills.ParseFrontmatter(raw)
+		baseName := path.Base(relDir)
+		if relDir == "." {
+			baseName = ""
+		}
+		cands = append(cands, candidate{
+			dir:      dir,
+			realDir:  realDir,
+			relDir:   relDir,
+			fmName:   strings.TrimSpace(fmName),
+			baseName: baseName,
+		})
+		return nil
+	})
+	if walkErr != nil {
+		return "", "", walkErr
+	}
+
+	targets := make([]string, 0, 2)
+	if t := strings.TrimSpace(skillID); t != "" {
+		targets = append(targets, t)
+	}
+	if t := strings.TrimSpace(name); t != "" && !slices.Contains(targets, t) {
+		targets = append(targets, t)
+	}
+
+	// Pass 1: exact frontmatter name match.
+	for _, want := range targets {
+		for _, c := range cands {
+			if c.fmName != "" && c.fmName == want {
+				return c.realDir, c.relDir, nil
+			}
+		}
+	}
+	// Pass 2: case-insensitive frontmatter name match.
+	for _, want := range targets {
+		for _, c := range cands {
+			if c.fmName != "" && strings.EqualFold(c.fmName, want) {
+				return c.realDir, c.relDir, nil
+			}
+		}
+	}
+	// Pass 3: exact folder basename match.
+	for _, want := range targets {
+		for _, c := range cands {
+			if c.baseName != "" && c.baseName == want {
+				return c.realDir, c.relDir, nil
+			}
+		}
+	}
+	// Pass 4: case-insensitive folder basename match.
+	for _, want := range targets {
+		for _, c := range cands {
+			if c.baseName != "" && strings.EqualFold(c.baseName, want) {
+				return c.realDir, c.relDir, nil
+			}
+		}
+	}
+	return "", "", fmt.Errorf("no matching SKILL.md found")
+}
+
+func (m Model) selectedDiscoverItemsForInstall() []DiscoverItem {
+	if len(m.discoverChecked) > 0 {
+		byKey := make(map[string]DiscoverItem, len(m.discoverItems)+len(m.discoverCheckedItems))
+		for k, item := range m.discoverCheckedItems {
+			byKey[k] = item
+		}
+		for _, item := range m.discoverItems {
+			byKey[item.Key] = item
+		}
+		for _, e := range m.catalog.Entries {
+			k := catalogKey(e.Repo, e.Path)
+			if _, ok := byKey[k]; !ok && m.discoverChecked[k] {
+				byKey[k] = entryToDiscoverItem(e)
+			}
+		}
+		var out []DiscoverItem
+		seen := make(map[string]bool)
+		// Preserve visible order first, then any checked items hidden by filters.
+		for _, item := range m.discoverItems {
+			if m.discoverChecked[item.Key] && !seen[item.Key] {
+				out = append(out, item)
+				seen[item.Key] = true
+			}
+		}
+		var hiddenKeys []string
+		for k := range m.discoverChecked {
+			if !seen[k] {
+				hiddenKeys = append(hiddenKeys, k)
+			}
+		}
+		slices.Sort(hiddenKeys)
+		for _, k := range hiddenKeys {
+			if item, ok := byKey[k]; ok {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	if len(m.discoverItems) > 0 && m.discoverCursor >= 0 && m.discoverCursor < len(m.discoverItems) {
+		return []DiscoverItem{m.discoverItems[m.discoverCursor]}
+	}
+	return nil
+}
+
+func (m *Model) startDiscoverInstall() tea.Cmd {
+	items := m.selectedDiscoverItemsForInstall()
+	if len(items) == 0 {
+		m.setStatus("No skills match the current filter.", statusToneWarn)
+		return nil
+	}
+	if len(m.savedAgents) == 0 {
+		m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
+		return nil
+	}
+
+	if m.installCancel != nil {
+		m.installCancel()
+		m.installCancel = nil
+	}
+	m.installSeq++
+	seq := m.installSeq
+	ctx, cancel := context.WithTimeout(context.Background(), installPrepareTimeout)
+	m.installCancel = cancel
+
+	names := make([]string, len(items))
+	for i, it := range items {
+		names[i] = it.Name
+	}
+	m.openInstallLoadingModal(seq, names)
+
+	fn := m.prepareInstallFn
+	if fn == nil {
+		fn = prepareInstall
+	}
+	return func() tea.Msg {
+		prepared, err := fn(ctx, items)
+		return installPreparedMsg{seq: seq, prepared: prepared, err: err}
+	}
+}
+
+func (m *Model) cancelInstallLoading() {
+	m.installSeq++
+	if m.installCancel != nil {
+		m.installCancel()
+		m.installCancel = nil
+	}
+	m.closeModal()
+	m.setStatus("Install canceled.", statusToneMuted)
+}
+
+func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
+	if msg.seq != m.installSeq || m.modal.kind != modalInstallLoading {
+		return m, nil
+	}
+	if m.installCancel != nil {
+		m.installCancel()
+		m.installCancel = nil
+	}
+	if msg.err != nil {
+		m.closeModal()
+		m.setStatus(fmt.Sprintf("Install failed: %s", sanitizeOneLine(msg.err.Error())), statusToneErr)
+		return m, nil
+	}
+	if len(msg.prepared) == 0 {
+		m.closeModal()
+		m.setStatus("No valid skills found to install.", statusToneWarn)
+		return m, nil
+	}
+
+	entries := m.buildInstallPreview(msg.prepared)
+	m.openInstallPreviewModal(entries)
+	return m, nil
+}
+
+func hasExistingOwnedCopy(rec store.SkillRecord) bool {
+	for _, p := range rec.Owned {
+		if p == "" {
+			continue
+		}
+		if _, err := os.Lstat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEntry {
+	selected := m.configuredAgents()
+	entries := make([]installPreviewEntry, 0, len(prepared))
+	seenNames := make(map[string]bool, len(prepared))
+	for _, p := range prepared {
+		if p.Skill == nil {
+			continue
+		}
+		targets := skills.Targets(selected, m.allAgents, skillExistsFunc(p.Skill.Name))
+		var blockReason string
+		if seenNames[p.Skill.Name] {
+			blockReason = fmt.Sprintf("Duplicate skill %q in this install batch. Skipped.", p.Skill.Name)
+		} else {
+			seenNames[p.Skill.Name] = true
+			if recIdx := slices.IndexFunc(m.state.Skills, func(r store.SkillRecord) bool {
+				return r.Name == p.Skill.Name
+			}); recIdx >= 0 {
+				existing := m.state.Skills[recIdx]
+				if existing.Hash != p.Skill.Hash && hasExistingOwnedCopy(existing) {
+					blockReason = fmt.Sprintf("Another version of %s is already managed. Remove or delete the old copy first.", p.Skill.Name)
+				}
+			}
+		}
+
+		previewTargets := make([]installPreviewTarget, 0, len(targets))
+		for _, t := range targets {
+			st, reason := skills.Check(p.Skill, t.Folder)
+			if blockReason != "" {
+				st = skills.Blocked
+				reason = blockReason
+			}
+			previewTargets = append(previewTargets, installPreviewTarget{
+				Folder: t.Folder,
+				Dest:   filepath.Join(t.Folder, p.Skill.Name),
+				Agents: t.Agents,
+				Others: t.Others,
+				Status: st,
+				Reason: reason,
+			})
+		}
+		entries = append(entries, installPreviewEntry{
+			Prepared: p,
+			Scripts:  countScripts(p.Skill),
+			Targets:  previewTargets,
+		})
+	}
+	return entries
+}
+
+func (m *Model) confirmInstall() {
+	entries := m.modal.installEntries
+	if len(entries) == 0 {
+		m.closeModal()
+		return
+	}
+
+	fresh := cloneState(m.state)
+	if m.statePath != "" {
+		loaded, err := store.LoadState(m.statePath)
+		if err != nil {
+			m.closeModal()
+			m.setStatus(fmt.Sprintf("Cannot read state: %v", err), statusToneErr)
+			return
+		}
+		fresh = loaded
+	}
+
+	selected := m.configuredAgents()
+	selectedIDs := make([]string, 0, len(selected))
+	for _, a := range selected {
+		selectedIDs = append(selectedIDs, a.Command)
+	}
+
+	var installedKeys []string
+	installedAgentsMap := make(map[string]bool)
+	var installedAgentList []agents.Agent
+	seenNames := make(map[string]bool, len(entries))
+	createdTotal := 0
+	presentTotal := 0
+	blockedTotal := 0
+	stateChanged := false
+	var skipNotes []string
+
+	for _, entry := range entries {
+		s := entry.Prepared.Skill
+		if s == nil {
+			continue
+		}
+		if seenNames[s.Name] {
+			blockedTotal += max(1, len(entry.Targets))
+			skipNotes = append(skipNotes, fmt.Sprintf("Duplicate skill %q skipped", s.Name))
+			continue
+		}
+		seenNames[s.Name] = true
+
+		recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
+			return r.Name == s.Name
+		})
+		var rec store.SkillRecord
+		hadExisting := recIdx >= 0
+		if hadExisting {
+			rec = fresh.Skills[recIdx]
+			if rec.Hash != s.Hash {
+				if hasExistingOwnedCopy(rec) {
+					blockedTotal += max(1, len(entry.Targets))
+					skipNotes = append(skipNotes, fmt.Sprintf("Another version of %s is already managed. Remove or delete the old copy first.", s.Name))
+					continue
+				}
+				rec.Owned = nil
+				rec.Results = nil
+			}
+		} else {
+			rec = store.SkillRecord{Name: s.Name}
+		}
+		cacheApprovedCopy(m.cacheDir, s)
+		rec.Source = s.Source
+		rec.Hash = s.Hash
+		rec.Revision = s.Revision
+		for _, id := range selectedIDs {
+			if !slices.Contains(rec.Agents, id) {
+				rec.Agents = append(rec.Agents, id)
+			}
+		}
+		if rec.Results == nil {
+			rec.Results = make(map[string]store.Result, len(selected))
+		}
+
+		skillCreated := 0
+		skillPresent := 0
+		for _, t := range entry.Targets {
+			dest := filepath.Join(t.Folder, s.Name)
+			st, reason := skills.Check(s, t.Folder)
+			switch st {
+			case skills.New:
+				if err := skills.Install(s, t.Folder); err != nil {
+					blockedTotal++
+					for _, a := range t.Agents {
+						rec.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: err.Error()}
+					}
+					continue
+				}
+				skillCreated++
+				createdTotal++
+				if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
+					if !slices.Contains(rec.Owned, realPath) {
+						rec.Owned = append(rec.Owned, realPath)
+					}
+				}
+				for _, a := range t.Agents {
+					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+					if !installedAgentsMap[a.Command] {
+						installedAgentsMap[a.Command] = true
+						installedAgentList = append(installedAgentList, a)
+					}
+				}
+			case skills.Present:
+				skillPresent++
+				presentTotal++
+				for _, a := range t.Agents {
+					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+					if !installedAgentsMap[a.Command] {
+						installedAgentsMap[a.Command] = true
+						installedAgentList = append(installedAgentList, a)
+					}
+				}
+			default: // Blocked
+				blockedTotal++
+				for _, a := range t.Agents {
+					rec.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: reason}
+				}
+			}
+		}
+
+		if skillCreated > 0 || (hadExisting && fresh.Skills[recIdx].Hash == s.Hash) {
+			if hadExisting {
+				fresh.Skills[recIdx] = rec
+			} else {
+				fresh.Skills = append(fresh.Skills, rec)
+			}
+			stateChanged = true
+		}
+		if skillCreated > 0 || skillPresent > 0 {
+			installedKeys = append(installedKeys, entry.Prepared.Item.Key)
+		}
+	}
+
+	var saveErr error
+	if stateChanged && m.statePath != "" {
+		saveErr = store.SaveState(m.statePath, fresh)
+	}
+	if stateChanged && saveErr == nil {
+		m.state = fresh
+	}
+
+	if saveErr == nil {
+		for _, k := range installedKeys {
+			delete(m.discoverChecked, k)
+			delete(m.discoverCheckedItems, k)
+		}
+	}
+	m.refreshInstalledCache()
+	m.refreshInstalledTab()
+	m.closeModal()
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Installed files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
+
+	if createdTotal == 0 && presentTotal == 0 && len(skipNotes) > 0 {
+		m.setStatus(skipNotes[0], statusToneWarn)
+		return
+	}
+
+	var parts []string
+	if createdTotal > 0 {
+		parts = append(parts, fmt.Sprintf("✓ Installed %d %s", createdTotal, pluralize(createdTotal, "copy", "copies")))
+	}
+	if presentTotal > 0 {
+		parts = append(parts, fmt.Sprintf("%d already present", presentTotal))
+	}
+	if blockedTotal > 0 {
+		parts = append(parts, fmt.Sprintf("%d blocked", blockedTotal))
+	}
+	if len(installedAgentList) > 0 {
+		names := make([]string, len(installedAgentList))
+		for i, a := range installedAgentList {
+			names[i] = a.Name
+		}
+		parts = append(parts, "for "+strings.Join(names, ", "))
+	}
+	msg := strings.Join(parts, " · ")
+	if msg == "" {
+		msg = "No copies installed."
+	} else {
+		msg += "."
+	}
+	if hints := collectReloadHints(installedAgentList); hints != "" {
+		msg += " " + hints
+	}
+
+	tone := statusToneOk
+	if createdTotal == 0 && presentTotal == 0 {
+		tone = statusToneWarn
+	} else if blockedTotal > 0 {
+		tone = statusToneWarn
+	}
+	m.setStatus(msg, tone)
+}

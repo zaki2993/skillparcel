@@ -100,10 +100,10 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ### Phase 5: Install flow, Installed tab, and per-agent proof
 
-- [ ] Wire Space multi-select and Enter install from Discover (bundled catalog, live `skills.sh`, or GitHub repo) with a clean loading modal and an Install preview modal that defaults to Install.
-- [ ] List exact destination folders per agent in the preview modal. After install, update row badges and show per-agent checkmarks and paths (`Codex ✓ ~/.agents/skills/...`) plus reload hints.
-- [ ] Build `internal/tui/installed.go` showing both Skillparcel-managed skills and pre-existing personal skills found in agent folders.
-- [ ] Support Share (copy an existing skill to remaining agents without claiming the original), Repair (restore missing managed copies), and Remove (delete only unchanged managed copies, defaulting to Cancel).
+- [x] Wire Space multi-select and Enter install from Discover (bundled catalog, live `skills.sh`, or GitHub repo) with a clean loading modal and an Install preview modal that defaults to Install.
+- [x] List exact destination folders per agent in the preview modal. After install, update row badges and show per-agent checkmarks and paths (`Codex ✓ ~/.agents/skills/...`) plus reload hints.
+- [x] Build `internal/tui/installed.go` showing both Skillparcel-managed skills and pre-existing personal skills found in agent folders.
+- [x] Support Share (copy an existing skill to remaining agents without claiming the original), Repair (restore missing managed copies), and Remove (delete only unchanged managed copies, defaulting to Cancel).
 
 **Try it.** Install 2 skills from Discover, verify files exist in every selected agent's folder, inspect per-agent paths in Installed (`2`), share a pre-existing skill, and remove 1 managed skill.
 

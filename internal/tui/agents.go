@@ -188,6 +188,7 @@ func (m *Model) saveAgents() {
 	m.savedAgents = slices.Clone(selectedIDs)
 	m.activeAgents = resolveAgentNames(m.allAgents, selectedIDs)
 	m.refreshInstalledCache()
+	m.refreshInstalledTab()
 
 	count := len(selectedIDs)
 	label := pluralize(count, "agent", "agents")
@@ -235,6 +236,7 @@ func (m *Model) applySyncToExistingSkills() {
 	}
 	m.state = next
 	m.refreshInstalledCache()
+	m.refreshInstalledTab()
 	skillCount := len(next.Skills)
 	m.closeModal()
 	m.setStatus(
@@ -590,7 +592,16 @@ func shortPath(home, s string) string {
 	if home == "" {
 		return s
 	}
-	prefix := filepath.Clean(home) + string(filepath.Separator)
+	cleanHome := filepath.Clean(home)
+	s = shortenHomePrefix(cleanHome, s)
+	if resolved := agents.ResolvePath(cleanHome); resolved != "" && resolved != cleanHome {
+		s = shortenHomePrefix(resolved, s)
+	}
+	return s
+}
+
+func shortenHomePrefix(home, s string) string {
+	prefix := home + string(filepath.Separator)
 	tilde := "~" + string(filepath.Separator)
 	if strings.HasPrefix(s, prefix) {
 		s = tilde + s[len(prefix):]
