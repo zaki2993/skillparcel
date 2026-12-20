@@ -213,3 +213,156 @@ func TestResolveStopsOnLoop(t *testing.T) {
 	}
 	resolve(filepath.Join(a, "skills")) // must return
 }
+
+func TestCustomID(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing []string
+		want     string
+	}{
+		{"Cursor", nil, "custom:cursor"},
+		{"My Custom Agent!", nil, "custom:my-custom-agent"},
+		{"  Foo   Bar  ", nil, "custom:foo-bar"},
+		{"***", nil, "custom:agent"},
+		{"Cursor", []string{"custom:cursor"}, "custom:cursor-2"},
+		{"Cursor", []string{"CUSTOM:CURSOR", "custom:cursor-2"}, "custom:cursor-3"},
+	}
+	for _, tt := range tests {
+		if got := CustomID(tt.name, tt.existing); got != tt.want {
+			t.Errorf("CustomID(%q, %v) = %q, want %q", tt.name, tt.existing, got, tt.want)
+		}
+	}
+}
+
+func TestExpandFolder(t *testing.T) {
+	home := filepath.FromSlash("/home/u")
+	tests := []struct {
+		raw     string
+		home    string
+		want    string
+		wantErr bool
+	}{
+		{"~/.cursor/skills", home, filepath.FromSlash("/home/u/.cursor/skills"), false},
+		{"  ~/a/../b/skills/  ", home, filepath.FromSlash("/home/u/b/skills"), false},
+		{"~", home, home, false},
+		{"/opt/skills/", home, filepath.FromSlash("/opt/skills"), false},
+		{"", home, "", true},
+		{"   ", home, "", true},
+		{"relative/skills", home, "", true},
+		{"~other/skills", home, "", true},
+		{"~/.cursor/\x00skills", home, "", true},
+		{"~/.cursor/\nskills", home, "", true},
+		{"~/.cursor/\x7fskills", home, "", true},
+		{"~/skills", "", "", true},
+	}
+	for _, tt := range tests {
+		got, err := ExpandFolder(tt.home, tt.raw)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("ExpandFolder(%q, %q) err = %v, wantErr %v", tt.home, tt.raw, err, tt.wantErr)
+			continue
+		}
+		if !tt.wantErr && got != tt.want {
+			t.Errorf("ExpandFolder(%q, %q) = %q, want %q", tt.home, tt.raw, got, tt.want)
+		}
+	}
+}
+
+func TestFromCustomAndAll(t *testing.T) {
+	home := filepath.FromSlash("/home/u")
+	specs := []CustomSpec{
+		{ID: "", Name: "Cursor", Folder: "~/.cursor/skills"},
+		{ID: "custom:cursor", Name: "Duplicate ID", Folder: "~/.dup/skills"},
+		{ID: "codex", Name: "Built-in Clash", Folder: "~/.clash/skills"},
+		{ID: "", Name: "", Folder: "~/.noname/skills"},
+		{ID: "", Name: "Bad\tName", Folder: "~/.badname/skills"},
+		{ID: "", Name: "Relative", Folder: "relative/skills"},
+		{ID: "custom:windsurf", Name: "Windsurf", Folder: "/opt/windsurf/skills"},
+		{ID: "", Name: "Cursor", Folder: "~/.cursor-2/skills"},
+	}
+
+	got := FromCustom(home, specs)
+	if len(got) != 3 {
+		t.Fatalf("FromCustom returned %d agents (%+v), want 3", len(got), got)
+	}
+	if got[0].Command != "custom:cursor" || !got[0].Custom || got[0].Folders[0] != filepath.FromSlash("/home/u/.cursor/skills") {
+		t.Errorf("got[0] = %+v", got[0])
+	}
+	if got[1].Command != "custom:windsurf" || got[1].Name != "Windsurf" || got[1].Folders[0] != filepath.FromSlash("/opt/windsurf/skills") {
+		t.Errorf("got[1] = %+v", got[1])
+	}
+	if got[2].Command != "custom:cursor-2" || got[2].Name != "Cursor" {
+		t.Errorf("got[2] = %+v", got[2])
+	}
+
+	all := All(home, noEnv, specs)
+	if len(all) != len(Known(home, noEnv))+3 {
+		t.Errorf("All returned %d agents, want %d", len(all), len(Known(home, noEnv))+3)
+	}
+}
+
+func TestDetectCustomAgents(t *testing.T) {
+	home := t.TempDir()
+	existingDir := filepath.Join(home, "exists")
+	if err := os.Mkdir(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notADir := filepath.Join(home, "file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(home, "missing")
+
+	specs := []CustomSpec{
+		{ID: "custom:exists", Name: "Exists", Folder: existingDir},
+		{ID: "custom:missing", Name: "Missing", Folder: missingDir},
+		{ID: "custom:file", Name: "File", Folder: notADir},
+	}
+	lookPathCalled := false
+	lookPath := func(string) (string, error) {
+		lookPathCalled = true
+		return "", &exec.Error{Err: exec.ErrNotFound}
+	}
+
+	dets := Detect(FromCustom(home, specs), lookPath)
+	if lookPathCalled {
+		t.Fatal("Detect called lookPath for custom agents")
+	}
+	want := []struct {
+		name   string
+		state  State
+		detail string
+	}{
+		{"Exists", Installed, "custom folder exists"},
+		{"Missing", Absent, "folder will be created on install"},
+		{"File", Unknown, "path exists but is not a folder"},
+	}
+	for i, w := range want {
+		if dets[i].Agent.Name != w.name || dets[i].State != w.state || dets[i].Detail != w.detail {
+			t.Errorf("det[%d] = %+v, want %+v", i, dets[i], w)
+		}
+	}
+}
+
+func TestReadersAndDestinationWithCustomFolders(t *testing.T) {
+	home := t.TempDir()
+	shared := filepath.Join(home, ".agents", "skills")
+	priv := filepath.Join(home, ".cursor", "skills")
+	all := All(home, noEnv, []CustomSpec{
+		{ID: "custom:cursor", Name: "Cursor", Folder: priv},
+		{ID: "custom:shared", Name: "Shared", Folder: shared},
+	})
+
+	cursor := find(t, all, "Cursor")
+	if got := Destination(cursor, all); got != priv {
+		t.Errorf("Destination(Cursor) = %q, want %q", got, priv)
+	}
+	if readers := Readers(priv, cursor.Name, all); len(readers) != 0 {
+		t.Errorf("Readers(Cursor private folder) = %v, want none", readers)
+	}
+
+	readers := Readers(shared, "Codex", all)
+	want := []string{"Pi", "OpenCode", "Antigravity CLI", "Shared"}
+	if !reflect.DeepEqual(readers, want) {
+		t.Errorf("Readers(shared, Codex) = %v, want %v", readers, want)
+	}
+}

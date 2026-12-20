@@ -201,3 +201,84 @@ func TestListReportsSavedSkills(t *testing.T) {
 		t.Errorf("stdout = %q, want resolved agent names", out)
 	}
 }
+
+func TestAgentsNonTTYIncludesCustomAndCreatesNoFiles(t *testing.T) {
+	home := isolateEnv(t)
+	cfgPath, err := store.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	customDir := filepath.Join(home, ".cursor", "skills")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(cfgPath, store.Config{
+		Agents: []string{"codex", "custom:cursor"},
+		Custom: []store.CustomAgent{
+			{ID: "custom:cursor", Name: "Cursor", Folder: customDir},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"agents"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{"Cursor", "~/.cursor/skills", "custom", "Your agents: Codex, Cursor"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout = %q, want %q", out, want)
+		}
+	}
+
+	// Ensure no state.json or extra config files were created.
+	entries, err := os.ReadDir(filepath.Dir(cfgPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.json" {
+		t.Errorf("config dir entries = %v, want only config.json", entries)
+	}
+}
+
+func TestListResolvesCustomAgentNames(t *testing.T) {
+	home := isolateEnv(t)
+	cfgPath, err := store.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(cfgPath, store.Config{
+		Agents: []string{"custom:cursor"},
+		Custom: []store.CustomAgent{
+			{ID: "custom:cursor", Name: "Cursor", Folder: filepath.Join(home, ".cursor", "skills")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	statePath, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveState(statePath, store.State{
+		Skills: []store.SkillRecord{
+			{Name: "my-skill", Source: "owner/repo", Agents: []string{"codex", "custom:cursor"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"list"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "Codex, Cursor") {
+		t.Errorf("stdout = %q, want 'Codex, Cursor'", out)
+	}
+	if strings.Contains(out, "custom:cursor") {
+		t.Errorf("stdout = %q, should resolve custom:cursor to Cursor", out)
+	}
+}

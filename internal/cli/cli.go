@@ -95,7 +95,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, helpText)
 		return 0
 	}
-	return runTUI(stderr)
+	return runTUI(stderr, tui.TabDiscover)
 }
 
 func runDeferred(cmd string, args []string, stdout, stderr io.Writer) int {
@@ -119,19 +119,34 @@ func runDeferred(cmd string, args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func runTUI(stderr io.Writer) int {
-	_, all, cfg, code := loadAgentsConfig(stderr)
+func runTUI(stderr io.Writer, initialTab tui.Tab) int {
+	home, cfgPath, all, cfg, found, code := loadAgentsConfig(stderr)
 	if code != 0 {
 		return code
 	}
-
-	active := agentNames(all, cfg.Agents)
-	initialTab := tui.TabDiscover
-	if len(active) == 0 {
-		initialTab = tui.TabAgents
+	statePath, err := store.StatePath()
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot find your config folder: %v\n", err)
+		return 1
 	}
+	state, err := store.LoadState(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: cannot read saved skills: %v\nFix or delete %s, then try again.\n", err, statePath)
+		return 1
+	}
+
+	detections := agents.Detect(all, exec.LookPath)
 	if err := tui.Run(tui.Options{
-		ActiveAgents: active,
+		Home:         home,
+		ConfigPath:   cfgPath,
+		StatePath:    statePath,
+		Config:       cfg,
+		ConfigFound:  found,
+		State:        state,
+		AllAgents:    all,
+		Detections:   detections,
+		LookPath:     exec.LookPath,
+		ActiveAgents: agentNames(all, cfg.Agents),
 		InitialTab:   initialTab,
 	}); err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot run the interface: %v\n", err)
@@ -154,7 +169,11 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 		return usageError(stderr, fmt.Sprintf("agents takes no arguments, got %q", fs.Arg(0)))
 	}
 
-	home, all, cfg, code := loadAgentsConfig(stderr)
+	if isInteractive() {
+		return runTUI(stderr, tui.TabAgents)
+	}
+
+	home, _, all, cfg, _, code := loadAgentsConfig(stderr)
 	if code != 0 {
 		return code
 	}
@@ -212,7 +231,13 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	all := agents.Known(home, os.Getenv)
+	var specs []agents.CustomSpec
+	if cfgPath, err := store.ConfigPath(); err == nil {
+		if cfg, found, err := store.Load(cfgPath); err == nil && found {
+			specs = customSpecs(cfg.Custom)
+		}
+	}
+	all := agents.All(home, os.Getenv, specs)
 	records := slices.Clone(state.Skills)
 	slices.SortStableFunc(records, func(a, b store.SkillRecord) int {
 		return strings.Compare(a.Name, b.Name)
@@ -232,23 +257,38 @@ func runList(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func loadAgentsConfig(stderr io.Writer) (home string, all []agents.Agent, cfg store.Config, code int) {
+func loadAgentsConfig(stderr io.Writer) (home, cfgPath string, all []agents.Agent, cfg store.Config, found bool, code int) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot find your home folder: %v\n", err)
-		return "", nil, store.Config{}, 1
+		return "", "", nil, store.Config{}, false, 1
 	}
-	cfgPath, err := store.ConfigPath()
+	cfgPath, err = store.ConfigPath()
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot find your config folder: %v\n", err)
-		return "", nil, store.Config{}, 1
+		return "", "", nil, store.Config{}, false, 1
 	}
-	cfg, _, err = store.Load(cfgPath)
+	cfg, found, err = store.Load(cfgPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read saved agents: %v\nFix or delete %s, then try again.\n", err, cfgPath)
-		return "", nil, store.Config{}, 1
+		return "", "", nil, store.Config{}, false, 1
 	}
-	return home, agents.Known(home, os.Getenv), cfg, 0
+	return home, cfgPath, agents.All(home, os.Getenv, customSpecs(cfg.Custom)), cfg, found, 0
+}
+
+func customSpecs(in []store.CustomAgent) []agents.CustomSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]agents.CustomSpec, 0, len(in))
+	for _, c := range in {
+		out = append(out, agents.CustomSpec{
+			ID:     c.ID,
+			Name:   c.Name,
+			Folder: c.Folder,
+		})
+	}
+	return out
 }
 
 func agentNames(all []agents.Agent, ids []string) []string {
@@ -278,17 +318,24 @@ func agentNamesOrIDs(all []agents.Agent, ids []string) []string {
 
 func agentLine(home string, d agents.Detection, all []agents.Agent) string {
 	a := d.Agent
-	if d.State == agents.Absent {
+	if d.State == agents.Absent && !a.Custom {
 		return "✗\t" + a.Name + "\tnot installed\t"
 	}
 
 	dest := agents.Destination(a, all)
 	var notes []string
+	if a.Custom {
+		notes = append(notes, "custom")
+	}
 	if readers := agents.Readers(dest, a.Name, all); len(readers) > 0 {
 		notes = append(notes, "shared with "+strings.Join(readers, ", "))
 	}
 	symbol := "✓"
-	if d.State == agents.Unknown {
+	switch d.State {
+	case agents.Absent:
+		symbol = "✗"
+		notes = append(notes, "("+shortPath(home, d.Detail)+")")
+	case agents.Unknown:
 		symbol = "?"
 		notes = append(notes, "("+shortPath(home, d.Detail)+")")
 	}

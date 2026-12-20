@@ -12,10 +12,19 @@ import (
 	"strings"
 )
 
+// CustomAgent describes a user-defined agent folder saved in config.json.
+type CustomAgent struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Folder string `json:"folder"`
+}
+
 // Config holds the user's saved choices.
 type Config struct {
 	// Agents lists the commands of the selected agents, such as "codex".
 	Agents []string `json:"agents"`
+	// Custom lists user-defined agents and their skills folders.
+	Custom []CustomAgent `json:"custom,omitempty"`
 }
 
 // ConfigPath returns the path of config.json in the OS user config folder.
