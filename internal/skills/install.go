@@ -305,6 +305,8 @@ func PersonalStatus(a agents.Agent, group []Found) (path string, status CopyStat
 			reals = append(reals, real)
 		}
 	}
+	var fallbackPath string
+	fallbackState := Missing
 	for _, folder := range a.Folders {
 		for _, base := range basenames {
 			candidate := filepath.Join(folder, base)
@@ -317,12 +319,35 @@ func PersonalStatus(a agents.Agent, group []Found) (path string, status CopyStat
 				if err == nil && slices.Contains(reals, target) {
 					return candidate, Same
 				}
-				return candidate, Link
+				if fallbackState == Missing || fallbackState == Changed {
+					fallbackPath, fallbackState = candidate, Link
+				}
+				continue
 			}
-			return candidate, Changed
+			if fallbackState == Missing {
+				fallbackPath, fallbackState = candidate, Changed
+			}
 		}
 	}
-	return "", Missing
+	return fallbackPath, fallbackState
+}
+
+// ValidSymlinkTo reports whether path is a symbolic link whose resolved target
+// is in allowedTargets and holds the exact files matching hash. It never writes to disk.
+func ValidSymlinkTo(path, hash string, allowedTargets []string) bool {
+	if len(allowedTargets) == 0 {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return false
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil || !slices.Contains(allowedTargets, target) {
+		return false
+	}
+	st, err := Compare(target, hash)
+	return err == nil && st == Same
 }
 
 // maxFound limits the bytes of all skills that Find reads. Tests lower it.

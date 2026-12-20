@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -933,5 +934,74 @@ func TestInstalledPersonalSymlinksAndUnselectedAgents(t *testing.T) {
 	m.startShareFocused()
 	if m.modal.kind != modalNone {
 		t.Fatalf("Share modal opened for broken symlink skill, want none")
+	}
+	if !strings.Contains(m.status, "link or conflicting entry") {
+		t.Errorf("Share status for broken symlink = %q, want link/conflict message", m.status)
+	}
+
+	// Sharing a valid symlinked personal skill to a new agent keeps the symlinked agent ✓ (not ! link).
+	customDir := filepath.Join(home, ".custom", "skills")
+	customAgent := agents.Agent{Name: "Custom", Command: "custom:one", ConfigDir: customDir, Folders: []string{customDir}, Custom: true}
+	m.allAgents = append(m.allAgents, customAgent)
+	m.savedAgents = []string{"codex", "claude", "custom:one"}
+	m.refreshInstalledTab()
+	m.installedCursor = 0
+	m.startShareFocused()
+	if m.modal.kind != modalShareConfirm {
+		t.Fatalf("expected share modal for missing custom agent, got %v (%s)", m.modal.kind, m.status)
+	}
+	m.confirmShare()
+	managedView := m.View().Content
+	if !strings.Contains(managedView, "Claude Code ✓") || strings.Contains(managedView, "Claude Code ! link") {
+		t.Errorf("after Share, symlinked Claude Code should stay ✓:\n%s", managedView)
+	}
+	if !strings.Contains(managedView, "3/3") {
+		t.Errorf("after Share, health should be 3/3:\n%s", managedView)
+	}
+}
+
+func TestManagedHiddenUnselectedLinkDoesNotAffectHealth(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"claude"})
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := makeTempSkill(t, "solo", "solo", "Solo skill.", nil)
+	if err := skills.Install(s, claudeDir); err != nil {
+		t.Fatal(err)
+	}
+	claudeReal, _ := filepath.EvalSymlinks(filepath.Join(claudeDir, "solo"))
+	// Broken link in unselected Codex folder must not taint Claude's health label.
+	if err := os.Symlink(filepath.Join(home, "nowhere"), filepath.Join(sharedDir, "solo")); err != nil {
+		t.Fatal(err)
+	}
+
+	st := store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "solo",
+				Source: "owner/solo",
+				Hash:   s.Hash,
+				Agents: []string{"claude"},
+				Owned:  []string{claudeReal},
+			},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"claude"}},
+		ConfigFound: true,
+		State:       st,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	if got := m.installedItems[0].Health; got != "1/1" {
+		t.Errorf("Health = %q, want 1/1 (hidden unselected link should not taint label)", got)
 	}
 }

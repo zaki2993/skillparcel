@@ -596,4 +596,36 @@ func TestPersonalStatus(t *testing.T) {
 	if p, st := PersonalStatus(claudeAgent, group); st != Changed || p != linkPath {
 		t.Fatalf("conflicting dir = (%q, %v), want (%q, Changed)", p, st, linkPath)
 	}
+
+	// Multi-folder agent: valid symlink in second folder wins over stray link in first.
+	second := filepath.Join(root, "second")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validSecond := filepath.Join(second, "demo")
+	if err := os.Symlink(skillDir, validSecond); err != nil {
+		t.Fatal(err)
+	}
+	multiAgent := agents.Agent{Name: "Multi", Command: "multi", Folders: []string{claude, second}}
+	if p, st := PersonalStatus(multiAgent, group); st != Same || p != validSecond {
+		t.Fatalf("multi-folder = (%q, %v), want (%q, Same)", p, st, validSecond)
+	}
+
+	// ValidSymlinkTo checks allowedTargets and hash.
+	s, err := Read(skillDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ValidSymlinkTo(validSecond, s.Hash, []string{realSkill}) {
+		t.Error("ValidSymlinkTo returned false for matching allowed symlink")
+	}
+	if ValidSymlinkTo(validSecond, s.Hash, []string{other}) {
+		t.Error("ValidSymlinkTo returned true for disallowed target")
+	}
+	if ValidSymlinkTo(skillDir, s.Hash, []string{realSkill}) {
+		t.Error("ValidSymlinkTo returned true for real directory")
+	}
+	if ValidSymlinkTo(validSecond, strings.Repeat("0", len(s.Hash)), []string{realSkill}) {
+		t.Error("ValidSymlinkTo returned true for mismatched hash")
+	}
 }

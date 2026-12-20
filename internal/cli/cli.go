@@ -243,12 +243,22 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		managedNames[strings.ToLower(r.Name)] = true
+		var allowedLinkTargets []string
 		for _, p := range r.Owned {
 			if p == "" {
 				continue
 			}
 			managedReals[p] = true
-			managedReals[agents.ResolvePath(p)] = true
+			real := agents.ResolvePath(p)
+			managedReals[real] = true
+			if real != "" && !slices.Contains(allowedLinkTargets, real) {
+				allowedLinkTargets = append(allowedLinkTargets, real)
+			}
+		}
+		for _, f := range found {
+			if f.Skill != nil && strings.EqualFold(f.Skill.Name, r.Name) && f.Real != "" && !slices.Contains(allowedLinkTargets, f.Real) {
+				allowedLinkTargets = append(allowedLinkTargets, f.Real)
+			}
 		}
 
 		lines := []string{r.Name + " (managed)"}
@@ -266,18 +276,22 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			selected := slices.Contains(cfg.Agents, a.Command)
 			assigned := slices.Contains(r.Agents, a.Command)
 			dest := resolveManagedAgentPath(a, all, r)
+			owned := slices.Contains(r.Owned, dest) || slices.Contains(r.Owned, agents.ResolvePath(dest))
 			st, cmpErr := skills.Compare(dest, r.Hash)
 			if st != skills.Missing {
 				managedReals[agents.ResolvePath(dest)] = true
 			}
-			if len(cfg.Agents) > 0 || len(r.Agents) > 0 {
+			if len(cfg.Agents) > 0 {
 				if !selected && !assigned {
 					continue
 				}
-			} else if st == skills.Missing {
+			} else if !assigned && st == skills.Missing {
 				continue
 			}
 			status := formatDiskStatus(st, cmpErr)
+			if st == skills.Link && !owned && skills.ValidSymlinkTo(dest, r.Hash, allowedLinkTargets) {
+				status = "✓"
+			}
 			lines = append(lines, fmt.Sprintf("  %s  %s  %s", a.Name, status, shortPath(home, dest)))
 		}
 		items = append(items, listItem{name: r.Name, lines: lines})
