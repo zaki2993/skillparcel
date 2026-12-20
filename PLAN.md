@@ -117,10 +117,10 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ### Phase 7: Agents tab clarity and UX polish
 
-- [ ] Show each agent's skills folder path inline on the row (when width allows) alongside clear, non-confusing badges (`● found`, `◐ folder only`, `○ not found`, `◆ custom`) and a summary header explaining what checked agents do (`Selected agents receive skills you install`).
-- [ ] Show live per-agent skill counts and make shared-folder relationships obvious at a glance (e.g. which agents read `~/.agents/skills` together).
-- [ ] Track unsaved changes in the Agents tab with a clear unsaved banner (`Unsaved changes — press Enter to save, Esc to discard`), `Esc` revert support, and clear tab-switch feedback so toggles never feel silently lost.
-- [ ] Support editing custom agents (`e`) in addition to adding (`a`) and deleting (`d`), matching `README.md`, with safe validation and confirmation before deleting a custom agent.
+- [x] Show each agent's skills folder path inline on the row (when width allows) alongside clear, non-confusing badges (`● found`, `◐ folder only`, `○ not found`, `◆ custom`) and a summary header explaining what checked agents do (`Selected agents receive skills you install`).
+- [x] Show live per-agent skill counts and make shared-folder relationships obvious at a glance (e.g. which agents read `~/.agents/skills` together).
+- [x] Track unsaved changes in the Agents tab with a clear unsaved banner (`Unsaved changes — press Enter to save, Esc to discard`), `Esc` revert support, and clear tab-switch feedback so toggles never feel silently lost.
+- [x] Support editing custom agents (`e`) in addition to adding (`a`) and deleting (`d`), matching `README.md`, with safe validation and confirmation before deleting a custom agent.
 
 **Try it.** Open Agents (`3`), immediately see each agent's folder path, shared readers, and skill count on the list, toggle an agent and see the unsaved banner (test `Esc` to discard and `Enter` to save), and add, edit, and delete a custom agent folder.
 

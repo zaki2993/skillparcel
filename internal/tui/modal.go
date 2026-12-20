@@ -44,7 +44,8 @@ type modalState struct {
 	syncIDs    []string
 	syncNames  []string
 	syncNote   string // Optional repointed-folder notice preserved through sync modal close.
-	syncChoice int    // 0 = Yes (default), 1 = No
+	syncWarn   bool
+	syncChoice int // 0 = Yes (default), 1 = No
 
 	// Install loading modal state.
 	loadingSeq   int
@@ -124,12 +125,13 @@ func (m *Model) openDeleteCustomModal(a agents.Agent) {
 	}
 }
 
-func (m *Model) openSyncModal(ids, names []string, note string) {
+func (m *Model) openSyncModal(ids, names []string, note string, warn bool) {
 	m.modal = modalState{
 		kind:       modalSyncSkills,
 		syncIDs:    ids,
 		syncNames:  names,
 		syncNote:   note,
+		syncWarn:   warn,
 		syncChoice: 0,
 	}
 }
@@ -265,13 +267,17 @@ func (m Model) updateSyncModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.ForceQ):
 		return m, tea.Quit
 	case key.Matches(km, m.keys.Cancel):
-		note := m.modal.syncNote
+		note, warn := m.modal.syncNote, m.modal.syncWarn
 		m.closeModal()
 		tone := statusToneOk
-		if strings.Contains(note, "repair") {
+		base := "✓ Saved agents. Existing skills unchanged."
+		if note != "" {
+			base = "✓ Saved."
+		}
+		if warn {
 			tone = statusToneWarn
 		}
-		m.setStatus(appendNote("✓ Saved agents. Existing skills unchanged.", note), tone)
+		m.setStatus(appendNote(base, note), tone)
 		return m, nil
 	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
 		if m.modal.syncChoice == 0 {
@@ -284,13 +290,17 @@ func (m Model) updateSyncModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.modal.syncChoice == 0 {
 			m.applySyncToExistingSkills()
 		} else {
-			note := m.modal.syncNote
+			note, warn := m.modal.syncNote, m.modal.syncWarn
 			m.closeModal()
 			tone := statusToneOk
-			if strings.Contains(note, "repair") {
+			base := "✓ Saved agents. Existing skills unchanged."
+			if note != "" {
+				base = "✓ Saved."
+			}
+			if warn {
 				tone = statusToneWarn
 			}
-			m.setStatus(appendNote("✓ Saved agents. Existing skills unchanged.", note), tone)
+			m.setStatus(appendNote(base, note), tone)
 		}
 		return m, nil
 	}

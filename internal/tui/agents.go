@@ -40,10 +40,12 @@ func (m *Model) disarmQuit() {
 
 func (m Model) quitGuardMsg() string {
 	switch {
-	case m.firstRun:
-		return quitGuardPrefix + ", Enter in Agents to save, or Esc to reset."
+	case m.tab == TabAgents && m.firstRun:
+		return quitGuardPrefix + ", Enter to save, or Esc to reset."
 	case m.tab == TabAgents:
 		return quitGuardPrefix + ", Enter to save, or Esc to discard."
+	case m.firstRun:
+		return quitGuardPrefix + ", or open Agents (3) to save or reset."
 	default:
 		return quitGuardPrefix + ", or open Agents (3) to save or discard."
 	}
@@ -456,13 +458,19 @@ func (m *Model) saveAgents() {
 	if len(repointed) > 0 {
 		joined := strings.Join(repointed, ", ")
 		if repointedHasSkills {
-			repointedNote = fmt.Sprintf("Old files for %s stay in place; open Installed (2) to repair.", joined)
+			repointedNote = fmt.Sprintf("Old files for %s stay; press 2 to repair.", joined)
 		} else {
-			repointedNote = fmt.Sprintf("Existing files for %s stay in the old folder.", joined)
+			repointedNote = fmt.Sprintf("Old files for %s stay in old folder.", joined)
 		}
 	}
 	if len(newlyAdded) > 0 && len(m.state.Skills) > 0 {
-		m.openSyncModal(newlyAdded, resolveAgentNames(m.allAgents, newlyAdded), repointedNote)
+		syncNote := repointedNote
+		if repointedHasSkills {
+			syncNote = "Old files stay; press 2 to repair."
+		} else if len(repointed) > 0 {
+			syncNote = "Old files stay in old folder."
+		}
+		m.openSyncModal(newlyAdded, resolveAgentNames(m.allAgents, newlyAdded), syncNote, repointedHasSkills)
 		return
 	}
 	if repointedNote != "" {
@@ -478,6 +486,11 @@ func (m *Model) saveAgents() {
 
 func (m *Model) applySyncToExistingSkills() {
 	note := m.modal.syncNote
+	warn := m.modal.syncWarn
+	tone := statusToneOk
+	if warn {
+		tone = statusToneWarn
+	}
 	next := cloneState(m.state)
 	if m.statePath != "" {
 		fresh, err := store.LoadState(m.statePath)
@@ -488,7 +501,7 @@ func (m *Model) applySyncToExistingSkills() {
 		if len(fresh.Skills) == 0 {
 			m.state = fresh
 			m.closeModal()
-			m.setStatus(appendNote("✓ Saved agents. No saved skills remain.", note), statusToneOk)
+			m.setStatus(appendNote("✓ Saved agents. No saved skills remain.", note), tone)
 			return
 		}
 		next = fresh
@@ -512,12 +525,8 @@ func (m *Model) applySyncToExistingSkills() {
 	skillCount := len(next.Skills)
 	m.closeModal()
 	msg := fmt.Sprintf("✓ Saved agents and marked %d %s for sync.", skillCount, pluralize(skillCount, "skill", "skills"))
-	tone := statusToneOk
 	if note != "" {
-		msg = appendNote(msg, note)
-		if strings.Contains(note, "repair") {
-			tone = statusToneWarn
-		}
+		msg = appendNote(fmt.Sprintf("✓ Saved; synced %d %s.", skillCount, pluralize(skillCount, "skill", "skills")), note)
 	}
 	m.setStatus(msg, tone)
 }

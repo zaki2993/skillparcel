@@ -524,7 +524,7 @@ func TestAgentsAndModalsLayoutBounds(t *testing.T) {
 			LookPath:    lookPath,
 			InitialTab:  TabAgents,
 		})
-		syncM.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
+		syncM.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
 		assertViewBounds(t, "modal-sync", syncM, sz.w, sz.h)
 
 		// 4. Delete custom confirmation modal.
@@ -870,7 +870,7 @@ func TestSyncModalSkipsWriteWhenStateDeletedConcurrently(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
 
 	if err := os.Remove(statePath); err != nil {
 		t.Fatal(err)
@@ -918,7 +918,7 @@ func TestSyncModalKeepsModalOpenOnReadError(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 	if m.modal.kind != modalSyncSkills {
 		t.Fatal("sync modal should stay open when state load fails")
@@ -947,7 +947,7 @@ func TestSyncModalButtonsVisibleAt40x12AndSingleRowAt80x24(t *testing.T) {
 		LookPath:    lookPath,
 		InitialTab:  TabAgents,
 	})
-	m.openSyncModal([]string{"pi", "opencode", "agy"}, []string{"Pi", "OpenCode", "Antigravity CLI"}, "")
+	m.openSyncModal([]string{"pi", "opencode", "agy"}, []string{"Pi", "OpenCode", "Antigravity CLI"}, "", false)
 
 	assertViewBounds(t, "sync-40x12", m, 40, 12)
 	m40, _ := updateModel(m, tea.WindowSizeMsg{Width: 40, Height: 12})
@@ -1318,7 +1318,7 @@ func TestAgentsQuitGuardAndFooterHints(t *testing.T) {
 	}
 
 	// A key handled by an open modal also disarms quitArmed.
-	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "")
+	m.openSyncModal([]string{"pi"}, []string{"Pi"}, "", false)
 	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
 	if m.quitArmed {
 		t.Fatal("modal Esc should disarm quitArmed")
@@ -1429,12 +1429,12 @@ func TestRepointedCustomAgentSaveWarnsOldFilesStay(t *testing.T) {
 	m.modal.folderInput.SetValue(newFolder)
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
-	if !strings.Contains(m.status, "Old files for Cursor stay in place") || !strings.Contains(m.status, "repair") {
+	if !strings.Contains(m.status, "Old files for Cursor stay") || !strings.Contains(m.status, "repair") {
 		t.Errorf("status = %q, want repointed old-files warning with repair hint", m.status)
 	}
 
 	// Combined save: repoint custom agent AND add Pi with saved skills present.
-	// Closing the sync modal must preserve the repointed-folder warning.
+	// Closing the sync modal (Esc / Yes) must preserve the warning and fit in 80 columns.
 	anotherFolder := filepath.Join(home, ".cursor-third", "skills")
 	m.agentCursor = len(m.allAgents) - 1
 	m, _ = updateModel(m, keyPress('e', "e", 0))
@@ -1447,7 +1447,30 @@ func TestRepointedCustomAgentSaveWarnsOldFilesStay(t *testing.T) {
 		t.Fatalf("expected sync modal on combined save, got %v", m.modal.kind)
 	}
 	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
-	if !strings.Contains(m.status, "Old files for Cursor stay in place") {
-		t.Errorf("combined save lost repoint warning after sync Esc: %q", m.status)
+	if !strings.Contains(m.status, "press 2 to repair") || m.statusTone != statusToneWarn {
+		t.Errorf("combined save lost repoint warning after sync Esc: %q (tone=%v)", m.status, m.statusTone)
+	}
+	if line := m.renderStatusLine(78); lipgloss.Width(line) > 78 || !strings.Contains(line, "press 2 to repair") {
+		t.Errorf("rendered 80-col status truncated repair hint: %q", line)
+	}
+
+	// Combined save with Yes on sync modal must also fit 80 columns and keep warn tone.
+	fourthFolder := filepath.Join(home, ".cursor-fourth", "skills")
+	m.agentCursor = len(m.allAgents) - 1
+	m, _ = updateModel(m, keyPress('e', "e", 0))
+	m.modal.folderInput.SetValue(fourthFolder)
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m.agentCursor = 3 // OpenCode
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.modal.kind != modalSyncSkills {
+		t.Fatalf("expected sync modal on second combined save, got %v", m.modal.kind)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if !strings.Contains(m.status, "press 2 to repair") || m.statusTone != statusToneWarn {
+		t.Errorf("combined save lost repoint warning after sync Yes: %q (tone=%v)", m.status, m.statusTone)
+	}
+	if line := m.renderStatusLine(78); !strings.Contains(line, "press 2 to repair") {
+		t.Errorf("rendered 80-col Yes status truncated repair hint: %q", line)
 	}
 }
