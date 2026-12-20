@@ -17,8 +17,9 @@ import (
 const syncHelpText = `Usage:
   skillparcel sync [flags]
 
-Repair missing copies of managed skills for your configured and assigned agents
-using a valid local approved copy (cache or existing agent folder).
+Repair missing copies of managed skills for the agents assigned to each skill
+(or your configured agents if none are recorded), using a valid local approved
+copy (cache or existing agent folder).
 
 Flags:
   -y, --yes    Confirm and repair without prompting.

@@ -440,6 +440,7 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 					continue
 				}
 				rec.Owned = nil
+				rec.Agents = nil
 				rec.Results = nil
 			}
 		} else {
@@ -454,6 +455,7 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		rec.Results = resultsCopy
 
 		skillCreated := 0
+		skillPresent := 0
 		for _, t := range entry.Targets {
 			dest := filepath.Join(t.Folder, s.Name)
 			st, reason := skills.Check(s, t.Folder)
@@ -486,6 +488,7 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 					}
 				}
 			case skills.Present:
+				skillPresent++
 				presentTotal++
 				for _, a := range t.Agents {
 					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
@@ -520,6 +523,8 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 				fresh.Skills = append(fresh.Skills, rec)
 			}
 			stateChanged = true
+		} else if hadExisting && origHash == s.Hash && skillPresent > 0 {
+			cacheApprovedCopy(cacheDir, s)
 		}
 	}
 
