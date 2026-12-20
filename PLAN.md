@@ -1,203 +1,126 @@
-# Skillparcel
+# Skillparcel v2 Plan
 
-Choose your agents once. Find skills by task, category, GitHub link, or local folder. Approve one install across your agents.
+Choose your coding agents once. Browse 1,000+ top skills by category and GitHub stars, search unlisted skills live, and install across all your agents with clear path proof.
 
-**Start here.** Read [AGENTS.md](AGENTS.md). Start with the first incomplete phase the maintainer authorizes.
-Each phase delivers one result you can try. Tick its boxes only after its tests and three council rounds pass.
+Read [AGENTS.md](AGENTS.md) before starting a phase. Keep the tested core engine (`internal/agents`, `internal/skills`, `internal/github`, `internal/store`) and rebuild the catalog, search, and TUI cleanly from scratch.
 
-## First use
+## Product goals
 
-1. Run `skillparcel`. Confirm the detected agents or select them by hand.
-2. Choose Frontend, Backend, or both. You can also describe a task, paste a link, or import skills.
-3. Read why each recommendation fits. Press Space to select several skills. Press Enter to preview.
-4. Check the source, files, and affected agents. Confirm once or cancel.
-5. Check each agent's result. The next install uses your saved choices.
-
-The first release manages personal skills on the local computer. It leaves project folders alone.
-The catalog comes with the CLI. No skill installs by default.
-
-## Commands
-
-| Command | Result |
-| --- | --- |
-| `skillparcel` | Open setup on first use, then the main menu. |
-| `skillparcel agents` | Select agents or change the saved set. |
-| `skillparcel add` | Browse categories or enter a task. |
-| `skillparcel add react forms` | Search the catalog by task. |
-| `skillparcel add owner/repo` | Select skills from a public GitHub repository. Also accept its HTTPS URL. |
-| `skillparcel add ./my-skill` | Preview and install a local skill folder. |
-| `skillparcel import` | Select personal skills that already exist. Preserve the originals. |
-| `skillparcel list` | Show each skill once and its status for each agent. |
-| `skillparcel remove` | Select skills and preview which copies will go. |
-| `skillparcel sync` | Preview and repair absent copies at the approved version. |
-| `skillparcel --help` or `--version` | Print help or the version without setup. |
-
-Treat explicit paths as local sources. Treat GitHub URLs and exact `owner/repo` pairs as repositories. Search other text as a task.
-If a source fails, explain the error. Never substitute a different skill.
+1. **Setup agents first, edit anytime.** Pick your coding agents on first launch (Codex, Claude Code, Pi, OpenCode, Antigravity CLI, or custom agent folders). Add, remove, or edit agents later from the Agents tab.
+2. **Built-in index of 500 to 1,000+ top skills.** Ship a rich, fast offline index with each skill's name, GitHub stars, GitHub link, simple `SKILL.md` description, install count, and category tags. Refresh it automatically via GitHub Actions.
+3. **Browse by category and search beyond the list.** Toggle categories like Frontend or Backend, sort by GitHub stars or installs, filter by keyword without knowing exact skill names, and search `skills.sh` live for unlisted skills or paste any `owner/repo` link.
+4. **Modern, uncluttered TUI.** Drop `huh` inline prompts completely. Use one cohesive Bubble Tea v2 + Lip Gloss v2 full-screen interface with framed panes, muted colors, clear `[x]`/`[ ]` toggles, and Enter to confirm installs.
+5. **Visible install proof.** Show your active agents in the header. Show each agent's install status and exact destination path right in the skill details after every install, share, repair, or removal.
 
 ## Technology
 
 | Area | Decision |
 | --- | --- |
-| Language | [Go 1.26](https://go.dev/doc/go1.26) minimum. Use one Go module and one executable named `skillparcel`. |
-| Commands | Use the Go standard library and `flag.FlagSet`. Keep command dispatch in one place. |
-| Terminal | Use [Huh v2](https://pkg.go.dev/charm.land/huh/v2) for lists, prompts, and confirmation. Use plain text for reports. |
-| Skill metadata | Use [go.yaml.in/yaml/v4](https://pkg.go.dev/go.yaml.in/yaml/v4) for the YAML header in `SKILL.md`. Preserve the original files. |
-| Local data | Use `encoding/json`, `os`, `path/filepath`, and SHA-256. No database or background service. |
-| GitHub | Use `net/http`, the [commit API](https://docs.github.com/en/rest/commits/commits#get-a-commit), and [ZIP archives](https://docs.github.com/en/rest/repos/contents#download-a-repository-archive-zip) via `archive/zip`. |
-| Catalog | Bundle reviewed JSON with `go:embed`. Search locally. No account, AI API, or telemetry. |
-| Tests | Use Go's `testing`, `t.TempDir()`, `httptest`, and small fixtures. Keep automated tests offline. |
-| Delivery | Use GitHub Actions for checks and GitHub Releases for binaries and SHA-256 checksums. |
+| Language | Go 1.26, single binary `skillparcel`. |
+| TUI | Bubble Tea v2, Bubbles v2, and Lip Gloss v2. Remove `charm.land/huh/v2`. |
+| Skill metadata | `go.yaml.in/yaml/v4` for `SKILL.md` frontmatter. |
+| Core engine | Keep existing tested `internal/agents`, `internal/skills`, `internal/github`, `internal/store`. |
+| Built-in catalog | Automated builder pulls top 500–1,000+ skills from `skills.sh` leaderboard + GitHub API (stars, links, `SKILL.md` descriptions), compressed via `go:embed` (`catalog.json.gz`). |
+| Live search | Public `skills.sh/api/search` for unlisted skills + direct GitHub `owner/repo` and local folder installs. |
+| Tests | Offline unit and TUI model tests with `testing`, `t.TempDir()`, `httptest`, plus real-PTY verification. |
 
-Ask before adding Huh in phase 3 or YAML in phase 4. Pin approved versions in `go.mod` and commit `go.sum`.
-Use the standard library for the rest. Support Linux and macOS on amd64 and arm64 first.
-Use the MIT license for Skillparcel. The maintainer approved it on 2026-12-17. Each upstream skill retains its own license.
+No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ## Code layout
 
-Create each package only when its phase needs it.
+| Location | Role | Status |
+| --- | --- | --- |
+| `cmd/skillparcel` | Entry point and exit codes. | Keep |
+| `cmd/build-catalog` | Fetch `skills.sh` leaderboard + GitHub metadata and build `catalog.json.gz`. | New |
+| `internal/agents` | Detect built-in agents, resolve shared/symlinked folders, support custom agents. | Keep + extend |
+| `internal/skills` | Validate `SKILL.md`, stage atomic copies, enforce path/symlink safety. | Keep |
+| `internal/github` | Resolve commits, fetch repo metadata/stars, download ZIP archives safely. | Keep + extend |
+| `internal/store` | Atomic JSON persistence for `config.json` and `state.json`. | Keep + extend |
+| `internal/catalog` | Load embedded `catalog.json.gz`, category filter, keyword match, star/install sort. | Rewrite |
+| `internal/registry` | Live `skills.sh` search client and on-demand metadata lookup. | Rewrite |
+| `internal/tui` | Modular Bubble Tea v2 TUI (`app.go`, `theme.go`, `discover.go`, `installed.go`, `agents.go`, `modal.go`, `keys.go`). | New |
+| `internal/cli` | Thin command router and non-interactive subcommands (`add`, `list`, `remove`, `sync`, `agents`). | Rewrite |
 
-| Location | Responsibility |
+## Commands
+
+| Command | Behavior |
 | --- | --- |
-| `cmd/skillparcel` | Start the CLI and return its exit code. |
-| `internal/cli` | Parse commands, display menus, and collect approval. |
-| `internal/agents` | Detect agents and resolve which folders each can read. |
-| `internal/skills` | Discover and validate skills. Plan changes, apply them, and report results. |
-| `internal/store` | Save preferences, approved versions, and records of files the CLI owns. |
-| `internal/github` | Resolve public sources to commits and fetch archives. |
-| `internal/catalog` | Embed catalog entries, match tasks, and sort results. |
+| `skillparcel` | Launch the full-screen TUI (opens Agents setup on first run, Discover after). |
+| `skillparcel agents` | Print configured agents and folders, or open the Agents tab in a terminal. |
+| `skillparcel add <source>` | Install from `owner/repo`, GitHub URL, or local path. |
+| `skillparcel list` | Print installed and pre-existing skills with per-agent status (works without a TTY). |
+| `skillparcel remove <name>` | Remove managed copies of a skill after confirmation. |
+| `skillparcel sync` | Repair missing copies for configured agents. |
+| `skillparcel --help` / `--version` | Print help or version without creating user files. |
 
-All sources use the same install path. Inspect the skill, calculate changes, show the preview, then apply only approved changes.
-Menus and direct commands call the same functions. Keep terminal prompts out of file operations.
+## Safety and ownership rules
 
-## Files and ownership
-
-- Use the OS user config folder for `skillparcel/config.json` and `skillparcel/state.json`. Save preferences separately from install records.
-- Keep approved copies under the OS user cache folder in `skillparcel/<sha256>/`. Cache loss must never erase install records.
-- Track source, skill path, revision, content hash, intended agents, and owned destinations. Record successful and failed destinations separately.
-- Use real copies. Reuse a shared destination once. Warn about other agents that may read it. Offer skip or cancel.
-- Verify the full folder before a write or removal. Reject unsafe paths and links. Never run skill scripts.
-- Stage each copy beside its destination. Recheck conflicts before the final move. Preserve prior files if a copy fails.
-- Keep originals, unrelated files, and local edits intact. Skip and explain same-name conflicts. Never claim ownership of an existing copy.
-- If the cache is empty, verify the original source against the approved hash. Report any mismatch or unavailable source.
-- Show the source and affected agents before any install, repair, or removal. Cancel without changes to the skills or saved set.
+- Keep user preferences in `config.json`, install records in `state.json`, and cached copies in the OS cache directory.
+- Use real copies with atomic staging. Never execute skill scripts. Reject symlinks or paths escaping the skill folder.
+- Never overwrite or delete unmanaged skills or locally edited files. Skip conflicts and state the exact path and reason.
+- Install, Share, and Repair confirmations default to confirm. Remove confirmations default to Cancel.
+- Always test with an isolated `HOME` so real personal skills stay untouched.
 
 ## Phases
 
-### 1. CLI foundation
+### Phase 1: Cleanup and v2 foundation
 
-- [x] Use the public repository path as the Go module name when known. Otherwise start with `skillparcel`.
-- [x] Create the entry point, help, version, and first command tests. Show only commands that work.
-- [x] Add a GitHub Actions workflow for the checks under [Verification](#verification). Run it on Linux and macOS.
+- [x] Close legacy `phase-14-my-skills` work and start clean from `main`.
+- [x] Delete the legacy `huh` prompt layer in `internal/cli` and the old 15-entry `internal/catalog`, and remove `charm.land/huh/v2` from `go.mod`.
+- [x] Keep and verify all tests in `internal/agents`, `internal/skills`, `internal/github`, and `internal/store`.
+- [x] Create the clean `internal/tui` shell (`app.go`, `theme.go`, `keys.go`) with header bar, 3 tabs (`Discover`, `Installed`, `Agents`), muted Lip Gloss theme, and bottom keybar, plus a thin `internal/cli` command router.
 
-**Try it.** Run `go run ./cmd/skillparcel --help`. Verify that help works offline and creates no user files.
+**Try it.** Run `skillparcel` in an isolated home. Switch tabs with `1`/`2`/`3` and `Tab`, resize between 80 and 140 columns, and quit cleanly with `q`.
 
-### 2. Agent detection
+### Phase 2: 1,000-skill catalog pipeline and live search
 
-- [x] Add a read-only `agents` view. Record each agent's executable, personal folder, shared folders, and reload rules.
-- [x] Check the docs for [Codex](https://learn.chatgpt.com/docs/build-skills), [Claude Code](https://code.claude.com/docs/en/skills), [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md), [OpenCode](https://opencode.ai/docs/skills/), and [Antigravity CLI](https://antigravity.google/docs/skills/).
-- [x] Prefer private folders when possible. Distinguish an unknown agent state from an absent agent.
+- [ ] Build `cmd/build-catalog` to pull the top 500–1,000+ skills from `skills.sh/api/skills/all-time/{page}` plus official repositories (`anthropics/skills`, `vercel-labs/agent-skills`, `supabase/agent-skills`).
+- [ ] Enrich each entry with GitHub repo stars, exact GitHub URL, plain description from `SKILL.md`, install count, and deterministic categories (`Frontend`, `Backend`, `Testing`, `DevOps`, `Design`, `Security`, `AI`, `Docs`, `General`).
+- [ ] Generate and embed compressed `internal/catalog/catalog.json.gz` (fast offline load) and add a scheduled GitHub Actions workflow to refresh it cleanly.
+- [ ] Implement `internal/catalog` filtering (category + keyword + sort by Stars / Installs / Name) and `internal/registry` live `skills.sh/api/search` client with on-demand GitHub star and `SKILL.md` description lookup.
 
-**Try it.** Simulate Codex and Pi with a shared folder. Show one destination. Identify any other agents that may read it.
+**Try it.** Load the catalog offline in unit tests (verify >= 500 valid entries with stars, links, descriptions, and categories) and run a live query for an unlisted skill.
 
-### 3. Agent preferences
+### Phase 3: First-run setup and editable Agents tab
 
-- [x] Add first use, manual selection, saved defaults, and the main menu. Let users change their choices through `agents`.
-- [x] Show the selected agents on the next visit. Deselect an agent without deletion.
+- [ ] Extend `internal/store` and `internal/agents` to support built-in agents plus user-defined custom agents (name + skills folder path).
+- [ ] Build the first-run setup flow inside `internal/tui/agents.go`: detect installed agents, toggle with Space, save with Enter, and jump straight into Discover.
+- [ ] Build the Agents tab for later edits: add/remove built-in agents, add/delete custom agents, view exact destination folders, and prompt to sync existing skills when a new agent is added.
 
-**Try it.** Choose two agents. Restart the CLI. Cancel a change and verify that both choices remain.
+**Try it.** Launch in an empty home, pick 2 agents, restart, open Agents (`3`), add a 3rd agent and a custom folder, and verify `config.json` persists cleanly.
 
-### 4. Local install
+### Phase 4: Discover tab with categories, star sort, and live search
 
-- [x] Accept a local folder. Check the [Agent Skills specification](https://agentskills.io/specification). Preview the files, scripts, assets, and destinations.
-- [x] Install the approved version. Save the results per agent. Skip conflicts and explain the reason.
+- [ ] Build `internal/tui/discover.go` with category chips (`All`, `Frontend`, `Backend`, `Testing`, `DevOps`, `Design`, `Security`, `AI`, `Docs`), always-visible search input, and one-key sort toggle (`Stars`, `Installs`, `Name`).
+- [ ] Show clean aligned rows: `[x]`/`[ ]` toggle, skill name, category badge, `★` star count, and `✓` installed badge.
+- [ ] Build the right-hand detail card: full description, clickable OSC-8 GitHub link, repo + install count, and live per-agent status for the focused skill.
+- [ ] Wire debounced live `skills.sh` search results below catalog matches (plus direct `owner/repo` and GitHub URL lookup) so users can find and inspect any unlisted skill seamlessly.
 
-**Try it.** Install one skill twice for two agents. Verify one copy per destination. Test cancellation, conflicting names, and a link outside the folder.
+**Try it.** Toggle `Frontend`, sort by stars, filter by `react`, then type an unlisted keyword and watch live `skills.sh` results appear with descriptions and links.
 
-### 5. List and remove
+### Phase 5: Install flow, Installed tab, and per-agent proof
 
-- [x] Show each agent's access, local edits, conflicts, and any reload step. Label uncertain results.
-- [x] Preview who loses access. Remove the skill from the saved set and delete only unchanged copies that Skillparcel owns.
+- [ ] Wire Space multi-select and Enter install from Discover (bundled catalog, live `skills.sh`, or GitHub repo) with a clean loading modal and an Install preview modal that defaults to Install.
+- [ ] List exact destination folders per agent in the preview modal. After install, update row badges and show per-agent checkmarks and paths (`Codex ✓ ~/.agents/skills/...`) plus reload hints.
+- [ ] Build `internal/tui/installed.go` showing both Skillparcel-managed skills and pre-existing personal skills found in agent folders.
+- [ ] Support Share (copy an existing skill to remaining agents without claiming the original), Repair (restore missing managed copies), and Remove (delete only unchanged managed copies, defaulting to Cancel).
 
-**Try it.** Edit one copy. Remove the skill. Confirm that the edited file survives and the untouched managed copy disappears.
+**Try it.** Install 2 skills from Discover, verify files exist in every selected agent's folder, inspect per-agent paths in Installed (`2`), share a pre-existing skill, and remove 1 managed skill.
 
-### 6. Import existing skills
+### Phase 6: Direct CLI commands, polish, and release readiness
 
-- [x] Scan known personal folders. Let users select skills to share. Show both sources if versions differ.
-- [x] Record the approved version. Fill gaps without ownership of the original.
+- [ ] Implement clean non-interactive CLI subcommands (`add`, `list`, `remove`, `sync`, `agents`, `--help`, `--version`) sharing the same core logic and exit codes (`0` ok/cancel, `1` failure, `2` bad args).
+- [ ] Verify narrow terminals (80x24), light/dark themes, keyboard-only navigation, `TERM=dumb`, and Ctrl+C/SIGINT handling in a real PTY.
+- [ ] Update `README.md` with the new v2 quick start, screenshots/layout notes, and verify cross-platform builds (Linux and macOS, amd64 and arm64).
 
-**Try it.** Import a Claude Code skill into a second agent. Remove it through Skillparcel. Confirm that the original stays intact.
-
-### 7. GitHub install
-
-- [x] Resolve the repository to one commit. Find each `SKILL.md`. Show its folder and let users select several skills.
-- [x] Fetch the exact revision the user saw. Limit archive size and validate paths before extraction. Apply local install checks.
-
-**Try it.** Choose two of five skills. Simulate a new upstream commit after preview. Verify that only the two approved versions install.
-
-### 8. Curated catalog
-
-- [x] Start with five reviewed skills per category. Show purpose, source, license, repository stars, review date, and why each fits.
-- [x] Install the reviewed commit. Label other revisions as unreviewed. Mark skills the user already has.
-- [x] Refresh dated star counts through a scheduled GitHub Actions job. Propose changes by pull request. Keep prior values if GitHub fails.
-
-Review [Frontend Design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md) and [Supabase Postgres Best Practices](https://github.com/supabase/agent-skills/blob/main/skills/supabase-postgres-best-practices/SKILL.md) as first candidates.
-
-**Try it.** Browse both categories offline. Install a cached skill. Verify that a new upstream commit cannot replace the reviewed version.
-
-### 9. Search by task
-
-- [x] Match words against names, tags, sample tasks, and descriptions. Rank by task fit, then editorial order.
-- [x] Offer a separate sort by repository stars. If no skill fits, offer categories or a repository link.
-
-**Try it.** Search for "speed up Postgres queries" without a skill name. Verify useful results and a clear response to an unrelated query.
-
-### 10. Sync and recovery
-
-- [x] Offer all saved skills, a selection, or none when a user adds an agent. Remember the choice for repairs.
-- [x] Apply future installs to all selected agents. Repair only intended copies. Preserve local edits and skip copies an agent can already read.
-
-**Try it.** Add a third agent with a read-only folder. Restore access and retry. Verify that removed and skipped skills stay absent.
-
-### 11. Terminal experience
-
-- [x] Check all menus, shortcuts, narrow terminals, and plain text output. Support arrows, Space, Enter, and Escape.
-- [x] Keep help, version, and list usable without a terminal. Refuse changes if the CLI cannot ask for approval.
-- [x] Return 0 for success or user cancellation, 1 for a failed or partial operation, and 2 for invalid arguments.
-
-**Try it.** Complete a first install by keyboard. Cancel at each prompt. Confirm that errors name the affected agent and next action.
-
-### 12. Public release
-
-- [x] Confirm the public name, module path, and license. Add a quick start, contribution guide, and license file.
-- [x] Accept one catalog entry per pull request. Require a source, path, commit, license, tags, sample task, and recommendation.
-- [x] Check metadata, duplicates, and source links. Keep live link checks separate from unit tests. Require maintainer review of skill files and scripts.
-- [ ] Test a full session on all five agents. Publish the verified agent versions and operating systems. Label untested combinations.
-- [x] Build archives for each supported target. Verify checksums and test a clean install. Prepare a draft release for maintainer approval.
-
-**Try it.** Have a new user find a skill by task and install it for two agents. Add a third without another search.
-Confirm that each agent lists the skill once. Remove it and verify that unrelated files stay intact.
-
-### 13. Guided setup
-
-- [x] Guide the first run in 3 numbered steps: choose agents, choose what you build, and pick skills.
-- [x] Show each skill's purpose, reason, source, license, and stars beside the list, for the skill under the cursor.
-- [x] Add search, list, remove, and repair to the main menu, so that a user never needs a command name.
-- [x] Rename Databases to Backend. Add reviewed skills for APIs, auth, Node.js, Fastify, and Go.
-
-**Try it.** Run `skillparcel` in an empty home. Finish the 3 steps with only arrows, Space, and Enter.
-Open the main menu and list, remove, and repair the skills.
+**Try it.** Run `skillparcel list` without a TTY, run `skillparcel add owner/repo`, and complete a full fresh-user session inside an isolated PTY.
 
 ## Verification
 
-Run these checks from the repository root after phase 1 introduces Go files. Use the same checks in GitHub Actions on each pull request.
+Run these checks from the repository root before every review and pull request:
 
-1. Run `gofmt -l .`. Expect no file names.
-2. Run `go vet ./...` and `go test ./...`. Require both to pass.
-3. Run `go build ./...`. Try the phase example with an isolated home and temporary config and cache folders.
-4. Report actual results, skipped checks, and known limits. The orchestrator runs the [council procedure](AGENTS.md#council-procedure) separately.
-
-## After the first release
-
-Defer project lockfiles, update previews, and Windows support. Keep automatic updates off.
-A shared lockfile can record exact skill revisions later. Keep each person's agent choices and local paths private.
+1. `gofmt -l .` (must print nothing)
+2. `go vet ./...`
+3. `go test -race -count=1 ./...`
+4. `go build ./...`
+5. Real-terminal check in an isolated `HOME` covering the phase's "Try it" scenario.

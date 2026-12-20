@@ -3,9 +3,22 @@ package cli
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zaki2993/skillparcel/internal/store"
 )
+
+func isolateEnv(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("TERM", "dumb")
+	return home
+}
 
 func TestRun(t *testing.T) {
 	tests := []struct {
@@ -15,26 +28,33 @@ func TestRun(t *testing.T) {
 		wantStdout string
 		wantStderr string
 	}{
-		{"no arguments", nil, 0, helpText, ""},
+		{"no arguments non-tty", nil, 0, helpText, ""},
 		{"long help", []string{"--help"}, 0, helpText, ""},
 		{"single dash help", []string{"-help"}, 0, helpText, ""},
 		{"short help", []string{"-h"}, 0, helpText, ""},
 		{"version", []string{"--version"}, 0, "skillparcel dev\n", ""},
 		{"help wins over version", []string{"--version", "--help"}, 0, helpText, ""},
-		{"version wins over a command", []string{"--version", "agents"}, 0, "skillparcel dev\n", ""},
-		{"help with extra word", []string{"--help", "add"}, 0, helpText, ""},
-		{"short help before unknown flag", []string{"-h", "--bogus"}, 0, helpText, ""},
+		{"version wins over command", []string{"--version", "agents"}, 0, "skillparcel dev\n", ""},
+		{"agents help", []string{"agents", "--help"}, 0, agentsHelpText, ""},
+		{"list help", []string{"list", "-h"}, 0, listHelpText, ""},
 		{"unknown flag", []string{"--bogus"}, 2, "", "flag provided but not defined: -bogus"},
 		{"unknown command", []string{"upgrade"}, 2, "", `unknown command "upgrade"`},
-		{"agents with an argument", []string{"agents", "x"}, 2, "", `agents takes no arguments, got "x"`},
-		{"import with an argument", []string{"import", "x"}, 2, "", `import takes no arguments, got "x"`},
-		{"list with an argument", []string{"list", "x"}, 2, "", `list takes no arguments, got "x"`},
-		{"sync with an argument", []string{"sync", "x"}, 2, "", `sync takes no arguments, got "x"`},
-		{"unknown add flag", []string{"add", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
+		{"agents extra arg", []string{"agents", "x"}, 2, "", `agents takes no arguments, got "x"`},
+		{"agents bad flag", []string{"agents", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
+		{"list extra arg", []string{"list", "x"}, 2, "", `list takes no arguments, got "x"`},
+		{"list bad flag", []string{"list", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
+		{"add deferred", []string{"add"}, 1, "", "v2 Phases 5-6"},
+		{"add with source deferred", []string{"add", "owner/repo"}, 1, "", "v2 Phases 5-6"},
+		{"add bad flag", []string{"add", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
+		{"remove deferred", []string{"remove", "demo"}, 1, "", "v2 Phases 5-6"},
+		{"remove bad flag", []string{"remove", "--bogus"}, 2, "", "flag provided but not defined: -bogus"},
+		{"sync deferred", []string{"sync"}, 1, "", "v2 Phases 5-6"},
+		{"sync bad flag", []string{"sync", "-z"}, 2, "", "flag provided but not defined: -z"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			isolateEnv(t)
 			var stdout, stderr bytes.Buffer
 			code := Run(tt.args, &stdout, &stderr)
 
@@ -54,15 +74,15 @@ func TestRun(t *testing.T) {
 	}
 }
 
-func TestRunCreatesNoUserFiles(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home+"/config")
-	t.Setenv("XDG_CACHE_HOME", home+"/cache")
+func TestRunReadOnlyCommandsCreateNoFiles(t *testing.T) {
+	home := isolateEnv(t)
 
-	for _, args := range [][]string{nil, {"--help"}, {"--version"}, {"add"}, {"agents"}} {
+	for _, args := range [][]string{nil, {"--help"}, {"--version"}, {"agents"}, {"list"}} {
 		var stdout, stderr bytes.Buffer
-		Run(args, &stdout, &stderr)
+		code := Run(args, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("Run(%v) exit code = %d, stderr = %q", args, code, stderr.String())
+		}
 	}
 
 	entries, err := os.ReadDir(home)
@@ -70,6 +90,114 @@ func TestRunCreatesNoUserFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(entries) > 0 {
-		t.Errorf("Run created %d entries in the home folder, want 0", len(entries))
+		t.Errorf("Run created %d entries in HOME, want 0", len(entries))
+	}
+}
+
+func TestDeferredCommandsHelp(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		wantUsage string
+	}{
+		{"add --help", []string{"add", "--help"}, "Usage: skillparcel add <source>\n"},
+		{"remove -h", []string{"remove", "-h"}, "Usage: skillparcel remove <name>\n"},
+		{"sync --help", []string{"sync", "--help"}, "Usage: skillparcel sync\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolateEnv(t)
+			var stdout, stderr bytes.Buffer
+			code := Run(tt.args, &stdout, &stderr)
+
+			if code != 0 {
+				t.Errorf("exit code = %d, want 0", code)
+			}
+			if !strings.HasPrefix(stdout.String(), tt.wantUsage) {
+				t.Errorf("stdout = %q, want prefix %q", stdout.String(), tt.wantUsage)
+			}
+			if !strings.Contains(stdout.String(), "v2 Phases 5-6") {
+				t.Errorf("stdout = %q, want it to mention v2 Phases 5-6", stdout.String())
+			}
+			if stderr.Len() > 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+			entries, err := os.ReadDir(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) > 0 {
+				t.Errorf("Run(%v) created %d entries in HOME, want 0", tt.args, len(entries))
+			}
+		})
+	}
+}
+
+func TestAgentsReportsSavedConfig(t *testing.T) {
+	isolateEnv(t)
+	cfgPath, err := store.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(cfgPath, store.Config{Agents: []string{"codex", "pi"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"agents"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Your agents: Codex, Pi") {
+		t.Errorf("stdout = %q, want saved agents line", stdout.String())
+	}
+}
+
+func TestListReportsSavedSkills(t *testing.T) {
+	isolateEnv(t)
+	var emptyOut, emptyErr bytes.Buffer
+	if code := Run([]string{"list"}, &emptyOut, &emptyErr); code != 0 {
+		t.Fatalf("empty list exit code = %d, stderr = %q", code, emptyErr.String())
+	}
+	if !strings.Contains(emptyOut.String(), "No saved skills yet.") {
+		t.Errorf("empty list stdout = %q, want empty message", emptyOut.String())
+	}
+
+	statePath, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.SaveState(statePath, store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "beta-skill",
+				Source: "owner/beta",
+				Agents: []string{"codex"},
+			},
+			{
+				Name:   "alpha-skill",
+				Source: "owner/alpha",
+				Agents: []string{"claude", "pi"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"list"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	out := stdout.String()
+	alphaIdx := strings.Index(out, "alpha-skill")
+	betaIdx := strings.Index(out, "beta-skill")
+	if alphaIdx == -1 || betaIdx == -1 || alphaIdx > betaIdx {
+		t.Errorf("stdout = %q, want alpha-skill before beta-skill", out)
+	}
+	if !strings.Contains(out, "Claude Code, Pi") {
+		t.Errorf("stdout = %q, want resolved agent names", out)
 	}
 }
