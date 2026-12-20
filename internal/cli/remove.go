@@ -119,13 +119,16 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 
 func buildRemovePlan(rec store.SkillRecord, all []agents.Agent, state store.State) cliRemovePlan {
 	skillDeps := make(map[string][]string)
-	managedNames := make(map[string]bool, len(state.Skills))
+	managedByLow := make(map[string]bool, len(state.Skills))
+	hasStoredByLow := make(map[string]bool, len(state.Skills))
 	for _, r := range state.Skills {
 		if r.Name == "" {
 			continue
 		}
-		managedNames[strings.ToLower(r.Name)] = true
+		low := strings.ToLower(r.Name)
+		managedByLow[low] = true
 		if len(r.Depends) > 0 {
+			hasStoredByLow[low] = true
 			skillDeps[r.Name] = mergeDepNames(skillDeps[r.Name], r.Depends)
 		}
 	}
@@ -133,7 +136,8 @@ func buildRemovePlan(rec store.SkillRecord, all []agents.Agent, state store.Stat
 		if f.Skill == nil || len(f.Skill.Depends) == 0 {
 			continue
 		}
-		if managedNames[strings.ToLower(f.Skill.Name)] && len(skillDeps[f.Skill.Name]) > 0 {
+		low := strings.ToLower(f.Skill.Name)
+		if managedByLow[low] && hasStoredByLow[low] {
 			continue
 		}
 		skillDeps[f.Skill.Name] = mergeDepNames(skillDeps[f.Skill.Name], f.Skill.Depends)

@@ -240,3 +240,67 @@ func TestShareModalWarnsOnMissingDepsAndRespectsUnselectedAgents(t *testing.T) {
 		t.Errorf("runner Depends = %v, err=%v", s, err)
 	}
 }
+
+func TestConfirmSharePreservesManagedDepends(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+	codexSkillDir := filepath.Join(home, ".agents", "skills", "owner-skill")
+	if err := os.MkdirAll(codexSkillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := "---\nname: owner-skill\ndescription: Links mismatched folder.\n---\nRead [shared](../shared-dir/SKILL.md).\n"
+	if err := os.WriteFile(filepath.Join(codexSkillDir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := skills.Read(codexSkillDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realPath, _ := filepath.EvalSymlinks(codexSkillDir)
+	initialState := store.State{Skills: []store.SkillRecord{{
+		Name:    "owner-skill",
+		Source:  "owner/repo",
+		Hash:    s.Hash,
+		Agents:  []string{"codex"},
+		Owned:   []string{realPath},
+		Results: map[string]store.Result{"codex": {Path: codexSkillDir, Installed: true}},
+		Depends: []string{"shared-tool"},
+	}}}
+	if err := store.SaveState(statePath, initialState); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:         home,
+		ConfigPath:   cfgPath,
+		StatePath:    statePath,
+		CacheDir:     cacheDir,
+		Config:       store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound:  true,
+		State:        initialState,
+		AllAgents:    all,
+		Detections:   dets,
+		LookPath:     lookPath,
+		ActiveAgents: []string{"Codex", "Claude Code"},
+	})
+	idx := slices.IndexFunc(m.installedItems, func(it installedSkillItem) bool { return it.Name == "owner-skill" })
+	if idx < 0 {
+		t.Fatal("owner-skill missing from installedItems")
+	}
+	m.installedCursor = idx
+	m.startShareFocused()
+	if m.modal.kind != modalShareConfirm {
+		t.Fatalf("expected share modal, got %d (%s)", m.modal.kind, m.status)
+	}
+	m.confirmShare()
+
+	saved, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Skills) != 1 {
+		t.Fatalf("expected 1 state record, got %+v", saved.Skills)
+	}
+	if !slices.Equal(saved.Skills[0].Depends, []string{"shared-tool"}) {
+		t.Errorf("confirmShare leaked raw deps: got %v, want [shared-tool]", saved.Skills[0].Depends)
+	}
+}

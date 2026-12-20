@@ -118,7 +118,7 @@ func DeclaredDepNames(selfName string, data []byte) []string {
 // ReadSkillMDDeps reads dir/SKILL.md with a regular-file check and 256 KiB cap
 // and returns its DeclaredDepNames.
 func ReadSkillMDDeps(dir, selfName string) []string {
-	raw := readFileLimited(filepath.Join(dir, "SKILL.md"), 256<<10)
+	raw := ReadFileLimited(filepath.Join(dir, "SKILL.md"), 256<<10)
 	if len(raw) == 0 {
 		return nil
 	}
@@ -543,7 +543,7 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 		}
 		visited[cur.realDir] = true
 
-		raw := readFileLimited(filepath.Join(cur.realDir, "SKILL.md"), 256<<10)
+		raw := ReadFileLimited(filepath.Join(cur.realDir, "SKILL.md"), 256<<10)
 		if len(raw) == 0 {
 			continue
 		}
@@ -677,7 +677,7 @@ func matchDepCandidate(cands []depCandidate, want string) (depCandidate, bool) {
 }
 
 func readSkillNameLimited(skillMD string) string {
-	raw := readFileLimited(skillMD, 64<<10)
+	raw := ReadFileLimited(skillMD, 64<<10)
 	if len(raw) == 0 {
 		return ""
 	}
@@ -689,7 +689,9 @@ func readSkillNameLimited(skillMD string) string {
 	return name
 }
 
-func readFileLimited(p string, limit int64) []byte {
+// ReadFileLimited reads up to limit bytes from p only if p is a regular file
+// (never following symlinks or reading special files such as FIFOs).
+func ReadFileLimited(p string, limit int64) []byte {
 	info, err := os.Lstat(p)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil

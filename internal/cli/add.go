@@ -179,8 +179,11 @@ func loadLocalSkill(source, skillFilter, home string) (*loadedSource, error) {
 		MissingDeps: graph.Missing,
 		DepCapped:   graph.Capped,
 	}
-	// Replace raw DeclaredDepNames with resolver-confirmed names.
-	s.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(s.Name)])
+	// Replace raw DeclaredDepNames with resolver-confirmed names when the parent
+	// folder was scanned; keep declared names when scanning was skipped ($HOME, /).
+	if graph.DepsBySkill != nil {
+		s.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(s.Name)])
+	}
 	for _, dep := range graph.Resolved {
 		ds, derr := skills.ReadSource(dep.Dir)
 		if derr != nil {
@@ -194,11 +197,7 @@ func loadLocalSkill(source, skillFilter, home string) (*loadedSource, error) {
 			}
 			continue
 		}
-		if deps, ok := graph.DepsBySkill[strings.ToLower(dep.Name)]; ok {
-			ds.Depends = slices.Clone(deps)
-		} else {
-			ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(ds.Name)])
-		}
+		ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(dep.Name)])
 		out.Deps = append(out.Deps, ds)
 		out.DepReqBy[strings.ToLower(ds.Name)] = slices.Clone(dep.RequiredBy)
 	}
@@ -364,11 +363,7 @@ func buildLoadedSourceFromGraph(seeds []*skills.Skill, graph skills.DepGraph, re
 		}
 		ds.Source = repo.Tree(sha, dep.RelPath)
 		ds.Revision = sha
-		if deps, ok := graph.DepsBySkill[strings.ToLower(dep.Name)]; ok {
-			ds.Depends = slices.Clone(deps)
-		} else {
-			ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(ds.Name)])
-		}
+		ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(dep.Name)])
 		res.Deps = append(res.Deps, ds)
 		res.DepReqBy[strings.ToLower(ds.Name)] = slices.Clone(dep.RequiredBy)
 	}
@@ -656,7 +651,7 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		}
 		rec.Owned = slices.Clone(rec.Owned)
 		rec.Agents = slices.Clone(rec.Agents)
-		rec.Depends = mergeDepNames(rec.Depends, s.Depends)
+		rec.Depends = mergeDepNames(nil, s.Depends)
 		resultsCopy := make(map[string]store.Result, len(rec.Results)+len(selected))
 		for k, v := range rec.Results {
 			resultsCopy[k] = v

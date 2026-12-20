@@ -175,3 +175,49 @@ func TestAddLocalSiblingDeps(t *testing.T) {
 		}
 	}
 }
+
+func TestAddLocalFromHomeKeepsDeclaredDependsAndReinstallReplacesStale(t *testing.T) {
+	home := setupAgents(t, "codex")
+	skillDir := filepath.Join(home, "solo-home-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
+		[]byte("---\nname: solo-home-skill\ndescription: Lives directly in HOME.\ndepends: [needed-helper]\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"add", "--yes", skillDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("add from home failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	statePath, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Skills) != 1 || !slices.Equal(st.Skills[0].Depends, []string{"needed-helper"}) {
+		t.Fatalf("add from home dropped declared deps: %+v", st.Skills)
+	}
+
+	// Inject stale dep and confirm same-hash reinstall replaces it cleanly.
+	st.Skills[0].Depends = []string{"stale-dir", "needed-helper"}
+	if err := store.SaveState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"add", "--yes", skillDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("reinstall failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	reloaded, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reloaded.Skills[0].Depends, []string{"needed-helper"}) {
+		t.Errorf("reinstall kept stale deps: got %v, want [needed-helper]", reloaded.Skills[0].Depends)
+	}
+}

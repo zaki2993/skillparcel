@@ -230,11 +230,7 @@ func prepareInstall(ctx context.Context, items []DiscoverItem) ([]PreparedSkill,
 			}
 			depSkill.Source = g.repo.Tree(sha, dep.RelPath)
 			depSkill.Revision = sha
-			if deps, ok := depGraph.DepsBySkill[strings.ToLower(dep.Name)]; ok {
-				depSkill.Depends = slices.Clone(deps)
-			} else {
-				depSkill.Depends = slices.Clone(depGraph.DepsBySkill[strings.ToLower(depSkill.Name)])
-			}
+			depSkill.Depends = slices.Clone(depGraph.DepsBySkill[strings.ToLower(dep.Name)])
 			depItem := DiscoverItem{
 				Key:         catalogKey(g.repo.String(), dep.RelPath),
 				Name:        depSkill.Name,
@@ -690,7 +686,7 @@ func (m *Model) confirmInstall() {
 		rec.Source = s.Source
 		rec.Hash = s.Hash
 		rec.Revision = s.Revision
-		rec.Depends = mergeDepNames(rec.Depends, s.Depends)
+		rec.Depends = mergeDepNames(nil, s.Depends)
 		for _, id := range selectedIDs {
 			if !slices.Contains(rec.Agents, id) {
 				rec.Agents = append(rec.Agents, id)

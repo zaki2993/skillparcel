@@ -313,7 +313,7 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	}
 	if desc == "" && m.cacheDir != "" && rec.Hash != "" {
 		cacheMD := filepath.Join(m.cacheDir, rec.Hash, rec.Name, "SKILL.md")
-		if raw, err := os.ReadFile(cacheMD); err == nil {
+		if raw := skills.ReadFileLimited(cacheMD, 256<<10); len(raw) > 0 {
 			_, d := skills.ParseFrontmatter(raw)
 			desc = strings.TrimSpace(d)
 		}
@@ -612,7 +612,11 @@ func (m *Model) confirmShare() {
 	if rec.Results == nil {
 		rec.Results = make(map[string]store.Result)
 	}
-	rec.Depends = mergeDepNames(rec.Depends, s.Depends)
+	// Preserve resolver-confirmed Depends on managed records; populate only
+	// when adopting a personal skill or backfilling a pre-Phase-8 record.
+	if !hadExisting || len(rec.Depends) == 0 {
+		rec.Depends = mergeDepNames(nil, s.Depends)
+	}
 
 	// Preserve existing agent locations in Results WITHOUT adding unowned
 	// pre-existing personal copies to rec.Owned.
@@ -1026,13 +1030,16 @@ func (m Model) buildRemovePlan(rec store.SkillRecord) removePlan {
 
 func (m Model) allInstalledSkillDeps() map[string][]string {
 	out := make(map[string][]string)
-	managedNames := make(map[string]bool, len(m.state.Skills))
+	managedByLow := make(map[string]bool, len(m.state.Skills))
+	hasStoredByLow := make(map[string]bool, len(m.state.Skills))
 	for _, r := range m.state.Skills {
 		if r.Name == "" {
 			continue
 		}
-		managedNames[strings.ToLower(r.Name)] = true
+		low := strings.ToLower(r.Name)
+		managedByLow[low] = true
 		if len(r.Depends) > 0 {
+			hasStoredByLow[low] = true
 			out[r.Name] = mergeDepNames(out[r.Name], r.Depends)
 		}
 	}
@@ -1040,8 +1047,9 @@ func (m Model) allInstalledSkillDeps() map[string][]string {
 		if f.Skill == nil || len(f.Skill.Depends) == 0 {
 			continue
 		}
+		low := strings.ToLower(f.Skill.Name)
 		// Skip managed records that already store resolver-confirmed depends.
-		if managedNames[strings.ToLower(f.Skill.Name)] && len(out[f.Skill.Name]) > 0 {
+		if managedByLow[low] && hasStoredByLow[low] {
 			continue
 		}
 		out[f.Skill.Name] = mergeDepNames(out[f.Skill.Name], f.Skill.Depends)
