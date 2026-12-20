@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/skills"
 )
 
@@ -16,6 +17,7 @@ type modalKind int
 const (
 	modalNone modalKind = iota
 	modalAddCustom
+	modalDeleteCustom
 	modalSyncSkills
 	modalInstallLoading
 	modalInstallPreview
@@ -30,6 +32,13 @@ type modalState struct {
 	folderInput textinput.Model
 	focusField  int // 0 = name, 1 = folder
 	errMsg      string
+	editAgentID string // Empty when adding a new custom agent.
+
+	// Delete custom agent confirmation modal state.
+	deleteAgentID     string
+	deleteAgentName   string
+	deleteAgentFolder string
+	deleteChoice      int // 0 = Delete, 1 = Cancel (default)
 
 	// Sync existing skills modal state.
 	syncIDs    []string
@@ -86,6 +95,32 @@ func (m *Model) openAddCustomModal() tea.Cmd {
 		focusField:  0,
 	}
 	return cmd
+}
+
+func (m *Model) openEditCustomModal(a agents.Agent) tea.Cmd {
+	cmd := m.openAddCustomModal()
+	m.modal.editAgentID = a.Command
+	m.modal.nameInput.SetValue(a.Name)
+	m.modal.nameInput.CursorEnd()
+	if len(a.Folders) > 0 {
+		m.modal.folderInput.SetValue(shortPath(m.home, a.Folders[0]))
+		m.modal.folderInput.CursorEnd()
+	}
+	return cmd
+}
+
+func (m *Model) openDeleteCustomModal(a agents.Agent) {
+	folder := ""
+	if len(a.Folders) > 0 {
+		folder = shortPath(m.home, a.Folders[0])
+	}
+	m.modal = modalState{
+		kind:              modalDeleteCustom,
+		deleteAgentID:     a.Command,
+		deleteAgentName:   a.Name,
+		deleteAgentFolder: folder,
+		deleteChoice:      1, // Default to Cancel.
+	}
 }
 
 func (m *Model) openSyncModal(ids, names []string) {
@@ -160,6 +195,8 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.modal.kind {
 	case modalAddCustom:
 		return m.updateAddCustomModal(msg)
+	case modalDeleteCustom:
+		return m.updateDeleteCustomModal(msg)
 	case modalSyncSkills:
 		return m.updateSyncModal(msg)
 	case modalInstallLoading:
@@ -423,10 +460,39 @@ func (m Model) updateRemoveConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) updateDeleteCustomModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.closeModal()
+		m.setStatus("Custom agent removal canceled.", statusToneMuted)
+		return m, nil
+	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
+		m.modal.deleteChoice = 1 - m.modal.deleteChoice
+		return m, nil
+	case km.Code == tea.KeyEnter:
+		if m.modal.deleteChoice == 0 {
+			m.confirmDeleteCustomAgent()
+		} else {
+			m.closeModal()
+			m.setStatus("Custom agent removal canceled.", statusToneMuted)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
 func (m Model) renderModal(width, height int) string {
 	switch m.modal.kind {
 	case modalAddCustom:
 		return m.renderAddCustomModal(width, height)
+	case modalDeleteCustom:
+		return m.renderDeleteCustomModal(width, height)
 	case modalSyncSkills:
 		return m.renderSyncModal(width, height)
 	case modalInstallLoading:
@@ -467,8 +533,14 @@ func (m Model) renderAddCustomModal(width, height int) string {
 	nameInput.SetWidth(inputW)
 	folderInput.SetWidth(inputW)
 
+	modalTitle := "Add custom agent"
+	modalHint := "Press Enter to add or Esc to cancel."
+	if m.modal.editAgentID != "" {
+		modalTitle = "Edit custom agent"
+		modalHint = "Press Enter to update or Esc to cancel."
+	}
 	lines := make([]string, 0, innerH)
-	lines = append(lines, m.theme.title.Render(truncateWidth("Add custom agent", innerW)))
+	lines = append(lines, m.theme.title.Render(truncateWidth(modalTitle, innerW)))
 	if innerH >= 8 {
 		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
 	}
@@ -500,8 +572,94 @@ func (m Model) renderAddCustomModal(width, height int) string {
 		}
 	} else if innerH >= 11 {
 		lines = append(lines, "")
-		lines = append(lines, m.theme.muted.Render(truncateWidth("Press Enter to add or Esc to cancel.", innerW)))
+		lines = append(lines, m.theme.muted.Render(truncateWidth(modalHint, innerW)))
 	}
+
+	body := fitLines(lines, min(len(lines), innerH))
+	if !hasBorder {
+		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
+	}
+	box := m.theme.modalBox.
+		Padding(padY, padX).
+		Width(boxW).
+		Render(body)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) renderDeleteCustomModal(width, height int) string {
+	boxW := min(width, 60)
+	if boxW < 24 {
+		boxW = width
+	}
+	padX, padY := 2, 1
+	if boxW < 36 || height < 10 {
+		padX, padY = 1, 0
+	}
+	hasBorder := boxW >= 10 && height >= 6
+	borderSize := 0
+	if hasBorder {
+		borderSize = 2
+	}
+	innerW := max(1, boxW-borderSize-2*padX)
+	innerH := max(1, height-borderSize-2*padY)
+
+	delLabel := "Delete agent"
+	cancelLabel := "Cancel"
+	if innerW < 32 {
+		delLabel = "Delete"
+	}
+	delStyle, cancelStyle := m.theme.btnInactive, m.theme.btnInactive
+	if m.modal.deleteChoice == 0 {
+		delStyle = m.theme.btnActive
+	} else {
+		cancelStyle = m.theme.btnActive
+	}
+	buttonsRow := delStyle.Render(delLabel) + "  " + cancelStyle.Render(cancelLabel)
+	var btnLines []string
+	if lipgloss.Width(buttonsRow) <= innerW {
+		btnLines = []string{buttonsRow}
+	} else {
+		btnLines = []string{
+			delStyle.Render(truncateWidth(delLabel, max(1, innerW-2))),
+			cancelStyle.Render(truncateWidth(cancelLabel, max(1, innerW-2))),
+		}
+	}
+
+	lines := make([]string, 0, innerH)
+	lines = append(lines, m.theme.title.Render(truncateWidth("Delete custom agent?", innerW)))
+	if innerH >= 6 {
+		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
+	}
+	if innerH >= 8 {
+		lines = append(lines, "")
+	}
+
+	reserveBottom := len(btnLines)
+	if innerH >= 7 && len(lines)+1+reserveBottom < innerH {
+		reserveBottom++
+	}
+	prompt := fmt.Sprintf("Remove %q from your agents list? Skill files on disk stay untouched.", m.modal.deleteAgentName)
+	maxPromptLines := max(0, innerH-len(lines)-reserveBottom)
+	for _, wrapped := range wrapWords(prompt, innerW) {
+		if maxPromptLines <= 0 {
+			break
+		}
+		lines = append(lines, m.theme.body.Render(truncateWidth(wrapped, innerW)))
+		maxPromptLines--
+	}
+	if m.modal.deleteAgentFolder != "" && maxPromptLines > 0 {
+		for _, wrapped := range wrapWordsHard("Folder: "+m.modal.deleteAgentFolder, innerW) {
+			if maxPromptLines <= 0 {
+				break
+			}
+			lines = append(lines, m.theme.muted.Render(wrapped))
+			maxPromptLines--
+		}
+	}
+	if innerH >= 7 && len(lines)+len(btnLines) < innerH {
+		lines = append(lines, "")
+	}
+	lines = append(lines, btnLines...)
 
 	body := fitLines(lines, min(len(lines), innerH))
 	if !hasBorder {

@@ -16,6 +16,7 @@ type keyMap struct {
 	SelectAll key.Binding
 	Save      key.Binding
 	Add       key.Binding
+	Edit      key.Binding
 	Delete    key.Binding
 	Share     key.Binding
 	Repair    key.Binding
@@ -83,6 +84,10 @@ func newKeyMap() keyMap {
 		Add: key.NewBinding(
 			key.WithKeys("a"),
 			key.WithHelp("a", "add custom"),
+		),
+		Edit: key.NewBinding(
+			key.WithKeys("e"),
+			key.WithHelp("e", "edit custom"),
 		),
 		Delete: key.NewBinding(
 			key.WithKeys("d", "backspace"),
