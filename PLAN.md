@@ -118,6 +118,7 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 ## Future ideas
 
 - **Minimum star filter in Discover:** Let users set a star threshold (for example, hide skills with fewer than 1k stars) as a Discover filter or saved preference.
+- **Portable skill backup and multi-machine install:** Make it easy to export or save a user's installed skills list and reinstall the same setup on another machine.
 
 ## Verification
 
