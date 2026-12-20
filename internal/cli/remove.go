@@ -82,6 +82,12 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 		return r.Name == name
 	})
 	if recIdx < 0 {
+		for _, r := range state.Skills {
+			if strings.EqualFold(r.Name, name) {
+				fmt.Fprintf(stderr, "skillparcel: No managed skill named %q. Did you mean %q?\n", name, r.Name)
+				return 1
+			}
+		}
 		found := skills.Scan(uniqueAgentFolders(all))
 		for _, f := range found {
 			if f.Skill != nil && strings.EqualFold(f.Skill.Name, name) {
@@ -107,7 +113,7 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	return executeRemove(stdout, stderr, statePath, plan)
+	return executeRemove(stdout, stderr, statePath, all, plan)
 }
 
 func buildRemovePlan(rec store.SkillRecord, all []agents.Agent) cliRemovePlan {
@@ -176,7 +182,7 @@ func printRemovePreview(out io.Writer, home string, plan cliRemovePlan) {
 	}
 }
 
-func executeRemove(stdout, stderr io.Writer, statePath string, plan cliRemovePlan) int {
+func executeRemove(stdout, stderr io.Writer, statePath string, all []agents.Agent, plan cliRemovePlan) int {
 	fresh, err := store.LoadState(statePath)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read saved skills: %v\n", err)
@@ -192,8 +198,10 @@ func executeRemove(stdout, stderr io.Writer, statePath string, plan cliRemovePla
 
 	rec := fresh.Skills[recIdx]
 	removedCount := 0
+	missingPruned := 0
 	keptCount := 0
 	var errs []string
+	var removedOrPruned []string
 	remainingOwned := make([]string, 0, len(rec.Owned))
 
 	matchApproved := func(ownedPath string) (int, bool) {
@@ -219,6 +227,7 @@ func executeRemove(stdout, stderr io.Writer, statePath string, plan cliRemovePla
 				st, cerr := skills.Compare(entry.Path, rec.Hash)
 				if cerr == nil && st == skills.Missing {
 					attemptRemoved[idx] = true
+					missingPruned++
 				} else if rerr := skills.Remove(entry.Path, rec.Hash, entry.Real); rerr != nil {
 					errs = append(errs, sanitizeLine(rerr.Error()))
 				} else {
@@ -229,34 +238,80 @@ func executeRemove(stdout, stderr io.Writer, statePath string, plan cliRemovePla
 			if !attemptRemoved[idx] {
 				remainingOwned = append(remainingOwned, ownedPath)
 				keptCount++
+			} else {
+				removedOrPruned = append(removedOrPruned, ownedPath)
 			}
 			continue
 		}
 		if slices.Contains(plan.Missing, ownedPath) {
+			missingPruned++
+			removedOrPruned = append(removedOrPruned, ownedPath)
 			continue
 		}
 		remainingOwned = append(remainingOwned, ownedPath)
 		keptCount++
 	}
 
-	if len(remainingOwned) == 0 {
-		fresh.Skills = slices.Delete(fresh.Skills, recIdx, recIdx+1)
-	} else {
-		rec.Owned = remainingOwned
-		for agentID, res := range rec.Results {
-			if res.Installed && res.Path != "" {
-				if st, _ := skills.Compare(res.Path, rec.Hash); st == skills.Missing {
-					res.Installed = false
-					rec.Results[agentID] = res
+	agentHasPath := func(agentID string, paths []string) bool {
+		var a *agents.Agent
+		for i := range all {
+			if all[i].Command == agentID {
+				a = &all[i]
+				break
+			}
+		}
+		if res, ok := rec.Results[agentID]; ok && res.Path != "" {
+			resReal := agents.ResolvePath(res.Path)
+			for _, p := range paths {
+				if p == res.Path || agents.ResolvePath(p) == resReal {
+					return true
 				}
 			}
 		}
-		fresh.Skills[recIdx] = rec
+		if a != nil {
+			for _, p := range paths {
+				if agents.Reads(*a, filepath.Dir(p)) {
+					return true
+				}
+			}
+		}
+		return false
 	}
 
-	if err := store.SaveState(statePath, fresh); err != nil {
-		fmt.Fprintf(stderr, "skillparcel: removed files, but cannot save state: %v\n", err)
-		return 1
+	stateChanged := removedCount > 0 || missingPruned > 0 || len(remainingOwned) == 0
+	if stateChanged {
+		if len(remainingOwned) == 0 {
+			fresh.Skills = slices.Delete(fresh.Skills, recIdx, recIdx+1)
+		} else {
+			rec.Owned = remainingOwned
+			nextAgents := make([]string, 0, len(rec.Agents))
+			for _, agentID := range rec.Agents {
+				if agentHasPath(agentID, removedOrPruned) && !agentHasPath(agentID, remainingOwned) {
+					delete(rec.Results, agentID)
+					continue
+				}
+				nextAgents = append(nextAgents, agentID)
+			}
+			rec.Agents = nextAgents
+			for agentID, res := range rec.Results {
+				if agentHasPath(agentID, removedOrPruned) && !agentHasPath(agentID, remainingOwned) {
+					delete(rec.Results, agentID)
+					continue
+				}
+				if res.Installed && res.Path != "" {
+					if st, _ := skills.Compare(res.Path, rec.Hash); st == skills.Missing {
+						res.Installed = false
+						rec.Results[agentID] = res
+					}
+				}
+			}
+			fresh.Skills[recIdx] = rec
+		}
+
+		if err := store.SaveState(statePath, fresh); err != nil {
+			fmt.Fprintf(stderr, "skillparcel: removed files, but cannot save state: %v\n", err)
+			return 1
+		}
 	}
 
 	unownedKept := 0

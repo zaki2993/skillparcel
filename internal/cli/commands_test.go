@@ -3,13 +3,17 @@ package cli
 import (
 	"archive/zip"
 	"bytes"
+	"flag"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/skills"
@@ -556,4 +560,442 @@ func TestListShowsManagedStatusesAndPersonalDeduped(t *testing.T) {
 	if strings.Contains(out, "managed-one (personal)") {
 		t.Errorf("managed-one should not be duplicated as personal:\n%s", out)
 	}
+}
+
+func TestAddTwoSegmentRelativeLocalFolder(t *testing.T) {
+	home := setupAgents(t, "codex")
+	work := t.TempDir()
+	writeSkillDir(t, filepath.Join(work, "skills"), "demo", "Relative local skill.", nil, nil)
+	t.Chdir(work)
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"add", "skills/demo", "--yes"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("expected local skills/demo to be installed: %v", err)
+	}
+}
+
+func TestAddSkillFlagValidationAndDoubleDashParsing(t *testing.T) {
+	setupAgents(t, "codex")
+	src := writeSkillDir(t, t.TempDir(), "flag-skill", "Flag test.", nil, nil)
+
+	for _, args := range [][]string{
+		{"add", "--skill", "", src},
+		{"add", "--skill", "   ", src},
+		{"add", "--skill=", src},
+	} {
+		var out, errBuf bytes.Buffer
+		if code := Run(args, &out, &errBuf); code != 2 {
+			t.Fatalf("%v exit code = %d, want 2 (stderr=%q)", args, code, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "--skill cannot be empty") {
+			t.Errorf("%v stderr = %q, want --skill cannot be empty", args, errBuf.String())
+		}
+	}
+
+	// parseInterspersed must not treat "--" as a terminator when it is a flag value.
+	cases := []struct {
+		name      string
+		args      []string
+		wantPos   []string
+		wantSkill string
+		wantYes   bool
+	}{
+		{
+			name:      "double dash as skill value before trailing flag",
+			args:      []string{"--skill", "--", "owner/repo", "--yes"},
+			wantPos:   []string{"owner/repo"},
+			wantSkill: "--",
+			wantYes:   true,
+		},
+		{
+			name:      "double dash terminator before dash-prefixed arg",
+			args:      []string{"--yes", "--", "-weird"},
+			wantPos:   []string{"-weird"},
+			wantSkill: "",
+			wantYes:   true,
+		},
+		{
+			name:      "double dash value followed by double dash terminator",
+			args:      []string{"--skill", "--", "--", "-weird"},
+			wantPos:   []string{"-weird"},
+			wantSkill: "--",
+			wantYes:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("add", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			skill := fs.String("skill", "", "")
+			yes := fs.Bool("yes", false, "")
+			pos, err := parseInterspersed(fs, tc.args)
+			if err != nil {
+				t.Fatalf("parseInterspersed(%v) error = %v", tc.args, err)
+			}
+			if !slices.Equal(pos, tc.wantPos) {
+				t.Errorf("pos = %v, want %v", pos, tc.wantPos)
+			}
+			if *skill != tc.wantSkill {
+				t.Errorf("skill = %q, want %q", *skill, tc.wantSkill)
+			}
+			if *yes != tc.wantYes {
+				t.Errorf("yes = %v, want %v", *yes, tc.wantYes)
+			}
+		})
+	}
+
+	// End-to-end: verify "-- -weird" passes "-weird" as the positional source (not as flags).
+	var wOut, wErr bytes.Buffer
+	code := Run([]string{"add", "--yes", "--", "-weird"}, &wOut, &wErr)
+	if code == 2 {
+		t.Fatalf("add -- -weird failed flag parsing (exit 2): stderr = %q", wErr.String())
+	}
+	if !strings.Contains(wErr.String(), "-weird") {
+		t.Errorf("stderr = %q, want -weird treated as positional source", wErr.String())
+	}
+}
+
+func TestRemovePartialDoesNotResurrectOnSyncAndAllModifiedSkipsStateWrite(t *testing.T) {
+	home := setupAgents(t, "codex", "claude")
+	src := writeSkillDir(t, t.TempDir(), "partial-skill", "Partial remove test.", nil, nil)
+	var addOut, addErr bytes.Buffer
+	if code := Run([]string{"add", src, "--yes"}, &addOut, &addErr); code != 0 {
+		t.Fatalf("add failed: %d %s", code, addErr.String())
+	}
+
+	codexDir := filepath.Join(home, ".agents", "skills", "partial-skill")
+	claudeDir := filepath.Join(home, ".claude", "skills", "partial-skill")
+	if err := os.WriteFile(filepath.Join(claudeDir, "local.txt"), []byte("edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var rmOut, rmErr bytes.Buffer
+	if code := Run([]string{"remove", "partial-skill", "--yes"}, &rmOut, &rmErr); code != 0 {
+		t.Fatalf("partial remove failed: %d %s", code, rmErr.String())
+	}
+	if _, err := os.Lstat(codexDir); !os.IsNotExist(err) {
+		t.Fatalf("expected codex copy removed, err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(claudeDir, "local.txt")); err != nil {
+		t.Fatalf("expected modified claude copy kept: %v", err)
+	}
+
+	statePath, _ := store.StatePath()
+	st, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Skills) != 1 {
+		t.Fatalf("state.Skills len = %d, want 1", len(st.Skills))
+	}
+	if slices.Contains(st.Skills[0].Agents, "codex") {
+		t.Errorf("codex should be removed from rec.Agents: %v", st.Skills[0].Agents)
+	}
+	if !slices.Contains(st.Skills[0].Agents, "claude") {
+		t.Errorf("claude should stay in rec.Agents: %v", st.Skills[0].Agents)
+	}
+	if _, ok := st.Skills[0].Results["codex"]; ok {
+		t.Errorf("codex should be removed from rec.Results: %+v", st.Skills[0].Results)
+	}
+
+	// Sync after partial remove must not resurrect the removed codex copy.
+	var syncOut, syncErr bytes.Buffer
+	if code := Run([]string{"sync", "--yes"}, &syncOut, &syncErr); code != 0 {
+		t.Fatalf("sync failed: %d %s", code, syncErr.String())
+	}
+	if _, err := os.Lstat(codexDir); !os.IsNotExist(err) {
+		t.Errorf("sync resurrected removed codex copy at %s", codexDir)
+	}
+
+	// All-modified remove must skip writing state.json.
+	past := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(statePath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	beforeBytes, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noopOut, noopErr bytes.Buffer
+	if code := Run([]string{"remove", "partial-skill", "--yes"}, &noopOut, &noopErr); code != 0 {
+		t.Fatalf("all-modified remove failed: %d %s", code, noopErr.String())
+	}
+	if !strings.Contains(noopOut.String(), "No unchanged copies removed.") {
+		t.Errorf("stdout = %q, want no unchanged copies message", noopOut.String())
+	}
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Errorf("state.json was rewritten on no-op remove: modtime = %v, want %v", info.ModTime(), past)
+	}
+	afterBytes, _ := os.ReadFile(statePath)
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Errorf("state.json content changed on no-op remove")
+	}
+}
+
+func TestRemoveWrongCaseGivesManagedHint(t *testing.T) {
+	setupAgents(t, "codex")
+	src := writeSkillDir(t, t.TempDir(), "my-skill", "Case test.", nil, nil)
+	var addOut, addErr bytes.Buffer
+	if code := Run([]string{"add", src, "--yes"}, &addOut, &addErr); code != 0 {
+		t.Fatalf("add failed: %d %s", code, addErr.String())
+	}
+
+	var rmOut, rmErr bytes.Buffer
+	code := Run([]string{"remove", "My-Skill", "--yes"}, &rmOut, &rmErr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(rmErr.String(), `No managed skill named "My-Skill". Did you mean "my-skill"?`) {
+		t.Errorf("stderr = %q, want wrong-case managed skill hint", rmErr.String())
+	}
+	if strings.Contains(rmErr.String(), "Personal skills are never deleted") {
+		t.Errorf("stderr falsely claimed personal skill: %q", rmErr.String())
+	}
+}
+
+func TestAddSameHashPreservesSourceRevisionAndSkipsStateWrite(t *testing.T) {
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	const skillMD = "---\nname: keep-skill\ndescription: Keep metadata.\n---\n\n# keep-skill\n"
+	archive := makeRepoZip(t, "owner-keep-"+sha[:7], []zipEntry{
+		{name: "skills/keep-skill/SKILL.md", content: skillMD},
+	})
+	startFakeGitHub(t, "owner", "keep", sha, archive)
+	home := setupAgents(t, "codex")
+
+	var addOut, addErr bytes.Buffer
+	if code := Run([]string{"add", "owner/keep", "--yes"}, &addOut, &addErr); code != 0 {
+		t.Fatalf("initial add failed: %d %s", code, addErr.String())
+	}
+
+	statePath, _ := store.StatePath()
+	past := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(statePath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	wantSrc := "https://github.com/owner/keep/tree/" + sha + "/skills/keep-skill"
+
+	// Re-run add with local identical copy AND a newly enabled blocked agent (claude).
+	cfgPath, _ := store.ConfigPath()
+	if err := store.Save(cfgPath, store.Config{Agents: []string{"codex", "claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	writeSkillDir(t, filepath.Join(home, ".claude", "skills"), "keep-skill", "Different personal copy.", nil, nil)
+
+	localDir := filepath.Join(t.TempDir(), "keep-skill")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var reOut, reErr bytes.Buffer
+	if code := Run([]string{"add", localDir, "--yes"}, &reOut, &reErr); code != 0 {
+		t.Fatalf("re-add exit code = %d, stderr = %q", code, reErr.String())
+	}
+
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Errorf("state.json was rewritten on no-op add: modtime = %v, want %v", info.ModTime(), past)
+	}
+	st, err := store.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Skills[0].Source != wantSrc || st.Skills[0].Revision != sha {
+		t.Errorf("Source/Revision overwritten: %+v", st.Skills[0])
+	}
+	if slices.Contains(st.Skills[0].Agents, "claude") {
+		t.Errorf("blocked agent claude should not be added to rec.Agents: %v", st.Skills[0].Agents)
+	}
+}
+
+func TestSyncNonTTYUnavailableAndStaleRecord(t *testing.T) {
+	home := setupAgents(t, "codex")
+	src := writeSkillDir(t, t.TempDir(), "gone-skill", "Unavailable sync.", nil, nil)
+	var addOut, addErr bytes.Buffer
+	if code := Run([]string{"add", src, "--yes"}, &addOut, &addErr); code != 0 {
+		t.Fatalf("add failed: %d %s", code, addErr.String())
+	}
+
+	cacheDir, _ := store.CacheDir()
+	_ = os.RemoveAll(cacheDir)
+	_ = os.RemoveAll(filepath.Join(home, ".agents", "skills", "gone-skill"))
+
+	// Non-TTY preview without --yes exits 0.
+	var prevOut, prevErr bytes.Buffer
+	if code := Run([]string{"sync"}, &prevOut, &prevErr); code != 0 {
+		t.Fatalf("non-TTY sync exit code = %d, want 0", code)
+	}
+	if !strings.Contains(prevOut.String(), "No local approved copy of gone-skill found.") {
+		t.Errorf("stdout = %q, want unavailable message", prevOut.String())
+	}
+
+	// Non-TTY with --yes exits 1.
+	var yesOut, yesErr bytes.Buffer
+	if code := Run([]string{"sync", "--yes"}, &yesOut, &yesErr); code != 1 {
+		t.Fatalf("sync --yes exit code = %d, want 1", code)
+	}
+
+	// Stale record deleted between preview and confirm exits 1.
+	statePath, _ := store.StatePath()
+	s, err := skills.Read(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := []cliRepairPlan{{
+		Record: store.SkillRecord{Name: "deleted-between", Hash: s.Hash},
+		Skill:  s,
+	}}
+	var staleOut, staleErr bytes.Buffer
+	if code := executeSync(&staleOut, &staleErr, home, statePath, cacheDir, plans, 0); code != 1 {
+		t.Fatalf("stale executeSync exit code = %d, want 1", code)
+	}
+	if !strings.Contains(staleOut.String(), "no longer tracked in state.json") {
+		t.Errorf("stdout = %q, want stale record message", staleOut.String())
+	}
+}
+
+func TestListCorruptConfigExitsOne(t *testing.T) {
+	isolateEnv(t)
+	cfgPath, err := store.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("{bad json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"list"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("list exit code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "cannot read saved agents") {
+		t.Errorf("stderr = %q, want corrupt config error", stderr.String())
+	}
+}
+
+func TestAddMultiSkillDuplicateBlockedAndRemoveSymlink(t *testing.T) {
+	t.Run("multi-skill repo without --skill", func(t *testing.T) {
+		const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		archive := makeRepoZip(t, "owner-multi-"+sha[:7], []zipEntry{
+			{name: "skills/alpha/SKILL.md", content: "---\nname: alpha\ndescription: Alpha.\n---\n"},
+			{name: "skills/beta/SKILL.md", content: "---\nname: beta\ndescription: Beta.\n---\n"},
+		})
+		startFakeGitHub(t, "owner", "multi", sha, archive)
+		home := setupAgents(t, "codex")
+
+		var out, errBuf bytes.Buffer
+		if code := Run([]string{"add", "owner/multi", "--yes"}, &out, &errBuf); code != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", code, errBuf.String())
+		}
+		for _, name := range []string{"alpha", "beta"} {
+			if _, err := os.Stat(filepath.Join(home, ".agents", "skills", name, "SKILL.md")); err != nil {
+				t.Errorf("expected %s installed: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("duplicate skill names in one repo", func(t *testing.T) {
+		const sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		archive := makeRepoZip(t, "owner-dup-"+sha[:7], []zipEntry{
+			{name: "a/dup/SKILL.md", content: "---\nname: dup\ndescription: First.\n---\n"},
+			{name: "b/dup/SKILL.md", content: "---\nname: dup\ndescription: Second.\n---\n"},
+		})
+		startFakeGitHub(t, "owner", "dup", sha, archive)
+		home := setupAgents(t, "codex")
+
+		var out, errBuf bytes.Buffer
+		if code := Run([]string{"add", "owner/dup", "--yes"}, &out, &errBuf); code != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), `Duplicate skill "dup"`) {
+			t.Errorf("stdout missing duplicate block message:\n%s", out.String())
+		}
+		if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "dup", "SKILL.md")); err != nil {
+			t.Errorf("expected first dup installed: %v", err)
+		}
+	})
+
+	t.Run("personal and symlink targets blocked on add", func(t *testing.T) {
+		home := setupAgents(t, "codex", "claude")
+		src := writeSkillDir(t, t.TempDir(), "block-me", "Incoming skill.", nil, nil)
+
+		// Personal copy at codex target.
+		writeSkillDir(t, filepath.Join(home, ".agents", "skills"), "block-me", "Personal copy.", nil, nil)
+
+		// Symlink at claude target.
+		claudeParent := filepath.Join(home, ".claude", "skills")
+		if err := os.MkdirAll(claudeParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := writeSkillDir(t, t.TempDir(), "ext-target", "External.", nil, nil)
+		if err := os.Symlink(target, filepath.Join(claudeParent, "block-me")); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errBuf bytes.Buffer
+		if code := Run([]string{"add", src, "--yes"}, &out, &errBuf); code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if strings.Count(out.String(), "blocked") < 2 {
+			t.Errorf("stdout should show both targets blocked:\n%s", out.String())
+		}
+		statePath, _ := store.StatePath()
+		if _, err := os.Lstat(statePath); !os.IsNotExist(err) {
+			t.Errorf("blocked add should not create state.json, err = %v", err)
+		}
+	})
+
+	t.Run("symlinked owned copy kept on remove", func(t *testing.T) {
+		home := setupAgents(t, "codex")
+		src := writeSkillDir(t, t.TempDir(), "sym-skill", "Symlink remove test.", nil, nil)
+		var addOut, addErr bytes.Buffer
+		if code := Run([]string{"add", src, "--yes"}, &addOut, &addErr); code != 0 {
+			t.Fatalf("add failed: %d %s", code, addErr.String())
+		}
+
+		codexDir := filepath.Join(home, ".agents", "skills", "sym-skill")
+		if err := os.RemoveAll(codexDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(src, codexDir); err != nil {
+			t.Fatal(err)
+		}
+
+		statePath, _ := store.StatePath()
+		past := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+		if err := os.Chtimes(statePath, past, past); err != nil {
+			t.Fatal(err)
+		}
+
+		var rmOut, rmErr bytes.Buffer
+		if code := Run([]string{"remove", "sym-skill", "--yes"}, &rmOut, &rmErr); code != 0 {
+			t.Fatalf("remove exit code = %d, stderr = %q", code, rmErr.String())
+		}
+		if !strings.Contains(rmOut.String(), "Left untouched:") || !strings.Contains(rmOut.String(), "symbolic link") {
+			t.Errorf("stdout missing symlink kept notice:\n%s", rmOut.String())
+		}
+		if fi, err := os.Lstat(codexDir); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("expected symlink preserved at %s, err = %v", codexDir, err)
+		}
+		if info, err := os.Stat(statePath); err != nil || !info.ModTime().Equal(past) {
+			t.Errorf("expected state.json untouched when only symlink kept, err = %v", err)
+		}
+	})
 }

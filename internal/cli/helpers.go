@@ -32,13 +32,44 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 		}
 		rem := fs.Args()
 		consumed := len(args) - len(rem)
-		if len(rem) > 0 && consumed > 0 && args[consumed-1] == "--" {
+		if len(rem) > 0 && consumed > 0 && endedWithTerminator(fs, args[:consumed]) {
 			pos = append(pos, rem...)
 			break
 		}
 		args = rem
 	}
 	return pos, nil
+}
+
+func endedWithTerminator(fs *flag.FlagSet, parsed []string) bool {
+	if len(parsed) == 0 || parsed[len(parsed)-1] != "--" {
+		return false
+	}
+	for i := 0; i < len(parsed); i++ {
+		s := parsed[i]
+		if s == "--" {
+			return true
+		}
+		if !strings.HasPrefix(s, "-") || s == "-" {
+			return false
+		}
+		name := s[1:]
+		if strings.HasPrefix(s, "--") {
+			name = s[2:]
+		}
+		if strings.Contains(name, "=") {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			return false
+		}
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			continue
+		}
+		i++ // skip flag value even when it is "--"
+	}
+	return false
 }
 
 func promptYesNo(in io.Reader, out io.Writer, prompt string, defaultYes bool) bool {

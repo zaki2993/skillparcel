@@ -171,7 +171,7 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 		return usageError(stderr, fmt.Sprintf("agents takes no arguments, got %q", fs.Arg(0)))
 	}
 
-	if isInteractive() {
+	if interactiveFn() {
 		return runTUI(stderr, tui.TabAgents)
 	}
 
@@ -213,10 +213,9 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		return usageError(stderr, fmt.Sprintf("list takes no arguments, got %q", fs.Arg(0)))
 	}
 
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(stderr, "skillparcel: cannot find your home folder: %v\n", err)
-		return 1
+	home, _, all, cfg, _, code := loadAgentsConfig(stderr)
+	if code != 0 {
+		return code
 	}
 	statePath, err := store.StatePath()
 	if err != nil {
@@ -229,13 +228,6 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var cfg store.Config
-	if cfgPath, err := store.ConfigPath(); err == nil {
-		if loaded, found, err := store.Load(cfgPath); err == nil && found {
-			cfg = loaded
-		}
-	}
-	all := agents.All(home, os.Getenv, customSpecs(cfg.Custom))
 	found := skills.Scan(uniqueAgentFolders(all))
 
 	type listItem struct {

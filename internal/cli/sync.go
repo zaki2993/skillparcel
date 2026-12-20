@@ -72,15 +72,17 @@ func runSync(args []string, stdout, stderr io.Writer) int {
 	}
 
 	printSyncPreview(stdout, home, plans, unavailable)
+	if !*yes && !interactiveFn() {
+		if len(plans) > 0 {
+			fmt.Fprintln(stdout, "Re-run with --yes to sync without a prompt.")
+		}
+		return 0
+	}
 	if len(plans) == 0 {
 		return 1
 	}
 
 	if !*yes {
-		if !interactiveFn() {
-			fmt.Fprintln(stdout, "Re-run with --yes to sync without a prompt.")
-			return 0
-		}
 		if !promptYesNo(stdin, stdout, "Repair missing copies? [Y/n]: ", true) {
 			fmt.Fprintln(stdout, "Sync canceled.")
 			return 0
@@ -104,7 +106,11 @@ func buildSyncPlans(state store.State, cfg store.Config, all []agents.Agent, cac
 		for _, a := range all {
 			selected := slices.Contains(cfg.Agents, a.Command)
 			assigned := slices.Contains(rec.Agents, a.Command)
-			if !selected && !assigned {
+			if len(rec.Agents) > 0 {
+				if !assigned {
+					continue
+				}
+			} else if !selected {
 				continue
 			}
 			dest := resolveManagedAgentPath(a, all, rec)
@@ -178,6 +184,7 @@ func executeSync(stdout, stderr io.Writer, home, statePath, cacheDir string, pla
 			return r.Name == rec.Name
 		})
 		if recIdx < 0 {
+			blockedTotal++
 			proofs = append(proofs, fmt.Sprintf("%s: no longer tracked in state.json", rec.Name))
 			continue
 		}

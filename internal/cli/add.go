@@ -72,6 +72,15 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	if source == "" {
 		return usageError(stderr, "source cannot be empty")
 	}
+	skillFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "skill" {
+			skillFlagSet = true
+		}
+	})
+	if skillFlagSet && strings.TrimSpace(*skillFilter) == "" {
+		return usageError(stderr, "--skill cannot be empty")
+	}
 
 	home, _, all, cfg, _, code := loadAgentsConfig(stderr)
 	if code != 0 {
@@ -118,10 +127,26 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	return executeAdd(stdout, stderr, home, statePath, cacheDir, selected, entries)
 }
 
+func isExplicitGitHubSource(source string) bool {
+	lower := strings.ToLower(source)
+	return strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "github.com/")
+}
+
 func loadSkillsFromSource(source, skillFilter string) ([]*skills.Skill, error) {
+	if !isExplicitGitHubSource(source) {
+		if info, err := os.Stat(source); err == nil && info.IsDir() {
+			return loadLocalSkill(source, skillFilter)
+		}
+	}
 	if repo, ok := github.Parse(source); ok {
 		return loadSkillsFromGitHub(repo, skillFilter)
 	}
+	return loadLocalSkill(source, skillFilter)
+}
+
+func loadLocalSkill(source, skillFilter string) ([]*skills.Skill, error) {
 	s, err := skills.Read(source)
 	if err != nil {
 		return nil, err
@@ -379,11 +404,6 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		return 1
 	}
 
-	selectedIDs := make([]string, 0, len(selected))
-	for _, a := range selected {
-		selectedIDs = append(selectedIDs, a.Command)
-	}
-
 	seenNames := make(map[string]bool, len(entries))
 	installedAgentsMap := make(map[string]bool)
 	var installedAgentList []agents.Agent
@@ -409,8 +429,10 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		})
 		hadExisting := recIdx >= 0
 		var rec store.SkillRecord
+		origHash := ""
 		if hadExisting {
 			rec = fresh.Skills[recIdx]
+			origHash = rec.Hash
 			if rec.Hash != s.Hash {
 				if hasExistingOwnedCopy(rec) {
 					blockedTotal += max(1, len(entry.Targets))
@@ -423,17 +445,13 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		} else {
 			rec = store.SkillRecord{Name: s.Name}
 		}
-		rec.Source = s.Source
-		rec.Hash = s.Hash
-		rec.Revision = s.Revision
-		for _, id := range selectedIDs {
-			if !slices.Contains(rec.Agents, id) {
-				rec.Agents = append(rec.Agents, id)
-			}
+		rec.Owned = slices.Clone(rec.Owned)
+		rec.Agents = slices.Clone(rec.Agents)
+		resultsCopy := make(map[string]store.Result, len(rec.Results)+len(selected))
+		for k, v := range rec.Results {
+			resultsCopy[k] = v
 		}
-		if rec.Results == nil {
-			rec.Results = make(map[string]store.Result, len(selected))
-		}
+		rec.Results = resultsCopy
 
 		skillCreated := 0
 		for _, t := range entry.Targets {
@@ -458,6 +476,9 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 				}
 				for _, a := range t.Agents {
 					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+					if !slices.Contains(rec.Agents, a.Command) {
+						rec.Agents = append(rec.Agents, a.Command)
+					}
 					proofs = append(proofs, fmt.Sprintf("%s ✓ %s", a.Name, shortPath(home, dest)))
 					if !installedAgentsMap[a.Command] {
 						installedAgentsMap[a.Command] = true
@@ -468,6 +489,9 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 				presentTotal++
 				for _, a := range t.Agents {
 					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+					if !slices.Contains(rec.Agents, a.Command) {
+						rec.Agents = append(rec.Agents, a.Command)
+					}
 					proofs = append(proofs, fmt.Sprintf("%s ✓ %s (already installed)", a.Name, shortPath(home, dest)))
 					if !installedAgentsMap[a.Command] {
 						installedAgentsMap[a.Command] = true
@@ -483,7 +507,12 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 			}
 		}
 
-		if skillCreated > 0 || (hadExisting && fresh.Skills[recIdx].Hash == s.Hash) {
+		if skillCreated > 0 {
+			if !hadExisting || origHash != s.Hash || rec.Source == "" {
+				rec.Source = s.Source
+				rec.Hash = s.Hash
+				rec.Revision = s.Revision
+			}
 			cacheApprovedCopy(cacheDir, s)
 			if hadExisting {
 				fresh.Skills[recIdx] = rec
