@@ -16,6 +16,12 @@ type keyMap struct {
 	Save    key.Binding
 	Add     key.Binding
 	Delete  key.Binding
+	Search  key.Binding
+	Sort    key.Binding
+	PrevCat key.Binding
+	NextCat key.Binding
+	PgUp    key.Binding
+	PgDown  key.Binding
 	Cancel  key.Binding
 	ForceQ  key.Binding
 	Quit    key.Binding
@@ -74,6 +80,30 @@ func newKeyMap() keyMap {
 		Delete: key.NewBinding(
 			key.WithKeys("d", "backspace"),
 			key.WithHelp("d", "remove custom"),
+		),
+		Search: key.NewBinding(
+			key.WithKeys("/"),
+			key.WithHelp("/", "search"),
+		),
+		Sort: key.NewBinding(
+			key.WithKeys("s"),
+			key.WithHelp("s", "sort"),
+		),
+		PrevCat: key.NewBinding(
+			key.WithKeys("["),
+			key.WithHelp("[", "prev category"),
+		),
+		NextCat: key.NewBinding(
+			key.WithKeys("]"),
+			key.WithHelp("]", "next category"),
+		),
+		PgUp: key.NewBinding(
+			key.WithKeys("pgup"),
+			key.WithHelp("pgup", "page up"),
+		),
+		PgDown: key.NewBinding(
+			key.WithKeys("pgdown"),
+			key.WithHelp("pgdn", "page down"),
 		),
 		Cancel: key.NewBinding(
 			key.WithKeys("esc"),

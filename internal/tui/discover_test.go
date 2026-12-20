@@ -1,0 +1,750 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/catalog"
+	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/registry"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+func sampleDiscoverCatalog() *catalog.Catalog {
+	return &catalog.Catalog{
+		Entries: []catalog.Entry{
+			{
+				Name:        "react-best-practices",
+				Repo:        "vercel-labs/agent-skills",
+				Path:        "skills/react-best-practices",
+				GitHubURL:   "https://github.com/vercel-labs/agent-skills/tree/main/skills/react-best-practices",
+				Description: "Optimize React and Next.js rendering performance and bundle size.",
+				Stars:       25000,
+				Installs:    500000,
+				License:     "MIT",
+				Official:    true,
+				Categories:  []string{"Frontend"},
+			},
+			{
+				Name:        "postgres-tuning",
+				Repo:        "supabase/agent-skills",
+				Path:        "skills/postgres-tuning",
+				GitHubURL:   "https://github.com/supabase/agent-skills/tree/main/skills/postgres-tuning",
+				Description: "Tune PostgreSQL queries, indexes, and schema migrations.",
+				Stars:       42000,
+				Installs:    120000,
+				License:     "Apache-2.0",
+				Official:    true,
+				Categories:  []string{"Backend"},
+			},
+			{
+				Name:        "alpha-css",
+				Repo:        "acme/web-skills",
+				Path:        "skills/alpha-css",
+				GitHubURL:   "https://github.com/acme/web-skills/tree/main/skills/alpha-css",
+				Description: "Clean CSS layout helpers for modern frontend apps.",
+				Stars:       1500,
+				Installs:    900000,
+				Categories:  []string{"Frontend", "Design"},
+			},
+			{
+				Name:        "docker-deploy",
+				Repo:        "ops/infra-skills",
+				Path:        "skills/docker-deploy",
+				GitHubURL:   "https://github.com/ops/infra-skills/tree/main/skills/docker-deploy",
+				Description: "Deploy containers reliably with Docker and Kubernetes.",
+				Stars:       8000,
+				Installs:    40000,
+				Categories:  []string{"DevOps"},
+			},
+		},
+	}
+}
+
+func assertBounds(t *testing.T, label string, content string, width, height int) {
+	t.Helper()
+	lines := strings.Split(content, "\n")
+	if len(lines) > height {
+		t.Errorf("%s (%dx%d): got %d lines, want <= %d", label, width, height, len(lines), height)
+	}
+	for i, line := range lines {
+		if got := lipgloss.Width(line); got > width {
+			t.Errorf("%s (%dx%d) line %d: width = %d, want <= %d\nline: %q", label, width, height, i+1, got, width, line)
+		}
+	}
+}
+
+func TestDiscoverLoadsEmbeddedCatalogSortedByStars(t *testing.T) {
+	m := NewModel(Options{InitialTab: TabDiscover})
+	if len(m.discoverItems) <= 500 {
+		t.Fatalf("embedded catalog loaded %d items, want > 500", len(m.discoverItems))
+	}
+	if m.discoverSort != catalog.SortStars {
+		t.Fatalf("default sort = %q, want %q", m.discoverSort, catalog.SortStars)
+	}
+	for i := 1; i < len(m.discoverItems); i++ {
+		if m.discoverItems[i].Stars > m.discoverItems[i-1].Stars {
+			t.Fatalf("items not sorted by stars desc at index %d: %d > %d",
+				i, m.discoverItems[i].Stars, m.discoverItems[i-1].Stars)
+		}
+	}
+}
+
+func TestDiscoverCategoryToggle(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab: TabDiscover,
+		Catalog:    sampleDiscoverCatalog(),
+	})
+	if m.activeDiscoverCategory() != "All" || len(m.discoverItems) != 4 {
+		t.Fatalf("initial category=%q items=%d, want All/4", m.activeDiscoverCategory(), len(m.discoverItems))
+	}
+
+	// Cycle right with ArrowRight -> Frontend.
+	m, _ = updateModel(m, keyPress(tea.KeyRight, "", 0))
+	if m.activeDiscoverCategory() != "Frontend" {
+		t.Fatalf("after right, category=%q, want Frontend", m.activeDiscoverCategory())
+	}
+	if len(m.discoverItems) != 2 {
+		t.Fatalf("Frontend items = %d, want 2", len(m.discoverItems))
+	}
+	for _, item := range m.discoverItems {
+		if !hasDiscoverCategory(item.Categories, "Frontend") {
+			t.Errorf("non-Frontend item shown: %+v", item)
+		}
+	}
+
+	// Cycle right with 'l' -> Backend.
+	m, _ = updateModel(m, keyPress('l', "l", 0))
+	if m.activeDiscoverCategory() != "Backend" || len(m.discoverItems) != 1 {
+		t.Fatalf("after l, category=%q items=%d, want Backend/1", m.activeDiscoverCategory(), len(m.discoverItems))
+	}
+
+	// Cycle left with 'h' -> Frontend, ArrowLeft -> All.
+	m, _ = updateModel(m, keyPress('h', "h", 0))
+	if m.activeDiscoverCategory() != "Frontend" {
+		t.Fatalf("after h, category=%q, want Frontend", m.activeDiscoverCategory())
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	if m.activeDiscoverCategory() != "All" || len(m.discoverItems) != 4 {
+		t.Fatalf("after left, category=%q items=%d, want All/4", m.activeDiscoverCategory(), len(m.discoverItems))
+	}
+
+	// Wrap backward with '[' -> General, forward with ']' -> All.
+	m, _ = updateModel(m, keyPress('[', "[", 0))
+	if m.activeDiscoverCategory() != "General" {
+		t.Fatalf("after [, category=%q, want General", m.activeDiscoverCategory())
+	}
+	m, _ = updateModel(m, keyPress(']', "]", 0))
+	if m.activeDiscoverCategory() != "All" {
+		t.Fatalf("after ], category=%q, want All", m.activeDiscoverCategory())
+	}
+}
+
+func TestDiscoverSortToggle(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab: TabDiscover,
+		Catalog:    sampleDiscoverCatalog(),
+	})
+
+	// Default Stars desc: postgres-tuning (42k) first.
+	if m.discoverItems[0].Name != "postgres-tuning" {
+		t.Fatalf("stars sort first = %q, want postgres-tuning", m.discoverItems[0].Name)
+	}
+
+	// Toggle -> Installs desc: alpha-css (900k) first.
+	m, _ = updateModel(m, keyPress('s', "s", 0))
+	if m.discoverSort != catalog.SortInstalls || m.discoverItems[0].Name != "alpha-css" {
+		t.Fatalf("installs sort: mode=%q first=%q, want installs/alpha-css", m.discoverSort, m.discoverItems[0].Name)
+	}
+
+	// Toggle -> Name asc: alpha-css, docker-deploy, postgres-tuning, react-best-practices.
+	m, _ = updateModel(m, keyPress('s', "s", 0))
+	if m.discoverSort != catalog.SortName || m.discoverItems[0].Name != "alpha-css" || m.discoverItems[1].Name != "docker-deploy" {
+		t.Fatalf("name sort: mode=%q order=%q,%q", m.discoverSort, m.discoverItems[0].Name, m.discoverItems[1].Name)
+	}
+
+	// Toggle -> back to Stars desc.
+	m, _ = updateModel(m, keyPress('s', "s", 0))
+	if m.discoverSort != catalog.SortStars || m.discoverItems[0].Name != "postgres-tuning" {
+		t.Fatalf("wrapped stars sort: mode=%q first=%q, want stars/postgres-tuning", m.discoverSort, m.discoverItems[0].Name)
+	}
+}
+
+func TestDiscoverSearchFocusTypingAndEsc(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab: TabDiscover,
+		Catalog:    sampleDiscoverCatalog(),
+		SearchFn: func(context.Context, string, int) ([]registry.Result, error) {
+			return nil, nil
+		},
+	})
+
+	// Focus search with '/'.
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	if !m.searchFocused {
+		t.Fatal("searchFocused = false after '/'")
+	}
+
+	// Typing q, 1, 2, 3, s, h, l, space must go into search input and NOT quit or switch tabs.
+	for _, r := range "q123shl " {
+		var cmd tea.Cmd
+		m, cmd = updateModel(m, keyPress(r, string(r), 0))
+		if m.tab != TabDiscover {
+			t.Fatalf("typing %q switched tab to %v", r, m.tab)
+		}
+		if cmd != nil {
+			if _, isQuit := cmd().(tea.QuitMsg); isQuit {
+				t.Fatalf("typing %q unexpectedly quit", r)
+			}
+		}
+	}
+	if got := m.searchInput.Value(); got != "q123shl " {
+		t.Fatalf("search value = %q, want %q", got, "q123shl ")
+	}
+
+	// Ctrl+C still quits while search is focused.
+	_, quitCmd := updateModel(m, keyPress('c', "", tea.ModCtrl))
+	if quitCmd == nil {
+		t.Fatal("ctrl+c in search returned nil cmd")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("ctrl+c in search returned %T, want tea.QuitMsg", quitCmd())
+	}
+
+	// Clear input and type "react".
+	m.searchInput.SetValue("")
+	m = typeText(m, "react")
+	if len(m.discoverItems) != 1 || m.discoverItems[0].Name != "react-best-practices" {
+		t.Fatalf("after typing react, got %d items: %+v", len(m.discoverItems), m.discoverItems)
+	}
+
+	// First Esc exits search input and keeps query active.
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if m.searchFocused {
+		t.Fatal("expected searchFocused=false after Esc")
+	}
+	if m.searchInput.Value() != "react" || len(m.discoverItems) != 1 {
+		t.Fatalf("expected filter kept after first Esc: val=%q len=%d", m.searchInput.Value(), len(m.discoverItems))
+	}
+
+	// Second Esc (in list) clears query and restores all catalog items.
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if m.searchInput.Value() != "" || len(m.discoverItems) != 4 {
+		t.Fatalf("expected filter cleared after second Esc: val=%q len=%d", m.searchInput.Value(), len(m.discoverItems))
+	}
+
+	// Enter and Down also blur search keeping query.
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m = typeText(m, "docker")
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.searchFocused || m.searchInput.Value() != "docker" {
+		t.Fatalf("after Enter in search: focused=%v val=%q", m.searchFocused, m.searchInput.Value())
+	}
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	if m.searchFocused || m.searchInput.Value() != "docker" {
+		t.Fatalf("after Down in search: focused=%v val=%q", m.searchFocused, m.searchInput.Value())
+	}
+}
+
+func TestDiscoverMultiSelectPersistenceAndEnterFeedback(t *testing.T) {
+	m := NewModel(Options{
+		InitialTab: TabDiscover,
+		Catalog:    sampleDiscoverCatalog(),
+		SearchFn: func(context.Context, string, int) ([]registry.Result, error) {
+			return nil, nil
+		},
+	})
+
+	// Enter on focused item with no selection.
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if !strings.Contains(m.status, `Focused "postgres-tuning"`) || !strings.Contains(m.status, "Phase 5") {
+		t.Fatalf("unexpected enter status for focused item: %q", m.status)
+	}
+
+	// Select postgres-tuning (index 0) with Space.
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	// Move down to react-best-practices (index 1) and select with 'x'.
+	m, _ = updateModel(m, keyPress('j', "j", 0))
+	m, _ = updateModel(m, keyPress('x', "x", 0))
+	if m.checkedCount() != 2 {
+		t.Fatalf("checkedCount = %d, want 2", m.checkedCount())
+	}
+
+	// Switch category and search — checked keys must persist.
+	m, _ = updateModel(m, keyPress(tea.KeyRight, "", 0)) // Frontend
+	if m.checkedCount() != 2 {
+		t.Fatalf("checkedCount after category switch = %d, want 2", m.checkedCount())
+	}
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m = typeText(m, "docker")
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	if m.checkedCount() != 2 {
+		t.Fatalf("checkedCount after search = %d, want 2", m.checkedCount())
+	}
+
+	// Enter shows selected count banner (read-only).
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if !strings.Contains(m.status, "Selected 2 skills for install") || !strings.Contains(m.status, "Phase 5") {
+		t.Fatalf("unexpected enter status for multi-select: %q", m.status)
+	}
+
+	// Clear search and switch back to All — postgres-tuning still checked.
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	if !m.discoverChecked[catalogKey("supabase/agent-skills", "skills/postgres-tuning")] {
+		t.Fatal("expected postgres-tuning to remain checked")
+	}
+	// Toggle off.
+	m, _ = updateModel(m, keyPress(tea.KeySpace, " ", 0))
+	if m.checkedCount() != 1 {
+		t.Fatalf("checkedCount after uncheck = %d, want 1", m.checkedCount())
+	}
+}
+
+func TestDiscoverLiveSearchDedupStaleAndCachedLookup(t *testing.T) {
+	var lookupCalls atomic.Int32
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+		SearchFn: func(_ context.Context, query string, _ int) ([]registry.Result, error) {
+			return []registry.Result{
+				// Duplicate of catalog entry (should be deduplicated).
+				{Source: "vercel-labs/agent-skills", SkillID: "react-best-practices", Name: "react-best-practices", Installs: 500000},
+				// Unlisted live result.
+				{Source: "community/react-tools", SkillID: "react-query-pro", Name: "react-query-pro", Installs: 4200},
+			}, nil
+		},
+		LookupFn: func(_ context.Context, source, skillID string) (registry.Detail, error) {
+			lookupCalls.Add(1)
+			return registry.Detail{
+				Name:        "react-query-pro",
+				Repo:        source,
+				Path:        "skills/react-query-pro",
+				GitHubURL:   "https://github.com/community/react-tools/tree/main/skills/react-query-pro",
+				Description: "TanStack Query patterns and caching strategies.",
+				Stars:       1350,
+				License:     "MIT",
+				Categories:  []string{"Frontend"},
+			}, nil
+		},
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	// Focus search and type "react".
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	var searchCmd tea.Cmd
+	for _, r := range "react" {
+		m, searchCmd = updateModel(m, keyPress(r, string(r), 0))
+	}
+	if searchCmd == nil {
+		t.Fatal("expected live search command")
+	}
+
+	// Send a stale result from an earlier sequence — must be ignored.
+	m, _ = updateModel(m, discoverSearchResultMsg{
+		seq:   m.discoverSearchSeq - 1,
+		query: "reac",
+		results: []registry.Result{
+			{Source: "stale/repo", SkillID: "stale-skill", Name: "stale-skill", Installs: 99},
+		},
+	})
+	if len(m.discoverItems) != 1 {
+		t.Fatalf("stale result was applied: got %d items", len(m.discoverItems))
+	}
+
+	// Execute real search cmd.
+	liveMsg := searchCmd()
+	if batch, ok := liveMsg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			if sub == nil {
+				continue
+			}
+			msg := sub()
+			if res, ok := msg.(discoverSearchResultMsg); ok {
+				m, _ = updateModel(m, res)
+			}
+		}
+	} else {
+		m, _ = updateModel(m, liveMsg)
+	}
+
+	if len(m.discoverItems) != 2 {
+		t.Fatalf("after live search, got %d items (want 1 catalog + 1 live): %+v", len(m.discoverItems), m.discoverItems)
+	}
+	if m.discoverItems[1].Origin != "live" || m.discoverItems[1].Enriched {
+		t.Fatalf("unexpected live item state: %+v", m.discoverItems[1])
+	}
+	if m.discoverLiveCount != 1 {
+		t.Fatalf("discoverLiveCount = %d, want 1", m.discoverLiveCount)
+	}
+
+	// Leave search and move down to focus the live result -> triggers LookupFn.
+	m, _ = updateModel(m, keyPress(tea.KeyEsc, "", 0))
+	var lookupCmd tea.Cmd
+	m, lookupCmd = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	if lookupCmd == nil {
+		t.Fatal("expected LookupFn cmd when focusing unenriched live item")
+	}
+
+	// View while loading shows loading details.
+	loadingView := m.View().Content
+	if !strings.Contains(loadingView, "Loading GitHub details") {
+		t.Error("expected inspector to show 'Loading GitHub details' while lookup is in flight")
+	}
+
+	// Deliver lookup result.
+	m, _ = updateModel(m, lookupCmd())
+	if lookupCalls.Load() != 1 {
+		t.Fatalf("lookupCalls = %d, want 1", lookupCalls.Load())
+	}
+	enriched := m.discoverItems[1]
+	if !enriched.Enriched || enriched.Stars != 1350 || !strings.Contains(enriched.Description, "TanStack Query") {
+		t.Fatalf("live item not enriched: %+v", enriched)
+	}
+
+	// View contains OSC-8 hyperlink for validated GitHub URL.
+	view := m.View().Content
+	wantOSC := "\x1b]8;;https://github.com/community/react-tools/tree/main/skills/react-query-pro\x1b\\"
+	if !strings.Contains(view, wantOSC) {
+		t.Errorf("inspector missing OSC-8 hyperlink %q", wantOSC)
+	}
+
+	// Move away, clear/re-search, focus again -> served from cache, NO second LookupFn call.
+	m, _ = updateModel(m, keyPress(tea.KeyUp, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyDown, "", 0))
+	if lookupCalls.Load() != 1 {
+		t.Fatalf("expected cached lookup (1 call), got %d calls", lookupCalls.Load())
+	}
+
+	// Rebuild from live raw applies cached detail immediately.
+	m.rebuildDiscoverItems()
+	if !m.discoverItems[1].Enriched || m.discoverItems[1].Stars != 1350 {
+		t.Fatalf("expected rebuilt live item enriched from cache: %+v", m.discoverItems[1])
+	}
+}
+
+func TestDiscoverSearchDebounceTick(t *testing.T) {
+	var called atomic.Int32
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: 15 * time.Millisecond,
+		SearchFn: func(_ context.Context, _ string, _ int) ([]registry.Result, error) {
+			called.Add(1)
+			return nil, nil
+		},
+	})
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m.searchInput.SetValue("g")
+	var cmd tea.Cmd
+	m, cmd = updateModel(m, keyPress('o', "o", 0))
+	if cmd == nil {
+		t.Fatal("expected debounced tick command")
+	}
+	if called.Load() != 0 {
+		t.Fatal("SearchFn should not run before debounce tick fires")
+	}
+	// Fire stale tick -> ignored.
+	_, staleCmd := updateModel(m, discoverSearchTickMsg{seq: m.discoverSearchSeq - 1, query: "g"})
+	if staleCmd != nil {
+		t.Fatal("stale tick should return nil cmd")
+	}
+	// Fire matching tick -> returns search cmd.
+	_, realCmd := updateModel(m, discoverSearchTickMsg{seq: m.discoverSearchSeq, query: "go"})
+	if realCmd == nil {
+		t.Fatal("matching tick should return search cmd")
+	}
+	realCmd()
+	if called.Load() != 1 {
+		t.Fatalf("called = %d, want 1", called.Load())
+	}
+}
+
+func TestDiscoverDirectRepoInput(t *testing.T) {
+	for _, input := range []string{"acme/my-skills", "https://github.com/acme/my-skills"} {
+		t.Run(input, func(t *testing.T) {
+			var gotRepo github.Repo
+			m := NewModel(Options{
+				InitialTab:     TabDiscover,
+				Catalog:        sampleDiscoverCatalog(),
+				SearchDebounce: -1,
+				RepoBrowseFn: func(_ context.Context, repo github.Repo) ([]DiscoverItem, error) {
+					gotRepo = repo
+					return []DiscoverItem{
+						{
+							Key:         repoKey(repo.String(), "skills/hello"),
+							Name:        "hello-skill",
+							Repo:        repo.String(),
+							SkillID:     "hello-skill",
+							Path:        "skills/hello",
+							GitHubURL:   repo.Tree("main", "skills/hello"),
+							Description: "A greeting skill from direct repo lookup.",
+							Stars:       777,
+							Categories:  []string{"General"},
+							Origin:      "github",
+							Enriched:    true,
+						},
+					}, nil
+				},
+			})
+			m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+			m.searchFocused = true
+			m.searchInput.SetValue(input)
+			cmd := m.onDiscoverQueryChanged()
+			if cmd == nil {
+				t.Fatal("expected RepoBrowseFn command")
+			}
+			m, _ = updateModel(m, cmd())
+			if gotRepo.String() != "acme/my-skills" {
+				t.Fatalf("RepoBrowseFn got %q, want acme/my-skills", gotRepo.String())
+			}
+			if len(m.discoverItems) != 1 || m.discoverItems[0].Name != "hello-skill" || m.discoverItems[0].Origin != "github" {
+				t.Fatalf("unexpected repo items: %+v", m.discoverItems)
+			}
+			if !strings.Contains(m.View().Content, "hello-skill") {
+				t.Error("view missing hello-skill from repo browse")
+			}
+		})
+	}
+
+	// Error case shows warning cleanly.
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        sampleDiscoverCatalog(),
+		SearchDebounce: -1,
+		RepoBrowseFn: func(_ context.Context, _ github.Repo) ([]DiscoverItem, error) {
+			return nil, errors.New("not found")
+		},
+	})
+	m.searchInput.SetValue("missing/repo")
+	cmd := m.onDiscoverQueryChanged()
+	m, _ = updateModel(m, cmd())
+	if !strings.Contains(m.status, "Cannot load missing/repo") {
+		t.Fatalf("expected repo error status, got %q", m.status)
+	}
+}
+
+func TestBrowseGitHubRepoOffline(t *testing.T) {
+	origBase := github.BaseURL
+	origRaw := github.RawBaseURL
+	t.Cleanup(func() {
+		github.BaseURL = origBase
+		github.RawBaseURL = origRaw
+	})
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/demo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"owner":            map[string]string{"login": "acme"},
+				"name":             "demo",
+				"default_branch":   "main",
+				"stargazers_count": 321,
+				"description":      "Demo skills repo",
+				"license":          map[string]string{"spdx_id": "MIT"},
+				"topics":           []string{"frontend"},
+			})
+		case "/repos/acme/demo/git/trees/main":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tree": []map[string]string{
+					{"path": "skills/good/SKILL.md", "type": "blob"},
+					{"path": "tests/fixture/SKILL.md", "type": "blob"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/acme/demo/main/skills/good/SKILL.md" {
+			_, _ = w.Write([]byte("---\nname: good-skill\ndescription: Builds React components fast.\n---\n"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer rawSrv.Close()
+
+	github.BaseURL = apiSrv.URL
+	github.RawBaseURL = rawSrv.URL
+
+	items, err := browseGitHubRepo(context.Background(), github.Repo{Owner: "acme", Name: "demo"})
+	if err != nil {
+		t.Fatalf("browseGitHubRepo failed: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items, want 1 (tests/fixture ignored)", len(items))
+	}
+	it := items[0]
+	if it.Name != "good-skill" || it.Stars != 321 || it.License != "MIT" || it.Origin != "github" || !it.Enriched {
+		t.Fatalf("unexpected item: %+v", it)
+	}
+	if !strings.Contains(it.Description, "React components") {
+		t.Errorf("unexpected description: %q", it.Description)
+	}
+}
+
+func TestDiscoverAgentStatusFromStateAndDisk(t *testing.T) {
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+
+	// Create a disk skill in Claude Code's destination folder (~/.claude/skills/react-best-practices).
+	var claudeDest string
+	for _, a := range all {
+		if a.Command == "claude" {
+			claudeDest = agents.Destination(a, all)
+		}
+	}
+	skillDir := filepath.Join(claudeDest, "react-best-practices")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: react-best-practices\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		Config:      store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound: true,
+		State: store.State{
+			Skills: []store.SkillRecord{
+				{
+					Name:   "postgres-tuning",
+					Agents: []string{"codex"},
+					Results: map[string]store.Result{
+						"codex": {Installed: true, Path: filepath.Join(home, ".agents", "skills", "postgres-tuning")},
+					},
+				},
+			},
+		},
+		AllAgents:  all,
+		Detections: dets,
+		LookPath:   lookPath,
+		Catalog:    sampleDiscoverCatalog(),
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 130, Height: 34})
+
+	// Cursor 0 = postgres-tuning: Codex installed (state), Claude not installed.
+	view := m.View().Content
+	if !strings.Contains(view, "● Codex  installed") {
+		t.Errorf("expected Codex installed in inspector:\n%s", view)
+	}
+	if !strings.Contains(view, "○ Claude Code  not installed") {
+		t.Errorf("expected Claude Code not installed in inspector:\n%s", view)
+	}
+
+	// Cursor 1 = react-best-practices: Claude installed (disk), Codex not installed.
+	m, _ = updateModel(m, keyPress('j', "j", 0))
+	view = m.View().Content
+	if !strings.Contains(view, "● Claude Code  installed") {
+		t.Errorf("expected Claude Code installed from disk:\n%s", view)
+	}
+	if !strings.Contains(view, "○ Codex  not installed") {
+		t.Errorf("expected Codex not installed:\n%s", view)
+	}
+	if !strings.Contains(view, "~/.claude/skills/react-best-practices") {
+		t.Errorf("expected shortened path ~/.claude/skills/react-best-practices:\n%s", view)
+	}
+	if !strings.Contains(view, "✓") {
+		t.Error("expected installed checkmark badge in list row")
+	}
+
+	// Unconfigured agents shows guidance message.
+	emptyAgents := NewModel(Options{
+		InitialTab: TabDiscover,
+		Catalog:    sampleDiscoverCatalog(),
+	})
+	emptyAgents, _ = updateModel(emptyAgents, tea.WindowSizeMsg{Width: 130, Height: 34})
+	if !strings.Contains(emptyAgents.View().Content, "No agents set. Press 3 to choose agents.") {
+		t.Error("expected 'No agents set. Press 3 to choose agents.' in inspector")
+	}
+}
+
+func TestOSC8Validation(t *testing.T) {
+	style := lipgloss.NewStyle()
+	valid := osc8Link("https://github.com/acme/repo/tree/main/skills/a", "github.com/acme/repo/...", style)
+	if !strings.Contains(valid, "\x1b]8;;https://github.com/acme/repo/tree/main/skills/a\x1b\\") {
+		t.Fatalf("expected OSC-8 hyperlink for valid URL, got %q", valid)
+	}
+	for _, bad := range []string{
+		"http://github.com/acme/repo",
+		"https://evil.example/acme/repo",
+		"https://github.com/acme/repo\x1b[31m",
+		"https://github.com/acme/repo\nfoo",
+		"https://github.com/",
+		"javascript:alert(1)",
+	} {
+		out := osc8Link(bad, "display", style)
+		if strings.Contains(out, "\x1b]8;;") {
+			t.Errorf("osc8Link(%q) unexpectedly emitted OSC-8: %q", bad, out)
+		}
+	}
+}
+
+func TestDiscoverLayoutBounds(t *testing.T) {
+	sizes := []struct{ w, h int }{
+		{40, 12},
+		{80, 24},
+		{100, 30},
+		{140, 40},
+	}
+
+	home, cfgPath, statePath, all, dets, lookPath := testEnv(t)
+	newBase := func() Model {
+		return NewModel(Options{
+			Home:        home,
+			ConfigPath:  cfgPath,
+			StatePath:   statePath,
+			Config:      store.Config{Agents: []string{"codex", "claude"}},
+			ConfigFound: true,
+			AllAgents:   all,
+			Detections:  dets,
+			LookPath:    lookPath,
+			Catalog:     sampleDiscoverCatalog(),
+		})
+	}
+
+	for _, sz := range sizes {
+		// List focused with OSC-8 link.
+		m := newBase()
+		m, _ = updateModel(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		assertBounds(t, "list-focused", m.View().Content, sz.w, sz.h)
+
+		// Search focused.
+		m, _ = updateModel(m, keyPress('/', "/", 0))
+		assertBounds(t, "search-focused", m.View().Content, sz.w, sz.h)
+
+		// With live results.
+		m = newBase()
+		m.discoverLiveRaw = []registry.Result{
+			{Source: "very-long-owner-name/extremely-long-repository-name", SkillID: "super-long-live-skill-name", Name: "super-long-live-skill-name", Installs: 12345},
+		}
+		m.rebuildDiscoverItems()
+		m, _ = updateModel(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		assertBounds(t, "live-results", m.View().Content, sz.w, sz.h)
+
+		// Empty search results.
+		m = newBase()
+		m.searchInput.SetValue("zzzzzz-no-match")
+		m.rebuildDiscoverItems()
+		m, _ = updateModel(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		assertBounds(t, "empty-results", m.View().Content, sz.w, sz.h)
+	}
+}

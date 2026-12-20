@@ -186,6 +186,7 @@ func (m *Model) saveAgents() {
 	m.config = newCfg
 	m.savedAgents = slices.Clone(selectedIDs)
 	m.activeAgents = resolveAgentNames(m.allAgents, selectedIDs)
+	m.refreshInstalledCache()
 
 	count := len(selectedIDs)
 	label := pluralize(count, "agent", "agents")
@@ -232,6 +233,7 @@ func (m *Model) applySyncToExistingSkills() {
 		}
 	}
 	m.state = next
+	m.refreshInstalledCache()
 	skillCount := len(next.Skills)
 	m.closeModal()
 	m.setStatus(

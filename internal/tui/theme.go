@@ -32,6 +32,12 @@ type theme struct {
 	statusWarn      lipgloss.Style
 	badgeBuiltin    lipgloss.Style
 	badgeCustom     lipgloss.Style
+	badgeLive       lipgloss.Style
+	badgeOfficial   lipgloss.Style
+	chipActive      lipgloss.Style
+	chipInactive    lipgloss.Style
+	link            lipgloss.Style
+	star            lipgloss.Style
 	modalBox        lipgloss.Style
 	btnActive       lipgloss.Style
 	btnInactive     lipgloss.Style
@@ -135,6 +141,25 @@ func newTheme(isDark bool) theme {
 			Foreground(accentColor).
 			Background(accentBg).
 			Padding(0, 1),
+		badgeLive: lipgloss.NewStyle().
+			Foreground(accentColor),
+		badgeOfficial: lipgloss.NewStyle().
+			Foreground(greenColor).
+			Background(pillBg).
+			Padding(0, 1),
+		chipActive: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(accentColor).
+			Background(accentBg).
+			Padding(0, 1),
+		chipInactive: lipgloss.NewStyle().
+			Foreground(mutedColor).
+			Padding(0, 1),
+		link: lipgloss.NewStyle().
+			Foreground(accentColor).
+			Underline(true),
+		star: lipgloss.NewStyle().
+			Foreground(amberColor),
 		modalBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(accentColor),
