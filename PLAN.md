@@ -91,10 +91,10 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ### Phase 4: Discover tab with categories, star sort, and live search
 
-- [ ] Build `internal/tui/discover.go` with category chips (`All`, `Frontend`, `Backend`, `Testing`, `DevOps`, `Design`, `Security`, `AI`, `Docs`), always-visible search input, and one-key sort toggle (`Stars`, `Installs`, `Name`).
-- [ ] Show clean aligned rows: `[x]`/`[ ]` toggle, skill name, category badge, `★` star count, and `✓` installed badge.
-- [ ] Build the right-hand detail card: full description, clickable OSC-8 GitHub link, repo + install count, and live per-agent status for the focused skill.
-- [ ] Wire debounced live `skills.sh` search results below catalog matches (plus direct `owner/repo` and GitHub URL lookup) so users can find and inspect any unlisted skill seamlessly.
+- [x] Build `internal/tui/discover.go` with category chips (`All`, `Frontend`, `Backend`, `Testing`, `DevOps`, `Design`, `Security`, `AI`, `Docs`), always-visible search input, and one-key sort toggle (`Stars`, `Installs`, `Name`).
+- [x] Show clean aligned rows: `[x]`/`[ ]` toggle, skill name, category badge, `★` star count, and `✓` installed badge.
+- [x] Build the right-hand detail card: full description, clickable OSC-8 GitHub link, repo + install count, and live per-agent status for the focused skill.
+- [x] Wire debounced live `skills.sh` search results below catalog matches (plus direct `owner/repo` and GitHub URL lookup) so users can find and inspect any unlisted skill seamlessly.
 
 **Try it.** Toggle `Frontend`, sort by stars, filter by `react`, then type an unlisted keyword and watch live `skills.sh` results appear with descriptions and links.
 

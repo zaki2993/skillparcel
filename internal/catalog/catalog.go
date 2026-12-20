@@ -285,8 +285,9 @@ func matchCategories(parts ...string) []string {
 	return matched
 }
 
-// CleanDescription removes control characters, collapses whitespace to single
-// spaces, and truncates cleanly at a word boundary to at most 600 runes.
+// CleanDescription removes control and format characters, collapses whitespace
+// to single spaces, and truncates cleanly at a word boundary to at most 600
+// runes.
 func CleanDescription(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -294,8 +295,8 @@ func CleanDescription(s string) string {
 		switch {
 		case unicode.IsSpace(r):
 			b.WriteByte(' ')
-		case unicode.IsControl(r):
-			// Strip control characters.
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			// Strip control and bidi/format characters.
 		default:
 			b.WriteRune(r)
 		}

@@ -150,6 +150,11 @@ func TestCleanDescription(t *testing.T) {
 		t.Errorf("CleanDescription = %q", got)
 	}
 
+	gotBidi := CleanDescription("Safe\u202eText\u200dHere\u200f!\u061c")
+	if gotBidi != "SafeTextHere!" {
+		t.Errorf("CleanDescription bidi = %q, want %q", gotBidi, "SafeTextHere!")
+	}
+
 	long := strings.Repeat("word ", 140)
 	trunc := CleanDescription(long)
 	if n := utf8.RuneCountInString(trunc); n > maxDescRunes {
