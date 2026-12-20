@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
+	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/tui"
 )
@@ -24,6 +25,12 @@ import (
 // Version is the release version. Release builds set it with
 // -ldflags "-X github.com/zaki2993/skillparcel/internal/cli.Version=v1.2.3".
 var Version = "dev"
+
+// Package-level IO and interactivity seams for tests.
+var (
+	stdin         io.Reader = os.Stdin
+	interactiveFn           = isInteractive
+)
 
 const helpText = `Skillparcel installs agent skills across your AI coding agents.
 
@@ -34,10 +41,10 @@ Usage:
 
 Commands:
   agents           Show detected agents and their skills folders.
-  list             Show saved skills from state.json.
-  add <source>     Install a skill (planned for v2 Phases 5-6).
-  remove <name>    Remove a managed skill (planned for v2 Phases 5-6).
-  sync             Repair missing managed copies (planned for v2 Phases 5-6).
+  list             Show managed and personal skills with agent status.
+  add <source>     Install a skill from owner/repo, GitHub URL, or local folder.
+  remove <name>    Remove unchanged managed copies of a skill.
+  sync             Repair missing copies of managed skills.
 
 Flags:
   -h, --help       Show this help.
@@ -57,7 +64,8 @@ without a terminal.
 const listHelpText = `Usage:
   skillparcel list
 
-Show saved skills recorded in state.json.
+Show managed skills from state.json and personal skills found in agent folders,
+with live per-agent disk status.
 This command only reads disk state and creates no files.
 `
 
@@ -86,39 +94,22 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runAgents(fs.Args()[1:], stdout, stderr)
 		case "list":
 			return runList(fs.Args()[1:], stdout, stderr)
-		case "add", "remove", "sync":
-			return runDeferred(cmd, fs.Args()[1:], stdout, stderr)
+		case "add":
+			return runAdd(fs.Args()[1:], stdout, stderr)
+		case "remove":
+			return runRemove(fs.Args()[1:], stdout, stderr)
+		case "sync":
+			return runSync(fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}
 	}
 
-	if !isInteractive() {
+	if !interactiveFn() {
 		fmt.Fprint(stdout, helpText)
 		return 0
 	}
 	return runTUI(stderr, tui.TabDiscover)
-}
-
-func runDeferred(cmd string, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			usage := cmd
-			switch cmd {
-			case "add":
-				usage = "add <source>"
-			case "remove":
-				usage = "remove <name>"
-			}
-			fmt.Fprintf(stdout, "Usage: skillparcel %s\nThis command is planned for v2 Phases 5-6.\n", usage)
-			return 0
-		}
-		return usageError(stderr, err.Error())
-	}
-	fmt.Fprintf(stderr, "skillparcel: %q will be wired in v2 Phases 5-6.\n", cmd)
-	return 1
 }
 
 func runTUI(stderr io.Writer, initialTab tui.Tab) int {
@@ -180,7 +171,7 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 		return usageError(stderr, fmt.Sprintf("agents takes no arguments, got %q", fs.Arg(0)))
 	}
 
-	if isInteractive() {
+	if interactiveFn() {
 		return runTUI(stderr, tui.TabAgents)
 	}
 
@@ -222,10 +213,9 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		return usageError(stderr, fmt.Sprintf("list takes no arguments, got %q", fs.Arg(0)))
 	}
 
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(stderr, "skillparcel: cannot find your home folder: %v\n", err)
-		return 1
+	home, _, all, cfg, _, code := loadAgentsConfig(stderr)
+	if code != 0 {
+		return code
 	}
 	statePath, err := store.StatePath()
 	if err != nil {
@@ -237,35 +227,124 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "skillparcel: cannot read saved skills: %v\nFix or delete %s, then try again.\n", err, statePath)
 		return 1
 	}
-	if len(state.Skills) == 0 {
+
+	found := skills.Scan(uniqueAgentFolders(all))
+
+	type listItem struct {
+		name  string
+		lines []string
+	}
+	managedNames := make(map[string]bool)
+	managedReals := make(map[string]bool)
+	var items []listItem
+
+	for _, r := range state.Skills {
+		if strings.TrimSpace(r.Name) == "" {
+			continue
+		}
+		managedNames[strings.ToLower(r.Name)] = true
+		for _, p := range r.Owned {
+			if p == "" {
+				continue
+			}
+			managedReals[p] = true
+			managedReals[agents.ResolvePath(p)] = true
+		}
+
+		lines := []string{r.Name + " (managed)"}
+		if r.Source != "" {
+			src := shortPath(home, r.Source)
+			if r.Revision != "" {
+				src += " (" + shortSHA(r.Revision) + ")"
+			}
+			lines = append(lines, "  Source: "+src)
+		}
+		if len(r.Agents) > 0 {
+			lines = append(lines, "  Agents: "+strings.Join(agentNamesOrIDs(all, r.Agents), ", "))
+		}
+		for _, a := range all {
+			selected := slices.Contains(cfg.Agents, a.Command)
+			assigned := slices.Contains(r.Agents, a.Command)
+			dest := resolveManagedAgentPath(a, all, r)
+			st, cmpErr := skills.Compare(dest, r.Hash)
+			if st != skills.Missing {
+				managedReals[agents.ResolvePath(dest)] = true
+			}
+			if !selected && !assigned && st == skills.Missing {
+				continue
+			}
+			status := formatDiskStatus(st, cmpErr)
+			lines = append(lines, fmt.Sprintf("  %s  %s  %s", a.Name, status, shortPath(home, dest)))
+		}
+		items = append(items, listItem{name: r.Name, lines: lines})
+	}
+
+	personalGroups := make(map[string][]skills.Found)
+	var personalOrder []string
+	for _, f := range found {
+		if f.Skill == nil {
+			continue
+		}
+		lowName := strings.ToLower(f.Skill.Name)
+		if managedNames[lowName] || managedReals[f.Real] || managedReals[f.Path] {
+			continue
+		}
+		if _, exists := personalGroups[lowName]; !exists {
+			personalOrder = append(personalOrder, lowName)
+		}
+		personalGroups[lowName] = append(personalGroups[lowName], f)
+	}
+	for _, key := range personalOrder {
+		group := personalGroups[key]
+		first := group[0]
+		lines := []string{
+			first.Skill.Name + " (personal)",
+			"  Location: " + shortPath(home, first.Path),
+		}
+		for _, a := range all {
+			for _, f := range group {
+				if agents.Reads(a, filepath.Dir(f.Path)) {
+					lines = append(lines, fmt.Sprintf("  %s  ✓  %s", a.Name, shortPath(home, f.Path)))
+					break
+				}
+			}
+		}
+		items = append(items, listItem{name: first.Skill.Name, lines: lines})
+	}
+
+	if len(items) == 0 {
 		fmt.Fprintln(stdout, "No saved skills yet.")
 		return 0
 	}
 
-	var specs []agents.CustomSpec
-	if cfgPath, err := store.ConfigPath(); err == nil {
-		if cfg, found, err := store.Load(cfgPath); err == nil && found {
-			specs = customSpecs(cfg.Custom)
-		}
-	}
-	all := agents.All(home, os.Getenv, specs)
-	records := slices.Clone(state.Skills)
-	slices.SortStableFunc(records, func(a, b store.SkillRecord) int {
-		return strings.Compare(a.Name, b.Name)
+	slices.SortStableFunc(items, func(a, b listItem) int {
+		return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 	})
-	for i, r := range records {
+	for i, it := range items {
 		if i > 0 {
 			fmt.Fprintln(stdout)
 		}
-		fmt.Fprintln(stdout, r.Name)
-		if r.Source != "" {
-			fmt.Fprintf(stdout, "  Source: %s\n", shortPath(home, r.Source))
-		}
-		if len(r.Agents) > 0 {
-			fmt.Fprintf(stdout, "  Agents: %s\n", strings.Join(agentNamesOrIDs(all, r.Agents), ", "))
+		for _, line := range it.lines {
+			fmt.Fprintln(stdout, line)
 		}
 	}
 	return 0
+}
+
+func formatDiskStatus(st skills.CopyState, cmpErr error) string {
+	switch st {
+	case skills.Same:
+		return "✓"
+	case skills.Changed:
+		if cmpErr != nil {
+			return "! error"
+		}
+		return "~ modified"
+	case skills.Link:
+		return "link"
+	default:
+		return "✗ missing"
+	}
 }
 
 func loadAgentsConfig(stderr io.Writer) (home, cfgPath string, all []agents.Agent, cfg store.Config, found bool, code int) {

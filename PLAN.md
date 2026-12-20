@@ -109,9 +109,9 @@ No new Go dependencies are required. Remove `charm.land/huh/v2` in phase 1.
 
 ### Phase 6: Direct CLI commands, polish, and release readiness
 
-- [ ] Implement clean non-interactive CLI subcommands (`add`, `list`, `remove`, `sync`, `agents`, `--help`, `--version`) sharing the same core logic and exit codes (`0` ok/cancel, `1` failure, `2` bad args).
-- [ ] Verify narrow terminals (80x24), light/dark themes, keyboard-only navigation, `TERM=dumb`, and Ctrl+C/SIGINT handling in a real PTY.
-- [ ] Update `README.md` with the new v2 quick start, screenshots/layout notes, and verify cross-platform builds (Linux and macOS, amd64 and arm64).
+- [x] Implement clean non-interactive CLI subcommands (`add`, `list`, `remove`, `sync`, `agents`, `--help`, `--version`) sharing the same core logic and exit codes (`0` ok/cancel, `1` failure, `2` bad args).
+- [x] Verify narrow terminals (80x24), light/dark themes, keyboard-only navigation, `TERM=dumb`, and Ctrl+C/SIGINT handling in a real PTY.
+- [x] Update `README.md` with the new v2 quick start, screenshots/layout notes, and verify cross-platform builds (Linux and macOS, amd64 and arm64).
 
 **Try it.** Run `skillparcel list` without a TTY, run `skillparcel add owner/repo`, and complete a full fresh-user session inside an isolated PTY.
 
