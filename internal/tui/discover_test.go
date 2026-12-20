@@ -269,10 +269,10 @@ func TestDiscoverMultiSelectPersistenceAndEnterFeedback(t *testing.T) {
 		},
 	})
 
-	// Enter on focused item with no selection.
+	// Enter on focused item with no agents selected warns without downloading.
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
-	if !strings.Contains(m.status, `Focused "postgres-tuning"`) || !strings.Contains(m.status, "Phase 5") {
-		t.Fatalf("unexpected enter status for focused item: %q", m.status)
+	if m.status != "No agents selected. Press 3 to choose agents first." {
+		t.Fatalf("unexpected enter status with no agents: %q", m.status)
 	}
 
 	// Select postgres-tuning (index 0) with Space.
@@ -296,10 +296,10 @@ func TestDiscoverMultiSelectPersistenceAndEnterFeedback(t *testing.T) {
 		t.Fatalf("checkedCount after search = %d, want 2", m.checkedCount())
 	}
 
-	// Enter shows selected count banner (read-only).
+	// Enter with no agents selected keeps selection and prompts user to choose agents.
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
-	if !strings.Contains(m.status, "Selected 2 skills for install") || !strings.Contains(m.status, "Phase 5") {
-		t.Fatalf("unexpected enter status for multi-select: %q", m.status)
+	if m.status != "No agents selected. Press 3 to choose agents first." {
+		t.Fatalf("unexpected enter status for multi-select with no agents: %q", m.status)
 	}
 
 	// Clear search and switch back to All — postgres-tuning still checked.
@@ -916,10 +916,10 @@ func TestDiscoverSharedAgentFolderDetection(t *testing.T) {
 
 	// Cursor 0 = postgres-tuning: both Pi and OpenCode see it in ~/.agents/skills.
 	view := m.View().Content
-	if !strings.Contains(view, "● Pi  installed") {
+	if !strings.Contains(view, "Pi ✓") {
 		t.Errorf("expected Pi installed from shared ~/.agents/skills:\n%s", view)
 	}
-	if !strings.Contains(view, "● OpenCode  installed") {
+	if !strings.Contains(view, "OpenCode ✓") {
 		t.Errorf("expected OpenCode installed from shared ~/.agents/skills:\n%s", view)
 	}
 	if !strings.Contains(view, "~/.agents/skills/postgres-tuning") {
@@ -929,10 +929,10 @@ func TestDiscoverSharedAgentFolderDetection(t *testing.T) {
 	// Cursor 1 = react-best-practices: OpenCode sees it in ~/.claude/skills; Pi does not.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
 	view = m.View().Content
-	if !strings.Contains(view, "○ Pi  not installed") {
+	if !strings.Contains(view, "Pi ○ not installed") {
 		t.Errorf("expected Pi not installed for ~/.claude/skills skill:\n%s", view)
 	}
-	if !strings.Contains(view, "● OpenCode  installed") {
+	if !strings.Contains(view, "OpenCode ✓") {
 		t.Errorf("expected OpenCode installed from ~/.claude/skills:\n%s", view)
 	}
 	if !strings.Contains(view, "~/.claude/skills/react-best-practices") {
@@ -1129,20 +1129,20 @@ func TestDiscoverAgentStatusFromStateAndDisk(t *testing.T) {
 
 	// Cursor 0 = postgres-tuning: Codex installed (state), Claude not installed.
 	view := m.View().Content
-	if !strings.Contains(view, "● Codex  installed") {
+	if !strings.Contains(view, "Codex ✓") {
 		t.Errorf("expected Codex installed in inspector:\n%s", view)
 	}
-	if !strings.Contains(view, "○ Claude Code  not installed") {
+	if !strings.Contains(view, "Claude Code ○ not installed") {
 		t.Errorf("expected Claude Code not installed in inspector:\n%s", view)
 	}
 
 	// Cursor 1 = react-best-practices: Claude installed (disk), Codex not installed.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
 	view = m.View().Content
-	if !strings.Contains(view, "● Claude Code  installed") {
+	if !strings.Contains(view, "Claude Code ✓") {
 		t.Errorf("expected Claude Code installed from disk:\n%s", view)
 	}
-	if !strings.Contains(view, "○ Codex  not installed") {
+	if !strings.Contains(view, "Codex ○ not installed") {
 		t.Errorf("expected Codex not installed:\n%s", view)
 	}
 	if !strings.Contains(view, "~/.claude/skills/react-best-practices") {

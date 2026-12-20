@@ -141,12 +141,14 @@ func runTUI(stderr io.Writer, initialTab tui.Tab) int {
 	if cat, err := catalog.Load(); err == nil {
 		catPtr = &cat
 	}
+	cacheDir, _ := store.CacheDir()
 
 	detections := agents.Detect(all, exec.LookPath)
 	if err := tui.Run(tui.Options{
 		Home:           home,
 		ConfigPath:     cfgPath,
 		StatePath:      statePath,
+		CacheDir:       cacheDir,
 		Config:         cfg,
 		ConfigFound:    found,
 		State:          state,

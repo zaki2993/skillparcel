@@ -88,11 +88,13 @@ type Options struct {
 	Out          io.Writer
 
 	// Optional Discover tab dependencies and tuning (all nil-safe).
-	Catalog        *catalog.Catalog
-	SearchFn       func(ctx context.Context, query string, limit int) ([]registry.Result, error)
-	LookupFn       func(ctx context.Context, source, skillID string) (registry.Detail, error)
-	RepoBrowseFn   func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
-	SearchDebounce time.Duration // Defaults to DefaultSearchDebounce via CLI; <= 0 disables delay for instant unit tests.
+	CacheDir         string
+	Catalog          *catalog.Catalog
+	SearchFn         func(ctx context.Context, query string, limit int) ([]registry.Result, error)
+	LookupFn         func(ctx context.Context, source, skillID string) (registry.Detail, error)
+	RepoBrowseFn     func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
+	PrepareInstallFn func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)
+	SearchDebounce   time.Duration // Defaults to DefaultSearchDebounce via CLI; <= 0 disables delay for instant unit tests.
 }
 
 // Run starts the full-screen Bubble Tea program until the user quits.
@@ -128,6 +130,7 @@ type Model struct {
 	home            string
 	configPath      string
 	statePath       string
+	cacheDir        string
 	config          store.Config
 	savedAgents     []string
 	preservedCustom []store.CustomAgent
@@ -155,6 +158,7 @@ type Model struct {
 	discoverSort         catalog.SortBy
 	discoverCursor       int
 	discoverChecked      map[string]bool
+	discoverCheckedItems map[string]DiscoverItem
 	discoverSearchSeq    int
 	discoverLookupSeq    int
 	discoverFocusedKey   string
@@ -175,6 +179,15 @@ type Model struct {
 	installedSkills      map[string]bool
 	installedByAgent     map[string]map[string]bool
 	installedPaths       map[string]map[string]string
+
+	// Install flow state.
+	prepareInstallFn func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)
+	installSeq       int
+	installCancel    context.CancelFunc
+
+	// Installed tab state.
+	installedItems  []installedSkillItem
+	installedCursor int
 }
 
 // NewModel returns an initialized shell model from opts.
@@ -251,6 +264,10 @@ func NewModel(opts Options) Model {
 	if repoBrowseFn == nil {
 		repoBrowseFn = browseGitHubRepo
 	}
+	prepareInstallFn := opts.PrepareInstallFn
+	if prepareInstallFn == nil {
+		prepareInstallFn = prepareInstall
+	}
 	debounce := opts.SearchDebounce
 	if debounce < 0 {
 		debounce = 0
@@ -260,39 +277,43 @@ func NewModel(opts Options) Model {
 	searchInput := newSearchInput(len(cat.Entries), theme.isDark)
 
 	m := Model{
-		tab:             tab,
-		activeAgents:    active,
-		width:           defaultWidth,
-		height:          defaultHeight,
-		theme:           theme,
-		keys:            newKeyMap(),
-		home:            opts.Home,
-		configPath:      opts.ConfigPath,
-		statePath:       opts.StatePath,
-		config:          opts.Config,
-		savedAgents:     slices.Clone(opts.Config.Agents),
-		preservedCustom: findPreservedCustom(opts.Home, opts.Config.Custom, all),
-		firstRun:        firstRun,
-		state:           cloneState(opts.State),
-		allAgents:       all,
-		detections:      dets,
-		lookPath:        lookPath,
-		selected:        selected,
-		status:          initStatus,
-		statusTone:      initTone,
-		catalog:         cat,
-		searchFn:        searchFn,
-		lookupFn:        lookupFn,
-		repoBrowseFn:    repoBrowseFn,
-		searchDebounce:  debounce,
-		searchInput:     searchInput,
-		discoverSort:    catalog.SortStars,
-		discoverChecked: make(map[string]bool),
-		lookupCache:     make(map[string]registry.Detail),
-		lookupInFlight:  make(map[string]bool),
-		lookupFailed:    make(map[string]string),
+		tab:                  tab,
+		activeAgents:         active,
+		width:                defaultWidth,
+		height:               defaultHeight,
+		theme:                theme,
+		keys:                 newKeyMap(),
+		home:                 opts.Home,
+		configPath:           opts.ConfigPath,
+		statePath:            opts.StatePath,
+		cacheDir:             opts.CacheDir,
+		config:               opts.Config,
+		savedAgents:          slices.Clone(opts.Config.Agents),
+		preservedCustom:      findPreservedCustom(opts.Home, opts.Config.Custom, all),
+		firstRun:             firstRun,
+		state:                cloneState(opts.State),
+		allAgents:            all,
+		detections:           dets,
+		lookPath:             lookPath,
+		selected:             selected,
+		status:               initStatus,
+		statusTone:           initTone,
+		catalog:              cat,
+		searchFn:             searchFn,
+		lookupFn:             lookupFn,
+		repoBrowseFn:         repoBrowseFn,
+		prepareInstallFn:     prepareInstallFn,
+		searchDebounce:       debounce,
+		searchInput:          searchInput,
+		discoverSort:         catalog.SortStars,
+		discoverChecked:      make(map[string]bool),
+		discoverCheckedItems: make(map[string]DiscoverItem),
+		lookupCache:          make(map[string]registry.Detail),
+		lookupInFlight:       make(map[string]bool),
+		lookupFailed:         make(map[string]string),
 	}
 	m.refreshInstalledCache()
+	m.refreshInstalledTab()
 	m.rebuildDiscoverItems()
 	return m
 }
@@ -316,6 +337,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg:
 		return m.updateDiscoverAsync(msg)
+	case installPreparedMsg:
+		return m.updateInstallAsync(msg)
 	}
 
 	if m.modal.kind != modalNone {
@@ -336,6 +359,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		case key.Matches(km, m.keys.Tab2):
 			m.tab = TabInstalled
+			m.refreshInstalledTab()
 			return m, nil
 		case key.Matches(km, m.keys.Tab3):
 			m.tab = TabAgents
@@ -346,6 +370,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd := m.maybeLookupFocused()
 				return m, cmd
 			}
+			if m.tab == TabInstalled {
+				m.refreshInstalledTab()
+			}
 			return m, nil
 		case key.Matches(km, m.keys.PrevTab):
 			m.tab = (m.tab + tabCount - 1) % tabCount
@@ -353,10 +380,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd := m.maybeLookupFocused()
 				return m, cmd
 			}
+			if m.tab == TabInstalled {
+				m.refreshInstalledTab()
+			}
 			return m, nil
 		}
 		if m.tab == TabAgents {
 			return m.updateAgents(km)
+		}
+		if m.tab == TabInstalled {
+			return m.updateInstalled(km)
 		}
 		if m.tab == TabDiscover {
 			return m.updateDiscover(km)
@@ -540,6 +573,9 @@ func (m Model) renderPanel(width, height int) string {
 		if m.tab == TabAgents {
 			return m.renderAgents(width, height)
 		}
+		if m.tab == TabInstalled {
+			return m.renderInstalled(width, height)
+		}
 		if m.tab == TabDiscover {
 			return m.renderDiscover(width, height)
 		}
@@ -561,6 +597,8 @@ func (m Model) renderPanel(width, height int) string {
 		body = m.renderModal(contentW, contentH)
 	case m.tab == TabAgents:
 		body = m.renderAgents(contentW, contentH)
+	case m.tab == TabInstalled:
+		body = m.renderInstalled(contentW, contentH)
 	case m.tab == TabDiscover:
 		body = m.renderDiscover(contentW, contentH)
 	default:
@@ -681,6 +719,42 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "←→ enter esc"
+	case m.modal.kind == modalInstallLoading:
+		if width >= 30 {
+			hints = []hint{
+				{"esc", "cancel"},
+				{"ctrl+c", "quit"},
+			}
+		} else {
+			hints = []hint{
+				{"esc", ""},
+				{"^c", ""},
+			}
+		}
+		fallback = "esc ^c"
+	case m.modal.kind == modalInstallPreview, m.modal.kind == modalShareConfirm, m.modal.kind == modalRemoveConfirm:
+		if width >= 54 {
+			hints = []hint{
+				{"←→", "choose"},
+				{"↑↓", "scroll"},
+				{"enter", "confirm"},
+				{"esc", "cancel"},
+			}
+		} else if width >= 36 {
+			hints = []hint{
+				{"←→", ""},
+				{"↑↓", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
+		} else {
+			hints = []hint{
+				{"←→", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
+		}
+		fallback = "←→ enter esc"
 	case m.tab == TabDiscover && m.searchFocused:
 		switch {
 		case width >= 46:
@@ -752,6 +826,7 @@ func (m Model) renderFooter(width int) string {
 				{"/", "search"},
 				{"s", "sort"},
 				{"space", "select"},
+				{"enter", "install"},
 				{"1-3", "tabs"},
 				{"q", "quit"},
 			}
@@ -762,7 +837,8 @@ func (m Model) renderFooter(width int) string {
 				{"/", "search"},
 				{"s", "sort"},
 				{"space", "sel"},
-				{"1-3", "tabs"},
+				{"enter", "inst"},
+				{"1-3", ""},
 				{"q", "quit"},
 			}
 		case width >= 44:
@@ -772,7 +848,7 @@ func (m Model) renderFooter(width int) string {
 				{"/", "find"},
 				{"s", "sort"},
 				{"space", ""},
-				{"1-3", ""},
+				{"enter", ""},
 				{"q", ""},
 			}
 		default:
@@ -785,6 +861,44 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "↑↓ ←→ / s q"
+	case m.tab == TabInstalled:
+		switch {
+		case width >= 94:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"s", "share"},
+				{"r", "repair"},
+				{"d", "remove"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 68:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"s", "share"},
+				{"r", "repair"},
+				{"d", "del"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 42:
+			hints = []hint{
+				{"↑↓", ""},
+				{"s", ""},
+				{"r", ""},
+				{"d", ""},
+				{"1-3", ""},
+				{"q", ""},
+			}
+		default:
+			hints = []hint{
+				{"s", ""},
+				{"r", ""},
+				{"d", ""},
+				{"q", ""},
+			}
+		}
+		fallback = "s r d q"
 	case m.tab == TabAgents:
 		switch {
 		case width >= 94:

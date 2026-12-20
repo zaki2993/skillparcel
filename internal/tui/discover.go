@@ -451,62 +451,53 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case key.Matches(msg, m.keys.Toggle):
 		if len(m.discoverItems) > 0 && m.discoverCursor < len(m.discoverItems) {
-			k := m.discoverItems[m.discoverCursor].Key
-			if m.discoverChecked[k] {
-				delete(m.discoverChecked, k)
+			item := m.discoverItems[m.discoverCursor]
+			if m.discoverChecked[item.Key] {
+				delete(m.discoverChecked, item.Key)
+				delete(m.discoverCheckedItems, item.Key)
 			} else {
-				m.discoverChecked[k] = true
+				m.discoverChecked[item.Key] = true
+				m.discoverCheckedItems[item.Key] = item
 			}
 		}
 	case key.Matches(msg, m.keys.SelectAll):
 		if !m.discoverRepoMode {
 			return m, nil
 		}
-		var repoKeys []string
+		var repoItems []DiscoverItem
 		allChecked := true
 		for _, item := range m.discoverItems {
 			if item.Origin != "github" {
 				continue
 			}
-			repoKeys = append(repoKeys, item.Key)
+			repoItems = append(repoItems, item)
 			if !m.discoverChecked[item.Key] {
 				allChecked = false
 			}
 		}
-		if len(repoKeys) == 0 {
+		if len(repoItems) == 0 {
 			return m, nil
 		}
 		repo := m.discoverRepoQuery
 		if repo == "" {
 			repo = "repo"
 		}
-		label := pluralize(len(repoKeys), "skill", "skills")
+		label := pluralize(len(repoItems), "skill", "skills")
 		if allChecked {
-			for _, k := range repoKeys {
-				delete(m.discoverChecked, k)
+			for _, item := range repoItems {
+				delete(m.discoverChecked, item.Key)
+				delete(m.discoverCheckedItems, item.Key)
 			}
-			m.setDiscoverStatus(fmt.Sprintf("Deselected %d %s from %s.", len(repoKeys), label, repo), statusToneMuted)
+			m.setDiscoverStatus(fmt.Sprintf("Deselected %d %s from %s.", len(repoItems), label, repo), statusToneMuted)
 		} else {
-			for _, k := range repoKeys {
-				m.discoverChecked[k] = true
+			for _, item := range repoItems {
+				m.discoverChecked[item.Key] = true
+				m.discoverCheckedItems[item.Key] = item
 			}
-			m.setDiscoverStatus(fmt.Sprintf("Selected %d %s from %s.", len(repoKeys), label, repo), statusToneOk)
+			m.setDiscoverStatus(fmt.Sprintf("Selected %d %s from %s.", len(repoItems), label, repo), statusToneOk)
 		}
 	case key.Matches(msg, m.keys.Save):
-		if n := m.checkedCount(); n > 0 {
-			m.setStatus(
-				fmt.Sprintf("Selected %d %s for install. Install preview arrives in Phase 5.", n, pluralize(n, "skill", "skills")),
-				statusToneOk,
-			)
-		} else if len(m.discoverItems) > 0 && m.discoverCursor < len(m.discoverItems) {
-			name := m.discoverItems[m.discoverCursor].Name
-			m.setStatus(
-				fmt.Sprintf("Focused %q. Install preview arrives in Phase 5.", name),
-				statusToneMuted,
-			)
-		} else {
-			m.setStatus("No skills match the current filter.", statusToneWarn)
-		}
+		return m, m.startDiscoverInstall()
 	}
 	return m, nil
 }
@@ -1803,20 +1794,27 @@ func (m Model) buildInspectorAgentLines(item DiscoverItem, innerW int) []string 
 		}
 		return lines
 	}
+	var installedAgents []agents.Agent
 	for _, a := range configured {
 		installed := m.isAgentSkillInstalled(a.Command, item.Name)
-		symbol := "○"
-		statusText := "not installed"
-		style := m.theme.statusAbsent
-		if installed {
-			symbol = "●"
-			statusText = "installed"
-			style = m.theme.statusInstalled
-		}
-		row := fmt.Sprintf("%s %s  %s", symbol, a.Name, statusText)
-		lines = append(lines, style.Render(truncateWidth(row, innerW)))
 		dest := shortPath(m.home, m.agentSkillPath(a, item.Name))
-		lines = append(lines, m.theme.muted.Render(truncateWidth("  "+dest, innerW)))
+		if installed {
+			installedAgents = append(installedAgents, a)
+			row := fmt.Sprintf("%s ✓ %s", a.Name, dest)
+			if lipgloss.Width(row) <= innerW {
+				lines = append(lines, m.theme.statusInstalled.Render(row))
+			} else {
+				lines = append(lines, m.theme.statusInstalled.Render(truncateWidth(a.Name+" ✓ installed", innerW)))
+				lines = append(lines, m.theme.muted.Render(truncateWidth("  "+dest, innerW)))
+			}
+		} else {
+			row := fmt.Sprintf("%s ○ not installed", a.Name)
+			lines = append(lines, m.theme.statusAbsent.Render(truncateWidth(row, innerW)))
+			lines = append(lines, m.theme.muted.Render(truncateWidth("  "+dest, innerW)))
+		}
+	}
+	if hints := collectReloadHints(installedAgents); hints != "" {
+		lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+hints, innerW)))
 	}
 	return lines
 }

@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/skills"
 )
 
 type modalKind int
@@ -16,6 +17,10 @@ const (
 	modalNone modalKind = iota
 	modalAddCustom
 	modalSyncSkills
+	modalInstallLoading
+	modalInstallPreview
+	modalShareConfirm
+	modalRemoveConfirm
 )
 
 type modalState struct {
@@ -29,6 +34,27 @@ type modalState struct {
 	syncIDs    []string
 	syncNames  []string
 	syncChoice int // 0 = Yes (default), 1 = No
+
+	// Install loading modal state.
+	loadingSeq   int
+	loadingNames []string
+
+	// Install preview modal state.
+	installEntries []installPreviewEntry
+	installChoice  int // 0 = Install (default), 1 = Cancel
+	previewScroll  int
+
+	// Share confirmation modal state.
+	shareItem    installedSkillItem
+	shareSkill   *skills.Skill
+	shareTargets []installPreviewTarget
+	shareChoice  int // 0 = Share (default), 1 = Cancel
+	shareScroll  int
+
+	// Remove confirmation modal state.
+	removePlan   removePlan
+	removeChoice int // 0 = Remove, 1 = Cancel (default)
+	removeScroll int
 }
 
 func (m *Model) openAddCustomModal() tea.Cmd {
@@ -65,6 +91,43 @@ func (m *Model) openSyncModal(ids, names []string) {
 	}
 }
 
+func (m *Model) openInstallLoadingModal(seq int, names []string) {
+	m.modal = modalState{
+		kind:         modalInstallLoading,
+		loadingSeq:   seq,
+		loadingNames: names,
+	}
+}
+
+func (m *Model) openInstallPreviewModal(entries []installPreviewEntry) {
+	m.modal = modalState{
+		kind:           modalInstallPreview,
+		installEntries: entries,
+		installChoice:  0, // Default to Install.
+		previewScroll:  0,
+	}
+}
+
+func (m *Model) openShareModal(item installedSkillItem, s *skills.Skill, targets []installPreviewTarget) {
+	m.modal = modalState{
+		kind:         modalShareConfirm,
+		shareItem:    item,
+		shareSkill:   s,
+		shareTargets: targets,
+		shareChoice:  0, // Default to Share.
+		shareScroll:  0,
+	}
+}
+
+func (m *Model) openRemoveModal(plan removePlan) {
+	m.modal = modalState{
+		kind:         modalRemoveConfirm,
+		removePlan:   plan,
+		removeChoice: 1, // Default to Cancel.
+		removeScroll: 0,
+	}
+}
+
 func (m *Model) closeModal() {
 	m.modal = modalState{}
 }
@@ -84,6 +147,14 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateAddCustomModal(msg)
 	case modalSyncSkills:
 		return m.updateSyncModal(msg)
+	case modalInstallLoading:
+		return m.updateInstallLoadingModal(msg)
+	case modalInstallPreview:
+		return m.updateInstallPreviewModal(msg)
+	case modalShareConfirm:
+		return m.updateShareConfirmModal(msg)
+	case modalRemoveConfirm:
+		return m.updateRemoveConfirmModal(msg)
 	default:
 		return m, nil
 	}
@@ -160,12 +231,150 @@ func (m Model) updateSyncModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) updateInstallLoadingModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		if m.installCancel != nil {
+			m.installCancel()
+			m.installCancel = nil
+		}
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.cancelInstallLoading()
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.closeModal()
+		m.setStatus("Install canceled.", statusToneMuted)
+		return m, nil
+	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
+		m.modal.installChoice = 1 - m.modal.installChoice
+		return m, nil
+	case key.Matches(km, m.keys.Up):
+		if m.modal.previewScroll > 0 {
+			m.modal.previewScroll--
+		}
+		return m, nil
+	case key.Matches(km, m.keys.Down):
+		m.modal.previewScroll++
+		return m, nil
+	case key.Matches(km, m.keys.PgUp):
+		m.modal.previewScroll = max(0, m.modal.previewScroll-5)
+		return m, nil
+	case key.Matches(km, m.keys.PgDown):
+		m.modal.previewScroll += 5
+		return m, nil
+	case km.Code == tea.KeyEnter:
+		if m.modal.installChoice == 0 {
+			m.confirmInstall()
+		} else {
+			m.closeModal()
+			m.setStatus("Install canceled.", statusToneMuted)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) updateShareConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.closeModal()
+		m.setStatus("Share canceled.", statusToneMuted)
+		return m, nil
+	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
+		m.modal.shareChoice = 1 - m.modal.shareChoice
+		return m, nil
+	case key.Matches(km, m.keys.Up):
+		if m.modal.shareScroll > 0 {
+			m.modal.shareScroll--
+		}
+		return m, nil
+	case key.Matches(km, m.keys.Down):
+		m.modal.shareScroll++
+		return m, nil
+	case km.Code == tea.KeyEnter:
+		if m.modal.shareChoice == 0 {
+			m.confirmShare()
+		} else {
+			m.closeModal()
+			m.setStatus("Share canceled.", statusToneMuted)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) updateRemoveConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.closeModal()
+		m.setStatus("Removal canceled.", statusToneMuted)
+		return m, nil
+	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
+		m.modal.removeChoice = 1 - m.modal.removeChoice
+		return m, nil
+	case key.Matches(km, m.keys.Up):
+		if m.modal.removeScroll > 0 {
+			m.modal.removeScroll--
+		}
+		return m, nil
+	case key.Matches(km, m.keys.Down):
+		m.modal.removeScroll++
+		return m, nil
+	case km.Code == tea.KeyEnter:
+		if m.modal.removeChoice == 0 {
+			m.confirmRemove()
+		} else {
+			m.closeModal()
+			m.setStatus("Removal canceled.", statusToneMuted)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
 func (m Model) renderModal(width, height int) string {
 	switch m.modal.kind {
 	case modalAddCustom:
 		return m.renderAddCustomModal(width, height)
 	case modalSyncSkills:
 		return m.renderSyncModal(width, height)
+	case modalInstallLoading:
+		return m.renderInstallLoadingModal(width, height)
+	case modalInstallPreview:
+		return m.renderInstallPreviewModal(width, height)
+	case modalShareConfirm:
+		return m.renderShareConfirmModal(width, height)
+	case modalRemoveConfirm:
+		return m.renderRemoveConfirmModal(width, height)
 	default:
 		return ""
 	}
@@ -315,6 +524,347 @@ func (m Model) renderSyncModal(width, height int) string {
 		}
 		lines = append(lines, m.theme.body.Render(truncateWidth(wrapped, innerW)))
 	}
+	if innerH >= 7 && len(lines)+len(btnLines) < innerH {
+		lines = append(lines, "")
+	}
+	lines = append(lines, btnLines...)
+
+	body := fitLines(lines, min(len(lines), innerH))
+	if !hasBorder {
+		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
+	}
+	box := m.theme.modalBox.
+		Padding(padY, padX).
+		Width(boxW).
+		Render(body)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) renderInstallLoadingModal(width, height int) string {
+	boxW := min(width, 58)
+	if boxW < 24 {
+		boxW = width
+	}
+	padX, padY := 2, 1
+	if boxW < 36 || height < 10 {
+		padX, padY = 1, 0
+	}
+	hasBorder := boxW >= 10 && height >= 6
+	borderSize := 0
+	if hasBorder {
+		borderSize = 2
+	}
+	innerW := max(1, boxW-borderSize-2*padX)
+	innerH := max(1, height-borderSize-2*padY)
+
+	lines := make([]string, 0, innerH)
+	lines = append(lines, m.theme.title.Render(truncateWidth("Preparing install…", innerW)))
+	if innerH >= 6 {
+		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
+	}
+	if innerH >= 8 {
+		lines = append(lines, "")
+	}
+	count := len(m.modal.loadingNames)
+	summary := fmt.Sprintf("Fetching and validating %d %s…", count, pluralize(count, "skill", "skills"))
+	for _, w := range wrapWords(summary, innerW) {
+		if len(lines) >= innerH-1 {
+			break
+		}
+		lines = append(lines, m.theme.body.Render(truncateWidth(w, innerW)))
+	}
+	if count > 0 && len(lines) < innerH-1 {
+		joined := strings.Join(m.modal.loadingNames, ", ")
+		for _, w := range wrapWords(joined, innerW) {
+			if len(lines) >= innerH-1 {
+				break
+			}
+			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
+		}
+	}
+	if len(lines) < innerH {
+		if innerH >= 8 && len(lines)+1 < innerH {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.theme.muted.Render(truncateWidth("Press Esc to cancel.", innerW)))
+	}
+
+	body := fitLines(lines, min(len(lines), innerH))
+	if !hasBorder {
+		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
+	}
+	box := m.theme.modalBox.
+		Padding(padY, padX).
+		Width(boxW).
+		Render(body)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) renderInstallPreviewModal(width, height int) string {
+	boxW := min(width, 76)
+	if boxW < 24 {
+		boxW = width
+	}
+	padX, padY := 2, 1
+	if boxW < 40 || height < 10 {
+		padX, padY = 1, 0
+	}
+	hasBorder := boxW >= 10 && height >= 6
+	borderSize := 0
+	if hasBorder {
+		borderSize = 2
+	}
+	innerW := max(1, boxW-borderSize-2*padX)
+	innerH := max(1, height-borderSize-2*padY)
+
+	var content []string
+	for ei, entry := range m.modal.installEntries {
+		s := entry.Prepared.Skill
+		if s == nil {
+			continue
+		}
+		if ei > 0 {
+			content = append(content, "")
+		}
+		head := s.Name
+		meta := fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files"))
+		content = append(content, m.theme.bodyBold.Render(truncateWidth(head+"  "+meta, innerW)))
+
+		srcLine := entry.Prepared.Item.Repo
+		if entry.Prepared.ShortSHA != "" {
+			srcLine += " @ " + entry.Prepared.ShortSHA
+		}
+		if srcLine != "" {
+			content = append(content, m.theme.muted.Render(truncateWidth(srcLine, innerW)))
+		}
+		if entry.Scripts > 0 {
+			warn := fmt.Sprintf("! Contains %d script %s (never executed by Skillparcel)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
+			for _, w := range wrapWords(warn, innerW) {
+				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+			}
+		}
+
+		for _, t := range entry.Targets {
+			agentNames := make([]string, len(t.Agents))
+			for i, a := range t.Agents {
+				agentNames[i] = a.Name
+			}
+			var statusLabel string
+			var style lipgloss.Style
+			switch t.Status {
+			case skills.New:
+				statusLabel = "new"
+				style = m.theme.statusInstalled
+			case skills.Present:
+				statusLabel = "already installed"
+				style = m.theme.muted
+			default:
+				statusLabel = "blocked"
+				style = m.theme.statusWarn
+			}
+			line := fmt.Sprintf("  %s: %s", strings.Join(agentNames, ", "), statusLabel)
+			content = append(content, style.Render(truncateWidth(line, innerW)))
+			content = append(content, m.theme.body.Render(truncateWidth("    "+shortPath(m.home, t.Dest), innerW)))
+			if len(t.Others) > 0 {
+				shared := "    also read by " + strings.Join(t.Others, ", ")
+				content = append(content, m.theme.muted.Render(truncateWidth(shared, innerW)))
+			}
+			if t.Status == skills.Blocked && t.Reason != "" {
+				for _, w := range wrapWords(t.Reason, max(1, innerW-4)) {
+					content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
+				}
+			}
+		}
+	}
+
+	count := len(m.modal.installEntries)
+	title := fmt.Sprintf("Install %d %s?", count, pluralize(count, "skill", "skills"))
+	return m.renderScrollableChoiceModal(
+		width, height, boxW, padX, padY, hasBorder, innerW, innerH,
+		title, content, m.modal.previewScroll,
+		"Install", "Cancel", m.modal.installChoice,
+	)
+}
+
+func (m Model) renderShareConfirmModal(width, height int) string {
+	boxW := min(width, 72)
+	if boxW < 24 {
+		boxW = width
+	}
+	padX, padY := 2, 1
+	if boxW < 40 || height < 10 {
+		padX, padY = 1, 0
+	}
+	hasBorder := boxW >= 10 && height >= 6
+	borderSize := 0
+	if hasBorder {
+		borderSize = 2
+	}
+	innerW := max(1, boxW-borderSize-2*padX)
+	innerH := max(1, height-borderSize-2*padY)
+
+	item := m.modal.shareItem
+	var content []string
+	intro := fmt.Sprintf("Copy %q to remaining selected agents:", item.Name)
+	for _, w := range wrapWords(intro, innerW) {
+		content = append(content, m.theme.body.Render(truncateWidth(w, innerW)))
+	}
+	if !item.Managed {
+		note := "Your original personal copy stays untouched and unowned."
+		for _, w := range wrapWords(note, innerW) {
+			content = append(content, m.theme.muted.Render(truncateWidth(w, innerW)))
+		}
+	}
+	content = append(content, "")
+	for _, t := range m.modal.shareTargets {
+		agentNames := make([]string, len(t.Agents))
+		for i, a := range t.Agents {
+			agentNames[i] = a.Name
+		}
+		statusLabel := "new"
+		style := m.theme.statusInstalled
+		if t.Status == skills.Present {
+			statusLabel = "already installed"
+			style = m.theme.muted
+		} else if t.Status == skills.Blocked {
+			statusLabel = "blocked"
+			style = m.theme.statusWarn
+		}
+		content = append(content, style.Render(truncateWidth(fmt.Sprintf("  %s: %s", strings.Join(agentNames, ", "), statusLabel), innerW)))
+		content = append(content, m.theme.body.Render(truncateWidth("    "+shortPath(m.home, t.Dest), innerW)))
+		if len(t.Others) > 0 {
+			content = append(content, m.theme.muted.Render(truncateWidth("    also read by "+strings.Join(t.Others, ", "), innerW)))
+		}
+		if t.Status == skills.Blocked && t.Reason != "" {
+			for _, w := range wrapWords(t.Reason, max(1, innerW-4)) {
+				content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
+			}
+		}
+	}
+
+	title := fmt.Sprintf("Share %s?", item.Name)
+	return m.renderScrollableChoiceModal(
+		width, height, boxW, padX, padY, hasBorder, innerW, innerH,
+		title, content, m.modal.shareScroll,
+		"Share", "Cancel", m.modal.shareChoice,
+	)
+}
+
+func (m Model) renderRemoveConfirmModal(width, height int) string {
+	boxW := min(width, 72)
+	if boxW < 24 {
+		boxW = width
+	}
+	padX, padY := 2, 1
+	if boxW < 40 || height < 10 {
+		padX, padY = 1, 0
+	}
+	hasBorder := boxW >= 10 && height >= 6
+	borderSize := 0
+	if hasBorder {
+		borderSize = 2
+	}
+	innerW := max(1, boxW-borderSize-2*padX)
+	innerH := max(1, height-borderSize-2*padY)
+
+	plan := m.modal.removePlan
+	var content []string
+	if len(plan.Removable) > 0 {
+		content = append(content, m.theme.statusWarn.Render(truncateWidth(
+			fmt.Sprintf("Will remove %d unchanged owned %s:", len(plan.Removable), pluralize(len(plan.Removable), "copy", "copies")),
+			innerW,
+		)))
+		for _, c := range plan.Removable {
+			content = append(content, m.theme.body.Render(truncateWidth("  - "+shortPath(m.home, c.Path), innerW)))
+		}
+	} else {
+		content = append(content, m.theme.muted.Render(truncateWidth("No unchanged owned copies to remove.", innerW)))
+	}
+
+	if len(plan.Kept) > 0 {
+		if len(content) > 0 {
+			content = append(content, "")
+		}
+		content = append(content, m.theme.muted.Render(truncateWidth("Left untouched:", innerW)))
+		for _, c := range plan.Kept {
+			line := fmt.Sprintf("  · %s (%s)", shortPath(m.home, c.Path), c.Reason)
+			content = append(content, m.theme.muted.Render(truncateWidth(line, innerW)))
+		}
+	}
+
+	title := fmt.Sprintf("Remove %s?", plan.Name)
+	return m.renderScrollableChoiceModal(
+		width, height, boxW, padX, padY, hasBorder, innerW, innerH,
+		title, content, m.modal.removeScroll,
+		"Remove", "Cancel", m.modal.removeChoice,
+	)
+}
+
+func (m Model) renderScrollableChoiceModal(
+	width, height, boxW, padX, padY int,
+	hasBorder bool,
+	innerW, innerH int,
+	title string,
+	content []string,
+	scroll int,
+	primaryLabel, secondaryLabel string,
+	choice int,
+) string {
+	primaryStyle, secondaryStyle := m.theme.btnInactive, m.theme.btnInactive
+	if choice == 0 {
+		primaryStyle = m.theme.btnActive
+	} else {
+		secondaryStyle = m.theme.btnActive
+	}
+	buttonsRow := primaryStyle.Render(primaryLabel) + "  " + secondaryStyle.Render(secondaryLabel)
+	var btnLines []string
+	if lipgloss.Width(buttonsRow) <= innerW {
+		btnLines = []string{buttonsRow}
+	} else {
+		btnLines = []string{
+			primaryStyle.Render(truncateWidth(primaryLabel, max(1, innerW-2))),
+			secondaryStyle.Render(truncateWidth(secondaryLabel, max(1, innerW-2))),
+		}
+	}
+
+	lines := make([]string, 0, innerH)
+	lines = append(lines, m.theme.title.Render(truncateWidth(title, innerW)))
+	if innerH >= 6 {
+		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 68))))
+	}
+	if innerH >= 9 {
+		lines = append(lines, "")
+	}
+
+	reserveBottom := len(btnLines)
+	if innerH >= 7 && len(lines)+1+reserveBottom < innerH {
+		reserveBottom++
+	}
+	avail := max(0, innerH-len(lines)-reserveBottom)
+	if avail > 0 && len(content) > 0 {
+		if len(content) <= avail {
+			lines = append(lines, content...)
+		} else {
+			indicatorReserve := 0
+			if avail >= 3 {
+				indicatorReserve = 1
+			}
+			winH := max(1, avail-indicatorReserve)
+			maxScroll := max(0, len(content)-winH)
+			if scroll > maxScroll {
+				scroll = maxScroll
+			}
+			if scroll < 0 {
+				scroll = 0
+			}
+			lines = append(lines, content[scroll:scroll+winH]...)
+			if indicatorReserve == 1 {
+				ind := fmt.Sprintf("↑↓ scroll (%d–%d of %d)", scroll+1, scroll+winH, len(content))
+				lines = append(lines, m.theme.muted.Render(truncateWidth(ind, innerW)))
+			}
+		}
+	}
+
 	if innerH >= 7 && len(lines)+len(btnLines) < innerH {
 		lines = append(lines, "")
 	}

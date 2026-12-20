@@ -479,3 +479,59 @@ func TestParseFrontmatter(t *testing.T) {
 		})
 	}
 }
+
+func TestReadSource(t *testing.T) {
+	t.Run("allows mismatched folder name", func(t *testing.T) {
+		dir := writeSkill(t, "react-best-practices", map[string]string{
+			"SKILL.md":       "---\nname: vercel-react-best-practices\ndescription: Best practices for React.\n---\n# Guide\n",
+			"scripts/run.sh": "echo ok\n",
+		})
+		if _, err := Read(dir); err == nil || !strings.Contains(err.Error(), "must match the folder name") {
+			t.Fatalf("Read error = %v, want folder mismatch error", err)
+		}
+		s, err := ReadSource(dir)
+		if err != nil {
+			t.Fatalf("ReadSource: %v", err)
+		}
+		if s.Name != "vercel-react-best-practices" {
+			t.Errorf("Name = %q, want vercel-react-best-practices", s.Name)
+		}
+		if s.Description != "Best practices for React." {
+			t.Errorf("Description = %q", s.Description)
+		}
+		if s.Hash == "" {
+			t.Error("Hash is empty")
+		}
+	})
+
+	t.Run("rejects symlinks", func(t *testing.T) {
+		dir := writeSkill(t, "repo-folder", map[string]string{
+			"SKILL.md": "---\nname: different-name\ndescription: Desc.\n---\n",
+		})
+		if err := os.Symlink("SKILL.md", filepath.Join(dir, "alias.md")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadSource(dir); err == nil || !strings.Contains(err.Error(), "is a link") {
+			t.Fatalf("ReadSource symlink error = %v, want link error", err)
+		}
+	})
+
+	t.Run("rejects invalid frontmatter", func(t *testing.T) {
+		tests := []struct {
+			name, skill, want string
+		}{
+			{"bad name", "---\nname: Bad_Name\ndescription: d\n---\n", "may only use"},
+			{"missing description", "---\nname: valid-name\n---\n", "has no description"},
+			{"missing header", "# No frontmatter\n", "must start with a YAML header"},
+			{"long compatibility", "---\nname: valid-name\ndescription: d\ncompatibility: " + strings.Repeat("c", 501) + "\n---\n", "more than 500"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				dir := writeSkill(t, "other-folder", map[string]string{"SKILL.md": tt.skill})
+				if _, err := ReadSource(dir); err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("ReadSource error = %v, want %q", err, tt.want)
+				}
+			})
+		}
+	})
+}
