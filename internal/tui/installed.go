@@ -171,9 +171,25 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	}
 
 	ownedSet := make(map[string]bool, len(rec.Owned)*2)
+	var allowedLinkTargets []string
+	addTarget := func(p string) {
+		if p == "" {
+			return
+		}
+		real := agents.ResolvePath(p)
+		if real != "" && !slices.Contains(allowedLinkTargets, real) {
+			allowedLinkTargets = append(allowedLinkTargets, real)
+		}
+	}
 	for _, p := range rec.Owned {
 		ownedSet[p] = true
 		ownedSet[agents.ResolvePath(p)] = true
+		addTarget(p)
+	}
+	for _, f := range found {
+		if f.Skill != nil && strings.EqualFold(f.Skill.Name, rec.Name) {
+			addTarget(f.Real)
+		}
 	}
 
 	rows := make([]installedAgentRow, 0, len(m.allAgents))
@@ -188,15 +204,17 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	linkCount := 0
 	canRepair := false
 
+	showUnselected := len(m.savedAgents) == 0
 	for _, a := range m.allAgents {
 		selected := slices.Contains(m.savedAgents, a.Command)
 		assigned := slices.Contains(rec.Agents, a.Command)
 		dest := m.resolveManagedAgentPath(a, rec)
-		owned := ownedSet[dest] || ownedSet[agents.ResolvePath(dest)]
-
 		st, cmpErr := skills.Compare(dest, rec.Hash)
+		destCanonical := filepath.Join(agents.ResolvePath(filepath.Dir(dest)), filepath.Base(dest))
+		owned := ownedSet[dest] || ownedSet[destCanonical]
 		var rowStatus installedAgentStatus
 		var detail string
+		isEdited, isLink := false, false
 		switch st {
 		case skills.Same:
 			rowStatus = agentStatusPresent
@@ -209,7 +227,7 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 				detail = sanitizeOneLine(cmpErr.Error())
 			} else {
 				rowStatus = agentStatusModified
-				editedCount++
+				isEdited = true
 			}
 			if fallbackReadable == "" {
 				if s, err := skills.Read(dest); err == nil {
@@ -220,9 +238,14 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 				}
 			}
 		case skills.Link:
-			rowStatus = agentStatusLink
-			linkCount++
-			detail = "symbolic link"
+			if !owned && skills.ValidSymlinkTo(dest, rec.Hash, allowedLinkTargets) {
+				rowStatus = agentStatusPresent
+				detail = "symbolic link"
+			} else {
+				rowStatus = agentStatusLink
+				isLink = true
+				detail = "symbolic link"
+			}
 		default: // Missing
 			if assigned || selected {
 				rowStatus = agentStatusMissing
@@ -230,6 +253,11 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 			} else {
 				rowStatus = agentStatusNotSelected
 			}
+		}
+
+		visible := selected || assigned || (showUnselected && rowStatus != agentStatusNotSelected && rowStatus != agentStatusMissing)
+		if !visible {
+			continue
 		}
 
 		if assigned || selected {
@@ -240,6 +268,12 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 			case agentStatusMissing:
 				missingCount++
 			}
+		}
+		if isEdited {
+			editedCount++
+		}
+		if isLink {
+			linkCount++
 		}
 
 		rows = append(rows, installedAgentRow{
@@ -349,16 +383,15 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 
 	rows := make([]installedAgentRow, 0, len(m.allAgents))
 
+	showUnselected := len(m.savedAgents) == 0
 	for _, a := range m.allAgents {
 		selected := slices.Contains(m.savedAgents, a.Command)
-		var matchedPath string
-		for _, f := range group {
-			if agents.Reads(a, filepath.Dir(f.Path)) {
-				matchedPath = f.Path
-				break
-			}
+		if !selected && !showUnselected {
+			continue
 		}
-		if matchedPath != "" {
+		matchedPath, diskState := skills.PersonalStatus(a, group)
+		switch diskState {
+		case skills.Same:
 			rows = append(rows, installedAgentRow{
 				Agent:    a,
 				Selected: selected,
@@ -366,20 +399,37 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 				Path:     matchedPath,
 				Status:   agentStatusPresent,
 			})
-			continue
+		case skills.Link:
+			rows = append(rows, installedAgentRow{
+				Agent:    a,
+				Selected: selected,
+				Assigned: selected,
+				Path:     matchedPath,
+				Status:   agentStatusLink,
+				Detail:   "symbolic link",
+			})
+		case skills.Changed:
+			rows = append(rows, installedAgentRow{
+				Agent:    a,
+				Selected: selected,
+				Assigned: selected,
+				Path:     matchedPath,
+				Status:   agentStatusBlocked,
+				Detail:   "conflicting entry exists",
+			})
+		default:
+			if !selected {
+				continue
+			}
+			dest := filepath.Join(agents.Destination(a, m.allAgents), name)
+			rows = append(rows, installedAgentRow{
+				Agent:    a,
+				Selected: selected,
+				Assigned: selected,
+				Path:     dest,
+				Status:   agentStatusMissing,
+			})
 		}
-		dest := filepath.Join(agents.Destination(a, m.allAgents), name)
-		st := agentStatusNotSelected
-		if selected {
-			st = agentStatusMissing
-		}
-		rows = append(rows, installedAgentRow{
-			Agent:    a,
-			Selected: selected,
-			Assigned: selected,
-			Path:     dest,
-			Status:   st,
-		})
 	}
 
 	return installedSkillItem{
@@ -434,13 +484,23 @@ func (m *Model) startShareFocused() {
 	}
 
 	var missingAgents []agents.Agent
+	hasConflict := false
 	for _, row := range item.AgentRows {
-		if row.Selected && row.Status == agentStatusMissing {
+		if !row.Selected {
+			continue
+		}
+		if row.Status == agentStatusMissing {
 			missingAgents = append(missingAgents, row.Agent)
+		} else if row.Status == agentStatusLink || row.Status == agentStatusBlocked {
+			hasConflict = true
 		}
 	}
 	if len(missingAgents) == 0 {
-		m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", item.Name), statusToneMuted)
+		if hasConflict {
+			m.setStatus(fmt.Sprintf("Cannot share %q: a selected agent has a link or conflicting entry.", item.Name), statusToneWarn)
+		} else {
+			m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", item.Name), statusToneMuted)
+		}
 		return
 	}
 
@@ -1325,6 +1385,14 @@ func (m Model) renderInstalledInspector(width, height int) string {
 				line = fmt.Sprintf("%s %s  %s", row.Agent.Name, sym, shortPath(m.home, row.Path))
 			case agentStatusNotSelected:
 				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
+			case agentStatusBlocked:
+				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
+				if row.Detail != "" {
+					line += " (" + row.Detail + ")"
+				}
+				if row.Path != "" {
+					line += "  " + shortPath(m.home, row.Path)
+				}
 			default:
 				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
 				if row.Path != "" {
@@ -1336,6 +1404,9 @@ func (m Model) renderInstalledInspector(width, height int) string {
 				continue
 			}
 			head := fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
+			if row.Status == agentStatusBlocked && row.Detail != "" {
+				head += " (" + row.Detail + ")"
+			}
 			lines = append(lines, style.Render(truncateWidth(head, innerW)))
 			if len(lines) < innerH {
 				lines = append(lines, m.theme.muted.Render(truncateWidth("  "+shortPath(m.home, row.Path), innerW)))

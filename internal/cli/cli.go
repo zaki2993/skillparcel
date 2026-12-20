@@ -243,12 +243,22 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		managedNames[strings.ToLower(r.Name)] = true
+		var allowedLinkTargets []string
 		for _, p := range r.Owned {
 			if p == "" {
 				continue
 			}
 			managedReals[p] = true
-			managedReals[agents.ResolvePath(p)] = true
+			real := agents.ResolvePath(p)
+			managedReals[real] = true
+			if real != "" && !slices.Contains(allowedLinkTargets, real) {
+				allowedLinkTargets = append(allowedLinkTargets, real)
+			}
+		}
+		for _, f := range found {
+			if f.Skill != nil && strings.EqualFold(f.Skill.Name, r.Name) && f.Real != "" && !slices.Contains(allowedLinkTargets, f.Real) {
+				allowedLinkTargets = append(allowedLinkTargets, f.Real)
+			}
 		}
 
 		lines := []string{r.Name + " (managed)"}
@@ -267,13 +277,22 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			assigned := slices.Contains(r.Agents, a.Command)
 			dest := resolveManagedAgentPath(a, all, r)
 			st, cmpErr := skills.Compare(dest, r.Hash)
+			destCanonical := filepath.Join(agents.ResolvePath(filepath.Dir(dest)), filepath.Base(dest))
+			owned := slices.Contains(r.Owned, dest) || slices.Contains(r.Owned, destCanonical)
 			if st != skills.Missing {
 				managedReals[agents.ResolvePath(dest)] = true
 			}
-			if !selected && !assigned && st == skills.Missing {
+			if len(cfg.Agents) > 0 {
+				if !selected && !assigned {
+					continue
+				}
+			} else if !assigned && st == skills.Missing {
 				continue
 			}
 			status := formatDiskStatus(st, cmpErr)
+			if st == skills.Link && !owned && skills.ValidSymlinkTo(dest, r.Hash, allowedLinkTargets) {
+				status = "✓"
+			}
 			lines = append(lines, fmt.Sprintf("  %s  %s  %s", a.Name, status, shortPath(home, dest)))
 		}
 		items = append(items, listItem{name: r.Name, lines: lines})
@@ -301,11 +320,24 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			first.Skill.Name + " (personal)",
 			"  Location: " + shortPath(home, first.Path),
 		}
+		showUnselected := len(cfg.Agents) == 0
 		for _, a := range all {
-			for _, f := range group {
-				if agents.Reads(a, filepath.Dir(f.Path)) {
-					lines = append(lines, fmt.Sprintf("  %s  ✓  %s", a.Name, shortPath(home, f.Path)))
-					break
+			selected := slices.Contains(cfg.Agents, a.Command)
+			if !selected && !showUnselected {
+				continue
+			}
+			matchedPath, st := skills.PersonalStatus(a, group)
+			switch st {
+			case skills.Same:
+				lines = append(lines, fmt.Sprintf("  %s  ✓  %s", a.Name, shortPath(home, matchedPath)))
+			case skills.Link:
+				lines = append(lines, fmt.Sprintf("  %s  link  %s", a.Name, shortPath(home, matchedPath)))
+			case skills.Changed:
+				lines = append(lines, fmt.Sprintf("  %s  ! error  %s", a.Name, shortPath(home, matchedPath)))
+			default:
+				if selected {
+					dest := filepath.Join(agents.Destination(a, all), first.Skill.Name)
+					lines = append(lines, fmt.Sprintf("  %s  ✗ missing  %s", a.Name, shortPath(home, dest)))
 				}
 			}
 		}

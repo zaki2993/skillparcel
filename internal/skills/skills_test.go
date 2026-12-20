@@ -535,3 +535,97 @@ func TestReadSource(t *testing.T) {
 		}
 	})
 }
+
+func TestPersonalStatus(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	claude := filepath.Join(root, "claude")
+	other := filepath.Join(root, "other")
+	for _, dir := range []string{shared, claude, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skillDir := filepath.Join(shared, "demo")
+	if err := os.CopyFS(skillDir, os.DirFS(writeSkill(t, "demo", map[string]string{"SKILL.md": validSKILL}))); err != nil {
+		t.Fatal(err)
+	}
+	realSkill, err := filepath.EvalSymlinks(skillDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := []Found{{Path: skillDir, Real: realSkill}}
+
+	codexAgent := agents.Agent{Name: "Codex", Command: "codex", Folders: []string{shared}}
+	if p, st := PersonalStatus(codexAgent, group); st != Same || p != skillDir {
+		t.Fatalf("direct read = (%q, %v), want (%q, Same)", p, st, skillDir)
+	}
+
+	claudeAgent := agents.Agent{Name: "Claude Code", Command: "claude", Folders: []string{claude}}
+	if p, st := PersonalStatus(claudeAgent, group); st != Missing || p != "" {
+		t.Fatalf("missing = (%q, %v), want (\"\", Missing)", p, st)
+	}
+
+	// Valid symlink to the same real folder counts as Same.
+	linkPath := filepath.Join(claude, "demo")
+	if err := os.Symlink(skillDir, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if p, st := PersonalStatus(claudeAgent, group); st != Same || p != linkPath {
+		t.Fatalf("valid symlink = (%q, %v), want (%q, Same)", p, st, linkPath)
+	}
+
+	// Symlink to another folder counts as Link.
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if p, st := PersonalStatus(claudeAgent, group); st != Link || p != linkPath {
+		t.Fatalf("other symlink = (%q, %v), want (%q, Link)", p, st, linkPath)
+	}
+
+	// Conflicting regular file or folder counts as Changed.
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(linkPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if p, st := PersonalStatus(claudeAgent, group); st != Changed || p != linkPath {
+		t.Fatalf("conflicting dir = (%q, %v), want (%q, Changed)", p, st, linkPath)
+	}
+
+	// Multi-folder agent: valid symlink in second folder wins over stray link in first.
+	second := filepath.Join(root, "second")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validSecond := filepath.Join(second, "demo")
+	if err := os.Symlink(skillDir, validSecond); err != nil {
+		t.Fatal(err)
+	}
+	multiAgent := agents.Agent{Name: "Multi", Command: "multi", Folders: []string{claude, second}}
+	if p, st := PersonalStatus(multiAgent, group); st != Same || p != validSecond {
+		t.Fatalf("multi-folder = (%q, %v), want (%q, Same)", p, st, validSecond)
+	}
+
+	// ValidSymlinkTo checks allowedTargets and hash.
+	s, err := Read(skillDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ValidSymlinkTo(validSecond, s.Hash, []string{realSkill}) {
+		t.Error("ValidSymlinkTo returned false for matching allowed symlink")
+	}
+	if ValidSymlinkTo(validSecond, s.Hash, []string{other}) {
+		t.Error("ValidSymlinkTo returned true for disallowed target")
+	}
+	if ValidSymlinkTo(skillDir, s.Hash, []string{realSkill}) {
+		t.Error("ValidSymlinkTo returned true for real directory")
+	}
+	if ValidSymlinkTo(validSecond, strings.Repeat("0", len(s.Hash)), []string{realSkill}) {
+		t.Error("ValidSymlinkTo returned true for mismatched hash")
+	}
+}

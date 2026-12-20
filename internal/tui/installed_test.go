@@ -3,10 +3,12 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -99,26 +101,31 @@ func TestInstalledShowsManagedAndPersonalWithoutDuplicates(t *testing.T) {
 		"~/.agents/skills/managed-one",
 		"Claude Code ✓",
 		"~/.claude/skills/managed-one",
-		"Pi ✓",
 		"Reload",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("installed view (managed-one) missing %q:\n%s", want, view)
 		}
 	}
+	if strings.Contains(view, "Pi ") {
+		t.Errorf("installed view (managed-one) should hide unselected Pi:\n%s", view)
+	}
 
-	// Move to personal-one (installed only in ~/.claude/skills): Pi is not selected and does not read it.
+	// Move to personal-one (installed only in ~/.claude/skills): Pi is not selected and must stay hidden.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
 	personalView := m.View().Content
 	for _, want := range []string{
 		"My personal helper.",
 		"Claude Code ✓",
 		"~/.claude/skills/personal-one",
-		"Pi · not selected",
+		"Codex ✗ missing",
 	} {
 		if !strings.Contains(personalView, want) {
 			t.Errorf("installed view (personal-one) missing %q:\n%s", want, personalView)
 		}
+	}
+	if strings.Contains(personalView, "Pi ") {
+		t.Errorf("installed view (personal-one) should hide unselected Pi:\n%s", personalView)
 	}
 }
 
@@ -855,5 +862,245 @@ func TestInstalledAndModalsNarrowBounds(t *testing.T) {
 		m.startRemoveFocused()
 		assertBounds(t, "removeModal", m.View().Content, sz.w, sz.h)
 		m.closeModal()
+	}
+}
+
+func TestInstalledPersonalSymlinksAndUnselectedAgents(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude", "opencode", "agy"})
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real personal skill in ~/.agents/skills/council, symlinked from ~/.claude/skills/council.
+	council := makeTempSkill(t, "council", "council", "Council skill.", nil)
+	if err := skills.Install(council, sharedDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sharedDir, "council"), filepath.Join(claudeDir, "council")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second personal skill with a broken symlink in ~/.claude/skills/other.
+	other := makeTempSkill(t, "other", "other", "Other skill.", nil)
+	if err := skills.Install(other, sharedDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing-target"), filepath.Join(claudeDir, "other")); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"codex", "claude", "opencode", "agy"}},
+		ConfigFound: true,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	// Focused item is "council" (alphabetically first).
+	councilView := m.View().Content
+	if !strings.Contains(councilView, "Claude Code ✓") {
+		t.Errorf("council symlink on Claude Code should show ✓:\n%s", councilView)
+	}
+	if strings.Contains(councilView, "Claude Code ✗ missing") {
+		t.Errorf("council symlink falsely reported missing on Claude Code:\n%s", councilView)
+	}
+	if strings.Contains(councilView, "Pi ") {
+		t.Errorf("unselected Pi should be hidden from council view:\n%s", councilView)
+	}
+
+	// Share must see nothing missing for council.
+	m.startShareFocused()
+	if m.modal.kind != modalNone {
+		t.Fatalf("Share modal opened for symlinked council, want none")
+	}
+
+	// Move to "other": broken symlink must show ! link (not missing), and Share skips it.
+	m, _ = updateModel(m, keyPress('j', "j", 0))
+	otherView := m.View().Content
+	if !strings.Contains(otherView, "Claude Code ! link") {
+		t.Errorf("broken symlink on Claude Code should show ! link:\n%s", otherView)
+	}
+	if strings.Contains(otherView, "Claude Code ✗ missing") {
+		t.Errorf("broken symlink falsely reported missing:\n%s", otherView)
+	}
+	m.startShareFocused()
+	if m.modal.kind != modalNone {
+		t.Fatalf("Share modal opened for broken symlink skill, want none")
+	}
+	if !strings.Contains(m.status, "link or conflicting entry") {
+		t.Errorf("Share status for broken symlink = %q, want link/conflict message", m.status)
+	}
+
+	// Sharing a valid symlinked personal skill to a new agent keeps the symlinked agent ✓ (not ! link).
+	customDir := filepath.Join(home, ".custom", "skills")
+	customAgent := agents.Agent{Name: "Custom", Command: "custom:one", ConfigDir: customDir, Folders: []string{customDir}, Custom: true}
+	m.allAgents = append(m.allAgents, customAgent)
+	m.savedAgents = []string{"codex", "claude", "custom:one"}
+	m.refreshInstalledTab()
+	m.installedCursor = 0
+	m.startShareFocused()
+	if m.modal.kind != modalShareConfirm {
+		t.Fatalf("expected share modal for missing custom agent, got %v (%s)", m.modal.kind, m.status)
+	}
+	m.confirmShare()
+	managedView := m.View().Content
+	if !strings.Contains(managedView, "Claude Code ✓") || strings.Contains(managedView, "Claude Code ! link") {
+		t.Errorf("after Share, symlinked Claude Code should stay ✓:\n%s", managedView)
+	}
+	if !strings.Contains(managedView, "3/3") {
+		t.Errorf("after Share, health should be 3/3:\n%s", managedView)
+	}
+}
+
+func TestManagedHiddenUnselectedLinkDoesNotAffectHealth(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"claude"})
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := makeTempSkill(t, "solo", "solo", "Solo skill.", nil)
+	if err := skills.Install(s, claudeDir); err != nil {
+		t.Fatal(err)
+	}
+	claudeReal, _ := filepath.EvalSymlinks(filepath.Join(claudeDir, "solo"))
+	// Broken link in unselected Codex folder must not taint Claude's health label.
+	if err := os.Symlink(filepath.Join(home, "nowhere"), filepath.Join(sharedDir, "solo")); err != nil {
+		t.Fatal(err)
+	}
+
+	st := store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "solo",
+				Source: "owner/solo",
+				Hash:   s.Hash,
+				Agents: []string{"claude"},
+				Owned:  []string{claudeReal},
+			},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"claude"}},
+		ConfigFound: true,
+		State:       st,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	if got := m.installedItems[0].Health; got != "1/1" {
+		t.Errorf("Health = %q, want 1/1 (hidden unselected link should not taint label)", got)
+	}
+}
+
+func TestManagedUnownedSymlinkToOwnedCopyShowsPresent(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex", "claude"})
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := makeTempSkill(t, "linked-managed", "linked-managed", "Managed link test.", nil)
+	if err := skills.Install(s, claudeDir); err != nil {
+		t.Fatal(err)
+	}
+	claudePath := filepath.Join(claudeDir, "linked-managed")
+	claudeReal, _ := filepath.EvalSymlinks(claudePath)
+	// Unowned symlink in Codex pointing directly to the Skillparcel-owned Claude copy.
+	if err := os.Symlink(claudePath, filepath.Join(sharedDir, "linked-managed")); err != nil {
+		t.Fatal(err)
+	}
+
+	st := store.State{
+		Skills: []store.SkillRecord{
+			{
+				Name:   "linked-managed",
+				Source: "owner/linked-managed",
+				Hash:   s.Hash,
+				Agents: []string{"codex", "claude"},
+				Owned:  []string{claudeReal},
+			},
+		},
+	}
+	m := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"codex", "claude"}},
+		ConfigFound: true,
+		State:       st,
+		AllAgents:   all,
+		Detections:  dets,
+		LookPath:    lookPath,
+		InitialTab:  TabInstalled,
+	})
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	if got := m.installedItems[0].Health; got != "2/2" {
+		t.Errorf("Health = %q, want 2/2", got)
+	}
+	view := m.View().Content
+	if !strings.Contains(view, "Codex ✓") || strings.Contains(view, "Codex ! link") {
+		t.Errorf("unowned symlink to owned copy should show Codex ✓:\n%s", view)
+	}
+
+	// Replacing an actually owned copy with a symlink must still warn ! link (even under a symlinked parent dir).
+	realParent := filepath.Join(home, "dotfiles-claude")
+	if err := os.MkdirAll(filepath.Join(realParent, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symClaudeDir := filepath.Join(home, "sym-claude", "skills")
+	if err := os.MkdirAll(filepath.Dir(symClaudeDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realParent, "skills"), symClaudeDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := skills.Install(s, symClaudeDir); err != nil {
+		t.Fatal(err)
+	}
+	symOwnedReal, _ := filepath.EvalSymlinks(filepath.Join(symClaudeDir, "linked-managed"))
+	if err := os.RemoveAll(filepath.Join(symClaudeDir, "linked-managed")); err != nil {
+		t.Fatal(err)
+	}
+	// Replace owned path with symlink pointing to another owned copy.
+	if err := os.Symlink(claudePath, filepath.Join(symClaudeDir, "linked-managed")); err != nil {
+		t.Fatal(err)
+	}
+	symAgent := agents.Agent{Name: "DotClaude", Command: "custom:dot", ConfigDir: symClaudeDir, Folders: []string{symClaudeDir}, Custom: true}
+	m2 := NewModel(Options{
+		Home:        home,
+		ConfigPath:  cfgPath,
+		StatePath:   statePath,
+		CacheDir:    cacheDir,
+		Config:      store.Config{Agents: []string{"claude", "custom:dot"}},
+		ConfigFound: true,
+		State: store.State{
+			Skills: []store.SkillRecord{
+				{Name: "linked-managed", Source: "owner/linked-managed", Hash: s.Hash, Agents: []string{"claude", "custom:dot"}, Owned: []string{claudeReal, symOwnedReal}},
+			},
+		},
+		AllAgents:  append(slices.Clone(all), symAgent),
+		Detections: dets,
+		LookPath:   lookPath,
+		InitialTab: TabInstalled,
+	})
+	m2, _ = updateModel(m2, tea.WindowSizeMsg{Width: 120, Height: 30})
+	if !strings.Contains(m2.View().Content, "DotClaude ! link") {
+		t.Errorf("owned copy replaced by symlink under symlinked parent should warn ! link:\n%s", m2.View().Content)
 	}
 }

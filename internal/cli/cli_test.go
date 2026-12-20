@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -280,5 +281,100 @@ func TestListResolvesCustomAgentNames(t *testing.T) {
 	}
 	if strings.Contains(out, "custom:cursor") {
 		t.Errorf("stdout = %q, should resolve custom:cursor to Cursor", out)
+	}
+}
+
+func TestListSymlinkedPersonalSkillsAndHidesUnselectedAgents(t *testing.T) {
+	home := isolateEnv(t)
+	cfgPath, err := store.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(cfgPath, store.Config{
+		Agents: []string{"codex", "claude"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	if err := os.MkdirAll(filepath.Join(sharedDir, "council"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedDir, "council", "SKILL.md"), []byte("---\nname: council\ndescription: Council skill.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sharedDir, "council"), filepath.Join(claudeDir, "council")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(sharedDir, "broken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedDir, "broken", "SKILL.md"), []byte("---\nname: broken\ndescription: Broken link.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing"), filepath.Join(claudeDir, "broken")); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"list"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"Claude Code  ✓  ~/.claude/skills/council",
+		"Claude Code  link  ~/.claude/skills/broken",
+		"Codex  ✓  ~/.agents/skills/council",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("list output missing %q:\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"Pi  ", "OpenCode  ", "Antigravity CLI  "} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("list output should hide unselected agent %q:\n%s", unwanted, out)
+		}
+	}
+
+	// Managed skill with an unowned symlink pointing to the owned copy must show ✓ (not link).
+	statePath, err := store.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedDir := filepath.Join(claudeDir, "managed-link")
+	if err := os.MkdirAll(ownedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownedDir, "SKILL.md"), []byte("---\nname: managed-link\ndescription: Managed.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := skills.Read(ownedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedReal, _ := filepath.EvalSymlinks(ownedDir)
+	if err := os.Symlink(ownedDir, filepath.Join(sharedDir, "managed-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveState(statePath, store.State{
+		Skills: []store.SkillRecord{
+			{Name: "managed-link", Source: "owner/ml", Hash: ms.Hash, Agents: []string{"codex", "claude"}, Owned: []string{ownedReal}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"list"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("list exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Codex  ✓  ~/.agents/skills/managed-link") {
+		t.Errorf("managed symlink to owned copy should show ✓:\n%s", stdout.String())
 	}
 }
