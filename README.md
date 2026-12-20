@@ -1,83 +1,92 @@
 # Skillparcel
 
-Skillparcel installs agent skills across your AI coding agents. Choose your agents once, browse 1,000+ top skills by category and GitHub stars, search live on `skills.sh` or GitHub, and install across all your agents with clear path proof.
+Skillparcel installs agent skills across your AI coding agents from one terminal interface.
 
-It supports Codex, Claude Code, Pi, OpenCode, Antigravity CLI, and custom agent folders on Linux and macOS.
+It includes an offline catalog of 1,016 skills sorted by GitHub stars and install counts. You can also search `skills.sh` live, browse any public GitHub repository, or install from a local folder.
+
+Supported agents on Linux and macOS are Codex, Claude Code, Pi, OpenCode, Antigravity CLI, and custom agent folders.
 
 ## Install
 
-Download the archive for your system and `checksums.txt` from the [releases page](https://github.com/zaki2993/skillparcel/releases). Then verify the archive and unpack it:
-
-```sh
-# Linux. On macOS, use: shasum -a 256 -c
-grep " skillparcel_v0.1.0_linux_amd64.tar.gz$" checksums.txt | sha256sum -c
-tar -xzf skillparcel_v0.1.0_linux_amd64.tar.gz
-mkdir -p ~/.local/bin
-mv skillparcel_v0.1.0_linux_amd64/skillparcel ~/.local/bin/
-```
-
-Replace `v0.1.0`, `linux`, and `amd64` with your version, OS (`linux`, or `darwin` for macOS), and CPU (`amd64` or `arm64`).
-Make sure that `~/.local/bin` is in your `PATH`. On macOS, it is not there by default.
-
-With Go 1.26 or later, you can build it instead:
+Requires Go 1.26 or later.
 
 ```sh
 go install github.com/zaki2993/skillparcel/cmd/skillparcel@latest
 ```
 
-A build from `go install` reports its version as `dev`. Only the release archives carry a version number.
+Make sure your Go bin directory is on your `PATH`. On Linux and macOS, this is usually `~/go/bin`.
+
+To build from source in this repository:
+
+```sh
+go build -o ~/.local/bin/skillparcel ./cmd/skillparcel
+```
 
 ## Quick start
 
-Run `skillparcel` to open the full-screen 3-tab interface. Switch tabs with `1`, `2`, `3`, or `Tab`. Quit with `q`.
+Run `skillparcel` to open the three-tab terminal interface.
 
-1. **Agents (`3`)** — Opens first on a fresh setup. Toggle your detected agents with Space, add custom agent folders if needed, and save with Enter.
-2. **Discover (`1`)** — Browse the built-in 1,000+ skill catalog with GitHub stars, categories, and OSC-8 GitHub links. Filter by category or keyword, sort by Stars, Installs, or Name, or type to search `skills.sh` live and paste any `owner/repo` link. Select skills with Space and press Enter to review exact destination paths per agent before confirming.
-3. **Installed (`2`)** — View both Skillparcel-managed skills and pre-existing personal skills with per-agent status and exact destination paths. Use Share to copy a skill to remaining agents (without claiming personal originals), Repair to restore missing managed copies, and Remove to delete only unchanged managed copies (defaults to Cancel).
+1. Open `3 Agents`. On a fresh install, this tab opens first. Toggle your agents with `Space`, then press `Enter` to save.
+2. Open `1 Discover`. Filter by category or search term, select skills with `Space`, and press `Enter` to preview the exact folder paths before you install.
+3. Open `2 Installed`. Inspect both Skillparcel-managed skills and personal skills on disk, with per-agent status and paths.
+
+### Keys
+
+| Screen | Keys |
+| --- | --- |
+| Global | `1`, `2`, `3`, `Tab`, `Shift+Tab` switch tabs. `q` quits. `Ctrl+C` quits right away. |
+| Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `Space` selects. `Enter` installs. |
+| Installed | `↑`/`↓` or `j`/`k` move. `s` shares. `r` repairs. `d` removes a managed skill. |
+| Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
 
 ## Commands
 
-| Command | Result |
+| Command | Behavior |
 | --- | --- |
-| `skillparcel` | Open the full-screen interface (Agents setup on first run, Discover after). |
-| `skillparcel agents` | Open the Agents tab in a terminal, or print detected agents and saved choices without a TTY. |
-| `skillparcel list` | Show managed and personal skills with live per-agent disk status (read-only, works without a TTY). |
-| `skillparcel add <source>` | Install from `owner/repo`, GitHub URL, or local folder. Supports `--skill <name>` and `-y`/`--yes`. |
-| `skillparcel remove <name>` | Remove unchanged managed copies of a skill (defaults to Cancel). Supports `-y`/`--yes`. |
-| `skillparcel sync` | Repair missing copies of managed skills from a local approved copy. Supports `-y`/`--yes`. |
-| `skillparcel --help` | Print help without creating user files. |
-| `skillparcel --version` | Print the version without creating user files. |
+| `skillparcel` | Open the terminal interface. Opens Agents on first run and Discover after. |
+| `skillparcel agents` | Open the Agents tab in a terminal, or print detected agents and saved choices without one. |
+| `skillparcel list` | Print managed and personal skills with live disk status for your configured agents. |
+| `skillparcel add <source>` | Install from `owner/repo`, a GitHub URL, or a local folder. Accepts `--skill <name>` and `-y` or `--yes`. |
+| `skillparcel remove <name>` | Remove unchanged managed copies of a skill. Defaults to Cancel. Accepts `-y` or `--yes`. |
+| `skillparcel sync` | Restore missing copies of managed skills from an approved local copy. Accepts `-y` or `--yes`. |
+| `skillparcel --help` | Print help text without writing any files. |
+| `skillparcel --version` | Print the build version without writing any files. |
 
-Without a terminal (non-TTY), `add`, `remove`, and `sync` print a preview and exit `0` without changing files unless you pass `--yes`. Exit codes are `0` (ok, cancel, help, version), `1` (failure), and `2` (bad arguments or flags).
+Without a terminal, `add`, `remove`, and `sync` print a preview and exit `0` with no disk changes unless you pass `--yes`.
 
-## Safety
-
-- Skillparcel shows a preview before each change. Nothing changes until you confirm.
-- It never runs skill scripts. It marks scripts in the preview so that you can read them first.
-- It refuses links and unsafe paths in a skill folder. It keeps your local edits.
-- It needs no account and sends no telemetry. It reads public GitHub repositories without a token.
-- It saves your choices in your OS config folder, under `skillparcel/`. It keeps approved copies in your OS cache folder.
+Exit codes are `0` for success, cancel, help, or version. Exit code `1` reports a failure. Exit code `2` reports bad arguments or flags.
 
 ## Agents
 
-Skillparcel writes each skill to one folder per agent. Some agents read more than one folder, so a copy can serve several agents.
+Skillparcel writes each skill to one folder per agent. Some agents read shared folders, so one copy can serve more than one agent.
 
-| Agent | Folder | Verified version | Verified OS |
-| --- | --- | --- | --- |
-| Codex | `~/.agents/skills` | Untested | Untested |
-| Claude Code | `~/.claude/skills` | Untested | Untested |
-| Pi | `~/.pi/agent/skills` | Untested | Untested |
-| OpenCode | `~/.config/opencode/skills` | Untested | Untested |
-| Antigravity CLI | `~/.gemini/config/skills` | Untested | Untested |
-| Custom agent | Your configured folder (`~/` or absolute path) | User-defined | Linux, macOS |
+| Agent | Install folder | Also reads |
+| --- | --- | --- |
+| Codex | `~/.agents/skills` | none |
+| Claude Code | `~/.claude/skills` | none |
+| Pi | `~/.pi/agent/skills` | `~/.agents/skills` |
+| OpenCode | `~/.config/opencode/skills` | `~/.claude/skills`, `~/.agents/skills` |
+| Antigravity CLI | `~/.gemini/config/skills` | `~/.agents/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills` |
+| Custom agent | Your `~/` or absolute path | none |
 
-Add, edit, or delete custom agent folders anytime from the **Agents (`3`)** tab.
+You can add, edit, or delete custom agent folders on the Agents tab. Editing a folder path never moves existing skill files. Deleting a custom agent never deletes skill files on disk.
 
-"Untested" means that no one has checked a full session with this agent yet. Please report your results in an issue.
+None of the five built-in agents have a verified full-session test record yet. Report results in an issue.
+
+## Safety
+
+- Skillparcel previews every install, share, repair, and removal before it writes to disk.
+- Remove confirmations default to Cancel.
+- Skillparcel never runs scripts inside a skill folder, and the preview flags any script files.
+- It copies real folders with atomic staging and rejects symlinks or paths that escape the skill folder.
+- It never overwrites or deletes personal skills or locally edited files.
+- It detects valid symlinks that point to the same real skill folder and marks them as present.
+- It needs no account, uses no token for public GitHub repositories, and sends no telemetry.
+- It stores your choices under `skillparcel/` in your OS config folder and approved copies under `skillparcel/` in your OS cache folder.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Each catalog skill keeps its own license.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Each skill in the catalog keeps its own license.
 
 ## License
 
