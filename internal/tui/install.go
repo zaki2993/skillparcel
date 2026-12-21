@@ -37,7 +37,9 @@ type PreparedSkill struct {
 type installPreparedMsg struct {
 	seq      int
 	prepared []PreparedSkill
-	err      error
+	// unfound lists requested dependency names that the source does not have.
+	unfound []string
+	err     error
 }
 
 type installPreviewTarget struct {
@@ -493,15 +495,16 @@ func (m *Model) startDiscoverInstall() tea.Cmd {
 	if fn == nil {
 		fn = prepareInstall
 	}
-	return m.startPrepare(names, "", func(ctx context.Context) ([]PreparedSkill, error) {
-		return fn(ctx, items)
+	return m.startPrepare(names, "", func(ctx context.Context) ([]PreparedSkill, []string, error) {
+		prepared, err := fn(ctx, items)
+		return prepared, nil, err
 	})
 }
 
 // startPrepare opens the loading modal and runs prep in the background. When
 // prep fails and fallbackQuery is set, the result opens Discover with that
 // search instead of only showing the error.
-func (m *Model) startPrepare(names []string, fallbackQuery string, prep func(ctx context.Context) ([]PreparedSkill, error)) tea.Cmd {
+func (m *Model) startPrepare(names []string, fallbackQuery string, prep func(ctx context.Context) ([]PreparedSkill, []string, error)) tea.Cmd {
 	if m.installCancel != nil {
 		m.installCancel()
 		m.installCancel = nil
@@ -514,8 +517,8 @@ func (m *Model) startPrepare(names []string, fallbackQuery string, prep func(ctx
 	m.openInstallLoadingModal(seq, names)
 
 	return func() tea.Msg {
-		prepared, err := prep(ctx)
-		return installPreparedMsg{seq: seq, prepared: prepared, err: err}
+		prepared, unfound, err := prep(ctx)
+		return installPreparedMsg{seq: seq, prepared: prepared, unfound: unfound, err: err}
 	}
 }
 
@@ -547,6 +550,10 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 		m.setStatus(fmt.Sprintf("Install failed: %s", sanitizeOneLine(msg.err.Error())), statusToneErr)
 		return m, nil
 	}
+	if fallback != "" {
+		m.closeModal()
+		return m.openDepPreview(msg.prepared, msg.unfound, "Not found in the source repo")
+	}
 	if len(msg.prepared) == 0 {
 		m.closeModal()
 		m.setStatus("No valid skills found to install.", statusToneWarn)
@@ -560,6 +567,37 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.openInstallPreviewModal(entries)
+	return m, nil
+}
+
+// openDepPreview opens the install preview for fetched missing dependencies.
+// Names the source does not have show as a note in the preview and in the
+// status line. When nothing is left to install, it opens Discover for them.
+func (m Model) openDepPreview(prepared []PreparedSkill, unfound []string, notFoundLabel string) (tea.Model, tea.Cmd) {
+	entries := m.buildInstallPreview(prepared)
+	unfoundNote := ""
+	if len(unfound) > 0 {
+		unfoundNote = fmt.Sprintf("%s: %s.", notFoundLabel, strings.Join(unfound, ", "))
+	}
+	if len(entries) == 0 {
+		if len(unfound) > 0 {
+			return m.searchDiscoverFor(unfound[0], unfoundNote+" Pick a source in Discover.")
+		}
+		m.setStatus("Everything is already installed for your agents.", statusToneOk)
+		return m, nil
+	}
+	var notes []string
+	if unfoundNote != "" {
+		notes = append(notes, "! "+unfoundNote+" Search Discover for them.")
+	}
+	if slices.ContainsFunc(prepared, func(p PreparedSkill) bool { return p.DepCapped }) {
+		notes = append(notes, fmt.Sprintf("! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps))
+	}
+	m.openInstallPreviewModal(entries)
+	m.modal.installNotes = notes
+	if unfoundNote != "" {
+		m.setStatus(unfoundNote+" Search Discover for them.", statusToneWarn)
+	}
 	return m, nil
 }
 

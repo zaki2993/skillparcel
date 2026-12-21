@@ -272,7 +272,7 @@ func TestInstalledInstallMissingDepsPartialRepoMatch(t *testing.T) {
 		t.Fatalf("expected preview, got kind=%d tab=%d status=%q", m.modal.kind, m.tab, m.status)
 	}
 	view := stripStyles(m.renderInstallPreviewModal(100, 40))
-	for _, want := range []string{"[x] helper", "Unresolved dependency: ext-tool"} {
+	for _, want := range []string{"[x] helper", "! Not found in the source repo: ext-tool."} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
 		}
@@ -401,5 +401,173 @@ func TestInstallPreviewFooterNarrowWidths(t *testing.T) {
 		if footer := stripStyles(m.renderFooter(w)); !strings.Contains(footer, "i") {
 			t.Errorf("width %d Installed footer missing i: %q", w, footer)
 		}
+	}
+}
+
+func TestInstalledInstallMissingDepsFetchesAllInOneCall(t *testing.T) {
+	src := t.TempDir()
+	dirs := map[string]string{
+		"helper": writeDepSkill(t, src, "helper", "Helper.\n"),
+		"tool":   writeDepSkill(t, src, "tool", "Tool.\n"),
+	}
+	calls := 0
+	m := newDepsTestModel(t, func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error) {
+		calls++
+		var out []PreparedSkill
+		for _, it := range items {
+			out = append(out, PreparedSkill{Item: it, Skill: readDepSkill(t, dirs[it.Name])})
+		}
+		return out, nil
+	})
+	m.tab = TabInstalled
+	m.installedItems = ghInstalledItem("helper", "tool")
+
+	m, cmd := pressKey(t, m, 'i')
+	next, _ := m.Update(cmd())
+	m = next.(Model)
+	if calls != 1 {
+		t.Errorf("expected one fetch for all names, got %d", calls)
+	}
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	for _, want := range []string{"[x] helper", "[x] tool", "Dependencies (2 of 2 selected)"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("preview missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestInstalledInstallMissingDepsUnfoundWhenRestInstalled(t *testing.T) {
+	src := t.TempDir()
+	helperDir := writeDepSkill(t, src, "helper", "Helper.\n")
+	m := newDepsTestModel(t, func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error) {
+		if len(items) != 1 || items[0].Name != "helper" {
+			return nil, errSkillNotInRepo
+		}
+		return []PreparedSkill{{Item: items[0], Skill: readDepSkill(t, helperDir)}}, nil
+	})
+	writeDepSkill(t, filepath.Join(m.home, ".agents", "skills"), "helper", "Helper.\n")
+	m.tab = TabInstalled
+	m.installedItems = ghInstalledItem("helper", "ext-tool")
+
+	m, cmd := pressKey(t, m, 'i')
+	next, _ := m.Update(cmd())
+	m = next.(Model)
+	if m.tab != TabDiscover || m.searchInput.Value() != "ext-tool" {
+		t.Fatalf("expected Discover search for ext-tool, got tab=%d query=%q status=%q", m.tab, m.searchInput.Value(), m.status)
+	}
+	if !strings.Contains(m.status, "Not found in the source repo: ext-tool.") {
+		t.Errorf("status should name the unfound dep: %q", m.status)
+	}
+}
+
+func TestPreviewSpaceUnchecksHelpersOfUncheckedDep(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	src := t.TempDir()
+	helperDir := writeDepSkill(t, src, "helper", "Helper.\n")
+	deepDir := writeDepSkill(t, src, "deep", "Deep.\n")
+	entries := m.buildInstallPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "helper"}, Skill: readDepSkill(t, helperDir), IsDep: true, RequiredBy: []string{"full-stop"}},
+		{Item: DiscoverItem{Name: "deep"}, Skill: readDepSkill(t, deepDir), IsDep: true, RequiredBy: []string{"helper"}},
+	})
+	m.openInstallPreviewModal(entries)
+	m.tab = TabInstalled
+
+	m, _ = pressKey(t, m, ' ')
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	if !strings.Contains(view, "[ ] helper") || !strings.Contains(view, "[ ] deep") {
+		t.Fatalf("unchecking helper should uncheck deep:\n%s", view)
+	}
+	// A user can still check a helper on its own.
+	m.modal.depCursor = 1
+	m, _ = pressKey(t, m, ' ')
+	view = stripStyles(m.renderInstallPreviewModal(100, 40))
+	if !strings.Contains(view, "[x] deep") {
+		t.Errorf("Space should check deep on its own:\n%s", view)
+	}
+}
+
+func TestPreviewSelectAllSkipsFullyBlockedDep(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	src := t.TempDir()
+	cleanDir := writeDepSkill(t, src, "clean-dep", "Clean.\n")
+	conflictDir := writeDepSkill(t, src, "conflict-dep", "Repo copy.\n")
+	writeDepSkill(t, filepath.Join(m.home, ".agents", "skills"), "conflict-dep", "Different local copy.\n")
+	entries := m.buildInstallPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "clean-dep"}, Skill: readDepSkill(t, cleanDir), IsDep: true, RequiredBy: []string{"main"}},
+		{Item: DiscoverItem{Name: "conflict-dep"}, Skill: readDepSkill(t, conflictDir), IsDep: true, RequiredBy: []string{"main"}},
+	})
+	m.openInstallPreviewModal(entries)
+
+	// clean-dep is the only dep that can install, so a clears it, then selects it again.
+	m, _ = pressKey(t, m, 'a')
+	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 2 selected)") {
+		t.Fatalf("a should clear all:\n%s", view)
+	}
+	m, _ = pressKey(t, m, 'a')
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	if !strings.Contains(view, "[x] clean-dep") || !strings.Contains(view, "[ ] conflict-dep") {
+		t.Errorf("a should skip a dep blocked for every agent:\n%s", view)
+	}
+}
+
+func TestDepOnlyPreviewShowsDependencyLimit(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	helperDir := writeDepSkill(t, t.TempDir(), "helper", "Helper.\n")
+	next, _ := m.openDepPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "helper"}, Skill: readDepSkill(t, helperDir), IsDep: true, RequiredBy: []string{"main"}, DepCapped: true},
+	}, nil, "Not found")
+	m = next.(Model)
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	if !strings.Contains(view, "Dependency limit") {
+		t.Errorf("dep-only preview should show the limit note:\n%s", view)
+	}
+}
+
+func TestInstalledInstallMissingDepsLocalFolderAliasAndBadSibling(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	pack := filepath.Join(t.TempDir(), "pack")
+	mainDir := writeDepSkill(t, pack, "main-skill", "Read [helper](../helper-dir/SKILL.md) and [bad](../bad/SKILL.md).\n")
+	aliasDir := filepath.Join(pack, "helper-dir")
+	if err := os.MkdirAll(aliasDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(aliasDir, "SKILL.md"), []byte("---\nname: helper\ndescription: Helper.\n---\nHelp.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badDir := writeDepSkill(t, pack, "bad", "Bad.\n")
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(badDir, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	m.tab = TabInstalled
+	m.installedItems = []installedSkillItem{{
+		Name:    "main-skill",
+		Managed: true,
+		Source:  mainDir,
+		Deps:    []skills.DepStatus{{Name: "helper-dir"}, {Name: "bad"}},
+	}}
+
+	m, _ = pressKey(t, m, 'i')
+	if m.modal.kind != modalInstallPreview {
+		t.Fatalf("expected preview, got kind=%d status=%q", m.modal.kind, m.status)
+	}
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	for _, want := range []string{"[x] helper", "bad (invalid SKILL.md)"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("preview missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestSearchDiscoverForResetsCategory(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	m.discoverCatIdx = 2
+	next, _ := m.searchDiscoverFor("helper", "Pick one.")
+	m = next.(Model)
+	if m.discoverCatIdx != 0 || m.searchInput.Value() != "helper" || m.status != "Pick one." {
+		t.Errorf("searchDiscoverFor: cat=%d query=%q status=%q", m.discoverCatIdx, m.searchInput.Value(), m.status)
 	}
 }

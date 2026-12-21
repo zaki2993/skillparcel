@@ -57,6 +57,7 @@ type modalState struct {
 	installChoice  int // 0 = Install (default), 1 = Cancel
 	previewScroll  int
 	depCursor      int // Index among optional dependency entries in installEntries.
+	installNotes   []string
 
 	// Share confirmation modal state.
 	shareItem        installedSkillItem
@@ -408,19 +409,26 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(depIndices) > 0 && m.modal.depCursor >= 0 && m.modal.depCursor < len(depIndices) {
 			idx := depIndices[m.modal.depCursor]
 			m.modal.installEntries[idx].Selected = !m.modal.installEntries[idx].Selected
+			if !m.modal.installEntries[idx].Selected {
+				// Also uncheck helpers that only this dependency needed.
+				uncheckOrphanDeps(m.modal.installEntries)
+			}
 		}
 		return m, nil
 	case key.Matches(km, m.keys.SelectAll):
 		// Select all dependencies if any is unchecked; otherwise clear them all.
+		// Dependencies blocked for every agent stay unchecked: they cannot install.
 		selectAll := false
 		for _, idx := range depIndices {
-			if !m.modal.installEntries[idx].Selected {
+			e := m.modal.installEntries[idx]
+			if !e.Selected && !allTargetsBlocked(e.Targets) {
 				selectAll = true
 				break
 			}
 		}
 		for _, idx := range depIndices {
-			m.modal.installEntries[idx].Selected = selectAll
+			e := &m.modal.installEntries[idx]
+			e.Selected = selectAll && !allTargetsBlocked(e.Targets)
 		}
 		return m, nil
 	case key.Matches(km, m.keys.Up):
@@ -1209,6 +1217,11 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		heading := fmt.Sprintf("Dependencies (%d of %d selected)", selectedDeps, len(depIndices))
 		content = append(content, m.theme.sectionLabel.Render(truncateWidth(heading, innerW)))
 		content = append(content, m.theme.muted.Render(truncateWidth("↑/↓ move · Space toggle · a all/none · PgUp/PgDn scroll", innerW)))
+		for _, note := range m.modal.installNotes {
+			for _, w := range wrapWords(note, innerW) {
+				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+			}
+		}
 
 		maxDepNameW := 0
 		for _, idx := range depIndices {
@@ -1301,6 +1314,18 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		}
 	}
 	return content, depLines
+}
+
+func allTargetsBlocked(targets []installPreviewTarget) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	for _, t := range targets {
+		if t.Status != skills.Blocked {
+			return false
+		}
+	}
+	return true
 }
 
 func slicesHasBlocked(targets []installPreviewTarget) bool {

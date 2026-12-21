@@ -256,6 +256,7 @@ func TestAddInteractiveDepPrompt(t *testing.T) {
 		{"no cancels", false, "n\n", "[Y]es", false, false, true},
 		{"eof cancels", false, "", "[Y]es", false, false, true},
 		{"typo asks again", false, "yep\no\n", "Type y, o, or n.", true, false, false},
+		{"three typos cancel", false, "a\nb\nc\n", "Type y, o, or n.", false, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
