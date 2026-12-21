@@ -85,6 +85,11 @@ func (m *Model) refreshInstalledTab() {
 		activeAgents = m.allAgents
 	}
 	presentDeps := skills.PresentSkillPaths(activeAgents, found)
+	activeSiblings := make([]string, 0, len(presentDeps))
+	for name := range presentDeps {
+		activeSiblings = append(activeSiblings, name)
+	}
+	slices.Sort(activeSiblings)
 
 	managedNames := make(map[string]bool)
 	managedReals := make(map[string]bool)
@@ -126,7 +131,7 @@ func (m *Model) refreshInstalledTab() {
 		personalGroups[lowName] = append(personalGroups[lowName], f)
 	}
 	for _, key := range personalOrder {
-		items = append(items, m.buildPersonalInstalledItem(personalGroups[key], presentDeps))
+		items = append(items, m.buildPersonalInstalledItem(personalGroups[key], presentDeps, activeSiblings))
 	}
 
 	slices.SortFunc(items, func(a, b installedSkillItem) int {
@@ -396,7 +401,7 @@ func managedHealthLabel(expected, present, missing, edited, links int) string {
 	return strings.Join(parts, " · ")
 }
 
-func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[string]string) installedSkillItem {
+func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[string]string, siblings []string) installedSkillItem {
 	first := group[0]
 	name := first.Skill.Name
 	desc := first.Skill.Description
@@ -452,6 +457,10 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[
 		}
 	}
 
+	depNames := slices.Clone(first.Skill.Depends)
+	if raw := skills.ReadFileLimited(filepath.Join(first.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
+		depNames = mergeDepNames(depNames, skills.SiblingMentions(name, raw, siblings))
+	}
 	return installedSkillItem{
 		Name:        name,
 		Managed:     false,
@@ -459,7 +468,7 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[
 		Source:      shortPath(m.home, first.Path),
 		ReadableDir: first.Path,
 		AgentRows:   rows,
-		Deps:        skills.CheckDeps(name, first.Skill.Depends, presentDeps),
+		Deps:        skills.CheckDeps(name, depNames, presentDeps),
 		Health:      "personal",
 		CanRepair:   false,
 	}
@@ -1043,8 +1052,15 @@ func (m Model) allInstalledSkillDeps() map[string][]string {
 			out[r.Name] = mergeDepNames(out[r.Name], r.Depends)
 		}
 	}
-	for _, f := range skills.Scan(uniqueAgentFolders(m.allAgents)) {
-		if f.Skill == nil || len(f.Skill.Depends) == 0 {
+	scanned := skills.Scan(uniqueAgentFolders(m.allAgents))
+	var siblings []string
+	for _, f := range scanned {
+		if f.Skill != nil && f.Skill.Name != "" {
+			siblings = append(siblings, f.Skill.Name)
+		}
+	}
+	for _, f := range scanned {
+		if f.Skill == nil {
 			continue
 		}
 		low := strings.ToLower(f.Skill.Name)
@@ -1052,7 +1068,14 @@ func (m Model) allInstalledSkillDeps() map[string][]string {
 		if managedByLow[low] && hasStoredByLow[low] {
 			continue
 		}
-		out[f.Skill.Name] = mergeDepNames(out[f.Skill.Name], f.Skill.Depends)
+		deps := slices.Clone(f.Skill.Depends)
+		if raw := skills.ReadFileLimited(filepath.Join(f.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
+			deps = mergeDepNames(deps, skills.SiblingMentions(f.Skill.Name, raw, siblings))
+		}
+		if len(deps) == 0 {
+			continue
+		}
+		out[f.Skill.Name] = mergeDepNames(out[f.Skill.Name], deps)
 	}
 	return out
 }

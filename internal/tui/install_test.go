@@ -355,11 +355,11 @@ func TestDiscoverMultiSelectInstallFlowPreviewCacheAndProof(t *testing.T) {
 		}
 	}
 
-	// Discover view must show ✓ and per-agent proof paths right away.
+	// Discover view must show ✓ and compact installed summary right away.
 	m.discoverCursor = 0
 	discoverView := m.View().Content
-	if !strings.Contains(discoverView, "Codex ✓ ~/.agents/skills/postgres-tuning") {
-		t.Errorf("discover view missing Codex proof path:\n%s", discoverView)
+	if !strings.Contains(discoverView, "✓ Installed for all 2 agents") {
+		t.Errorf("discover view missing installed summary:\n%s", discoverView)
 	}
 }
 

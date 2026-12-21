@@ -116,6 +116,7 @@ type Detail struct {
 	Stars       int
 	License     string
 	Categories  []string
+	Depends     []string
 }
 
 // Lookup fetches GitHub metadata and, when present, the matching SKILL.md
@@ -144,10 +145,11 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 	if files, _, err := github.FindSkillFiles(ctx, canonical, meta.DefaultBranch); err == nil && len(files) > 0 {
 		filtered := filterSkillFiles(files)
 		if len(filtered) > 0 {
-			matched, fmName, fmDesc, fetched := findMatchingSkill(ctx, canonical, meta.DefaultBranch, filtered, skillID)
+			matched, fmName, fmDesc, rawMD, fetched := findMatchingSkill(ctx, canonical, meta.DefaultBranch, filtered, skillID)
 			if matched != "" {
 				if !fetched {
 					if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched); err == nil {
+						rawMD = raw
 						fmName, fmDesc = skills.ParseFrontmatter(raw)
 					}
 				}
@@ -156,6 +158,13 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 				}
 				if cleaned := catalog.CleanDescription(fmDesc); cleaned != "" {
 					detail.Description = cleaned
+				}
+				if len(rawMD) > 0 {
+					siblings := siblingNamesFromPaths(filtered, canonical.Name)
+					detail.Depends = skills.MergeDepNames(
+						skills.DeclaredDepNames(detail.Name, rawMD),
+						skills.SiblingMentions(detail.Name, rawMD, siblings),
+					)
 				}
 				dir := path.Dir(matched)
 				detail.Path = dir
@@ -168,22 +177,41 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 	return detail, nil
 }
 
-func findMatchingSkill(ctx context.Context, repo github.Repo, ref string, files []string, skillID string) (matched, fmName, fmDesc string, fetched bool) {
+func siblingNamesFromPaths(files []string, repoName string) []string {
+	out := make([]string, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		dir := path.Dir(f)
+		base := path.Base(dir)
+		if dir == "." {
+			base = repoName
+		}
+		low := strings.ToLower(strings.TrimSpace(base))
+		if low == "" || seen[low] {
+			continue
+		}
+		seen[low] = true
+		out = append(out, base)
+	}
+	return out
+}
+
+func findMatchingSkill(ctx context.Context, repo github.Repo, ref string, files []string, skillID string) (matched, fmName, fmDesc string, rawMD []byte, fetched bool) {
 	want := strings.ToLower(strings.TrimSpace(skillID))
 	if want == "" {
 		for _, f := range files {
 			if f == "SKILL.md" {
-				return f, "", "", false
+				return f, "", "", nil, false
 			}
 		}
 		if len(files) == 1 {
-			return files[0], "", "", false
+			return files[0], "", "", nil, false
 		}
-		return "", "", "", false
+		return "", "", "", nil, false
 	}
 
 	if matched := matchByBase(files, repo.Name, want); matched != "" {
-		return matched, "", "", false
+		return matched, "", "", nil, false
 	}
 
 	ordered := slices.Clone(files)
@@ -202,6 +230,7 @@ func findMatchingSkill(ctx context.Context, repo github.Repo, ref string, files 
 		path string
 		name string
 		desc string
+		raw  []byte
 		ok   bool
 	}
 	for start := 0; start < len(ordered); start += frontmatterBatchSize {
@@ -221,18 +250,18 @@ func findMatchingSkill(ctx context.Context, repo github.Repo, ref string, files 
 				}
 				name, desc := skills.ParseFrontmatter(raw)
 				if strings.EqualFold(name, want) {
-					results[i] = fmResult{path: f, name: name, desc: desc, ok: true}
+					results[i] = fmResult{path: f, name: name, desc: desc, raw: raw, ok: true}
 				}
 			}()
 		}
 		wg.Wait()
 		for _, res := range results {
 			if res.ok {
-				return res.path, res.name, res.desc, true
+				return res.path, res.name, res.desc, res.raw, true
 			}
 		}
 	}
-	return "", "", "", false
+	return "", "", "", nil, false
 }
 
 func matchByBase(files []string, repoName, want string) string {

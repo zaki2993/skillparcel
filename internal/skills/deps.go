@@ -21,8 +21,8 @@ const MaxResolvedDeps = 20
 // DepRef is one dependency declared in a SKILL.md file.
 type DepRef struct {
 	Name   string // Normalized skill name when valid, empty for external refs.
-	Raw    string // Original frontmatter value or relative markdown link target.
-	Source string // "frontmatter" or "link".
+	Raw    string // Original frontmatter value, link target, or mentioned slug.
+	Source string // "frontmatter", "link", or "mention".
 }
 
 // ResolvedDep is a dependency found inside the same repository or parent folder.
@@ -139,25 +139,258 @@ func splitFrontmatterAndBody(data []byte) (yamlBlock, body string) {
 	return "", ""
 }
 
+// MergeDepNames returns sorted, deduplicated dependency names across a and b.
+func MergeDepNames(a, b []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, n := range list {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			low := strings.ToLower(n)
+			if seen[low] {
+				continue
+			}
+			seen[low] = true
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// SiblingMentions finds sibling skill names from siblings that appear in
+// SKILL.md's body outside fenced code blocks. To avoid false positives with
+// common English words (like "plan" or "test"), a sibling matches only when:
+//   - it is the exact trimmed token inside backticks (e.g. `babysit-pr` or `/council`),
+//   - it appears as a slash command on word boundaries (e.g. /council), or
+//   - it is a hyphenated slug appearing on slug boundaries (e.g. babysit-pr).
+//
+// Results are sorted, deduplicated, and exclude selfName.
+func SiblingMentions(selfName string, data []byte, siblings []string) []string {
+	if len(siblings) == 0 || len(data) == 0 {
+		return nil
+	}
+	_, body := splitFrontmatterAndBody(data)
+	if body == "" {
+		return nil
+	}
+	stripped := stripFencedCode(body)
+	if stripped == "" {
+		return nil
+	}
+
+	sibByLow := make(map[string]string, len(siblings))
+	var hyphenated []string
+	var singleWord []string
+	for _, s := range siblings {
+		s = strings.TrimSpace(s)
+		if s == "" || strings.EqualFold(s, selfName) || len(s) > 64 || !namePattern.MatchString(strings.ToLower(s)) {
+			continue
+		}
+		low := strings.ToLower(s)
+		if _, exists := sibByLow[low]; exists {
+			continue
+		}
+		sibByLow[low] = s
+		if strings.ContainsRune(low, '-') {
+			hyphenated = append(hyphenated, low)
+		} else {
+			singleWord = append(singleWord, low)
+		}
+	}
+	if len(sibByLow) == 0 {
+		return nil
+	}
+
+	found := make(map[string]string)
+	record := func(low string) {
+		if orig, ok := sibByLow[low]; ok {
+			found[low] = orig
+		}
+	}
+
+	// Pass 1: exact trimmed inline backtick tokens (e.g. `babysit-pr` or `/council`).
+	for _, span := range extractInlineCodeSpans(stripped) {
+		tok := strings.TrimSpace(span)
+		tok = strings.TrimPrefix(tok, "/")
+		tok = strings.ToLower(tok)
+		if tok != "" {
+			record(tok)
+		}
+	}
+
+	// Pass 2: prose outside inline code spans.
+	noCode := stripInlineCodeLines(stripped)
+	// Match slash commands /slug on word/punctuation boundaries (not URLs or paths).
+	for _, low := range append(slices.Clone(hyphenated), singleWord...) {
+		if hasSlashCommandMention(noCode, low) {
+			record(low)
+		}
+	}
+	// Match hyphenated slugs in plain prose on strict slug boundaries.
+	for _, low := range hyphenated {
+		if hasHyphenatedSlugMention(noCode, low) {
+			record(low)
+		}
+	}
+
+	if len(found) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(found))
+	for _, name := range found {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func extractInlineCodeSpans(text string) []string {
+	var spans []string
+	for _, line := range strings.Split(text, "\n") {
+		for i := 0; i < len(line); {
+			if line[i] != '`' {
+				i++
+				continue
+			}
+			j := i
+			for j < len(line) && line[j] == '`' {
+				j++
+			}
+			tickLen := j - i
+			closeStart := -1
+			closeEnd := -1
+			for k := j; k+tickLen <= len(line); k++ {
+				if line[k] == '`' {
+					end := k
+					for end < len(line) && line[end] == '`' {
+						end++
+					}
+					if end-k == tickLen {
+						closeStart = k
+						closeEnd = end
+						break
+					}
+					k = end - 1
+				}
+			}
+			if closeStart >= 0 {
+				spans = append(spans, line[j:closeStart])
+				i = closeEnd
+				continue
+			}
+			i = j
+		}
+	}
+	return spans
+}
+
+func stripInlineCodeLines(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = stripInlineCode(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func hasSlashCommandMention(text, slug string) bool {
+	needle := "/" + slug
+	lower := strings.ToLower(text)
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(needle)
+		leftOK := start == 0 || isSlashPrefixBoundary(lower[start-1])
+		rightOK := end == len(lower) || isSlugEndBoundary(lower[end], lower, end)
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+func hasHyphenatedSlugMention(text, slug string) bool {
+	lower := strings.ToLower(text)
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], slug)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(slug)
+		leftOK := start == 0 || isSlugStartBoundary(lower[start-1])
+		rightOK := end == len(lower) || isSlugEndBoundary(lower[end], lower, end)
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+func isSlashPrefixBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '(', '[', '{', '\'', '"', '<':
+		return true
+	}
+	return false
+}
+
+func isSlugStartBoundary(b byte) bool {
+	if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '/' || b == '.' {
+		return false
+	}
+	return true
+}
+
+func isSlugEndBoundary(b byte, s string, pos int) bool {
+	if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '/' {
+		return false
+	}
+	// Avoid matching filenames like full-stop.md or my-skill.go.
+	if b == '.' && pos+1 < len(s) {
+		next := s[pos+1]
+		if (next >= 'a' && next <= 'z') || (next >= '0' && next <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
 func parseFrontmatterDepends(yamlBlock string) []DepRef {
 	var raw struct {
-		Depends any `yaml:"depends"`
+		Depends      any `yaml:"depends"`
+		Requires     any `yaml:"requires"`
+		Dependencies any `yaml:"dependencies"`
 	}
-	if err := yaml.Unmarshal([]byte(yamlBlock), &raw); err != nil || raw.Depends == nil {
+	if err := yaml.Unmarshal([]byte(yamlBlock), &raw); err != nil {
 		return nil
 	}
 
 	var values []string
-	switch v := raw.Depends.(type) {
-	case string:
-		values = []string{v}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				values = append(values, s)
+	collect := func(field any) {
+		switch v := field.(type) {
+		case string:
+			values = append(values, v)
+		case []any:
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					values = append(values, s)
+				}
 			}
 		}
-	default:
+	}
+	collect(raw.Depends)
+	collect(raw.Requires)
+	collect(raw.Dependencies)
+	if len(values) == 0 {
 		return nil
 	}
 
@@ -208,13 +441,29 @@ func parseBodySkillLinks(body string) []DepRef {
 				continue
 			}
 			cleaned := path.Clean(target)
-			if cleaned == "." || cleaned == "SKILL.md" || path.Base(cleaned) != "SKILL.md" {
+			if cleaned == "." || cleaned == ".." || cleaned == "SKILL.md" {
 				continue
 			}
-			dirBase := path.Base(path.Dir(cleaned))
-			name := ""
-			if dirBase != "" && dirBase != "." && dirBase != ".." && len(dirBase) <= 64 && namePattern.MatchString(dirBase) {
-				name = dirBase
+			var name string
+			switch {
+			case path.Base(cleaned) == "SKILL.md":
+				dirBase := path.Base(path.Dir(cleaned))
+				if dirBase != "" && dirBase != "." && dirBase != ".." && len(dirBase) <= 64 && namePattern.MatchString(dirBase) {
+					name = dirBase
+				}
+			case strings.HasPrefix(cleaned, "../"):
+				// Support relative sibling folder links like ../babysit-pr or ../babysit-pr/.
+				rest := strings.TrimPrefix(cleaned, "../")
+				if strings.ContainsRune(rest, '/') || strings.ContainsRune(rest, '.') {
+					continue
+				}
+				if len(rest) <= 64 && namePattern.MatchString(rest) {
+					name = rest
+				} else {
+					continue
+				}
+			default:
+				continue
 			}
 			out = append(out, DepRef{
 				Name:   name,
@@ -459,8 +708,20 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 	}
 
 	byReal := make(map[string]depCandidate, len(cands))
+	siblingNames := make([]string, 0, len(cands)*2)
+	seenSib := make(map[string]bool, len(cands)*2)
+	addSib := func(s string) {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "" || seenSib[low] {
+			return
+		}
+		seenSib[low] = true
+		siblingNames = append(siblingNames, s)
+	}
 	for _, c := range cands {
 		byReal[c.realDir] = c
+		addSib(c.fmName)
+		addSib(c.baseName)
 	}
 
 	type queueItem struct {
@@ -548,6 +809,24 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 			continue
 		}
 		refs := ParseDeps(raw)
+		seenRefName := make(map[string]bool, len(refs))
+		for _, ref := range refs {
+			if ref.Name != "" {
+				seenRefName[strings.ToLower(ref.Name)] = true
+			}
+		}
+		for _, mName := range SiblingMentions(cur.name, raw, siblingNames) {
+			low := strings.ToLower(mName)
+			if seenRefName[low] {
+				continue
+			}
+			seenRefName[low] = true
+			refs = append(refs, DepRef{
+				Name:   mName,
+				Raw:    mName,
+				Source: "mention",
+			})
+		}
 		for _, ref := range refs {
 			if ref.Name != "" && strings.EqualFold(ref.Name, cur.name) {
 				continue
@@ -566,6 +845,9 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 			}
 
 			if !found {
+				if ref.Source == "mention" {
+					continue
+				}
 				addMissing(MissingDep{
 					Name:       ref.Name,
 					Raw:        ref.Raw,
@@ -623,10 +905,21 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 
 func resolveLinkCandidate(realRoot, curDir, rawLink string, byReal map[string]depCandidate) (cand depCandidate, found bool, escaped bool) {
 	cleaned := path.Clean(rawLink)
-	if cleaned == "." || path.Base(cleaned) != "SKILL.md" {
+	if cleaned == "." || cleaned == ".." {
 		return depCandidate{}, false, false
 	}
-	relDir := path.Dir(cleaned)
+	var relDir string
+	if path.Base(cleaned) == "SKILL.md" {
+		relDir = path.Dir(cleaned)
+	} else if strings.HasPrefix(cleaned, "../") {
+		rest := strings.TrimPrefix(cleaned, "../")
+		if strings.ContainsRune(rest, '/') || strings.ContainsRune(rest, '.') {
+			return depCandidate{}, false, false
+		}
+		relDir = cleaned
+	} else {
+		return depCandidate{}, false, false
+	}
 	candDir := filepath.Clean(filepath.Join(curDir, filepath.FromSlash(relDir)))
 	if !isInsideDir(candDir, realRoot) {
 		return depCandidate{}, false, true

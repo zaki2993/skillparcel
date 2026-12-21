@@ -286,3 +286,75 @@ func TestPresentSkillPathsCheckDepsAndDependents(t *testing.T) {
 		t.Errorf("Dependents(full-stop) = %v, want [phase-loop]", got)
 	}
 }
+
+func TestParseDepsAliasesFolderLinksAndSiblingMentions(t *testing.T) {
+	raw := []byte(`---
+name: runner
+description: Uses multiple dep styles.
+requires:
+  - alpha-one
+dependencies: beta-two
+---
+
+See [gamma](../gamma-three) and [delta](../delta-four/).
+Ignore [file](../notes.md) and [bad](../bad.dir).
+`)
+	got := DeclaredDepNames("runner", raw)
+	want := []string{"alpha-one", "beta-two", "delta-four", "gamma-three"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DeclaredDepNames = %v, want %v", got, want)
+	}
+
+	// SiblingMentions: tstack-style backticks, slash commands, and hyphenated prose slugs.
+	body := []byte(`---
+name: full-stop
+description: Stop at PR gate.
+---
+
+Use ` + "`babysit-pr`" + ` after opening a PR, and run /council when reviewing.
+In prose, leaving-pr-comments handles feedback.
+Do not match plain English word test or plan, or shell ` + "`go test ./...`" + `.
+Do not match filename full-send.md or URL https://github.com/o/r/tree/main/skills/file-pr.
+Do not match self full-stop or ` + "`full-stop`" + `.
+
+` + "```sh\n/modernize\nbabysit-other\n```" + `
+`)
+	siblings := []string{"full-stop", "babysit-pr", "council", "leaving-pr-comments", "test", "plan", "full-send", "file-pr", "modernize", "babysit-other"}
+	mentions := SiblingMentions("full-stop", body, siblings)
+	wantMentions := []string{"babysit-pr", "council", "leaving-pr-comments"}
+	if !reflect.DeepEqual(mentions, wantMentions) {
+		t.Errorf("SiblingMentions = %v, want %v", mentions, wantMentions)
+	}
+}
+
+func TestResolveRepoDepsDetectsTstackStyleMentions(t *testing.T) {
+	root := t.TempDir()
+	seed := writeTestSkill(t, filepath.Join(root, "skills", "full-stop"), "full-stop",
+		"Once the PR is filed, use `babysit-pr`.")
+	writeTestSkill(t, filepath.Join(root, "skills", "babysit-pr"), "babysit-pr",
+		"Delegate replies to leaving-pr-comments.")
+	writeTestSkill(t, filepath.Join(root, "skills", "leaving-pr-comments"), "leaving-pr-comments",
+		"Write short comments.")
+	writeTestSkill(t, filepath.Join(root, "skills", "unrelated"), "unrelated",
+		"Nothing here.")
+
+	graph := ResolveRepoDeps(root, []string{seed}, nil)
+	if len(graph.Missing) != 0 {
+		t.Errorf("unexpected Missing deps: %+v", graph.Missing)
+	}
+	names := make([]string, 0, len(graph.Resolved))
+	for _, r := range graph.Resolved {
+		names = append(names, r.Name)
+	}
+	slices.Sort(names)
+	want := []string{"babysit-pr", "leaving-pr-comments"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("ResolveRepoDeps names = %v, want %v", names, want)
+	}
+	if !slices.Equal(graph.DepsBySkill["full-stop"], []string{"babysit-pr"}) {
+		t.Errorf("DepsBySkill[full-stop] = %v, want [babysit-pr]", graph.DepsBySkill["full-stop"])
+	}
+	if !slices.Equal(graph.DepsBySkill["babysit-pr"], []string{"leaving-pr-comments"}) {
+		t.Errorf("DepsBySkill[babysit-pr] = %v, want [leaving-pr-comments]", graph.DepsBySkill["babysit-pr"])
+	}
+}

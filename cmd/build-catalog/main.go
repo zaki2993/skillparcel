@@ -75,6 +75,7 @@ type parsedSkill struct {
 	path   string
 	fmName string
 	fmDesc string
+	raw    []byte
 }
 
 func main() {
@@ -413,6 +414,35 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 
 	repoDesc := catalog.CleanDescription(meta.Description)
 	repoName := canonical.String()
+	// Build repo-wide sibling names and folder->frontmatter map for dependency extraction.
+	var siblingNames []string
+	baseToName := make(map[string]string, len(skillFiles))
+	seenSib := make(map[string]bool, len(skillFiles)*2)
+	addSib := func(s string) {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "" || seenSib[low] {
+			return
+		}
+		seenSib[low] = true
+		siblingNames = append(siblingNames, s)
+	}
+	for _, f := range skillFiles {
+		dir := path.Dir(f)
+		base := path.Base(dir)
+		if dir == "." {
+			base = canonical.Name
+		}
+		if ps, ok := parsed[f]; ok && ps.fmName != "" {
+			addSib(ps.fmName)
+			if base != "" {
+				baseToName[strings.ToLower(base)] = ps.fmName
+				addSib(base)
+			}
+		} else if base != "" {
+			addSib(base)
+		}
+	}
+
 	for _, skillFile := range paths {
 		t := targets[skillFile]
 		ps, ok := parsed[skillFile]
@@ -439,6 +469,21 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 			continue
 		}
 
+		rawDeps := skills.MergeDepNames(
+			skills.DeclaredDepNames(name, ps.raw),
+			skills.SiblingMentions(name, ps.raw, siblingNames),
+		)
+		var deps []string
+		for _, d := range rawDeps {
+			if canonicalName, ok := baseToName[strings.ToLower(d)]; ok {
+				d = canonicalName
+			}
+			if strings.EqualFold(d, name) {
+				continue
+			}
+			deps = skills.MergeDepNames(deps, []string{d})
+		}
+
 		res.entries = append(res.entries, catalog.Entry{
 			Name:        name,
 			Repo:        repoName,
@@ -450,6 +495,7 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 			License:     meta.License,
 			Official:    t.official,
 			Categories:  catalog.Classify(name, desc, repoName, meta.Topics),
+			Depends:     deps,
 		})
 	}
 	return res
@@ -481,6 +527,7 @@ func fetchRawSkills(ctx context.Context, repo github.Repo, ref string, files []s
 					path:   f,
 					fmName: strings.TrimSpace(fmName),
 					fmDesc: fmDesc,
+					raw:    raw,
 				}
 				ok[i] = true
 			}

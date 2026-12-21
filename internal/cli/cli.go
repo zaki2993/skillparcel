@@ -234,6 +234,11 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		activeAgents = all
 	}
 	presentDeps := skills.PresentSkillPaths(activeAgents, found)
+	activeSiblings := make([]string, 0, len(presentDeps))
+	for name := range presentDeps {
+		activeSiblings = append(activeSiblings, name)
+	}
+	slices.Sort(activeSiblings)
 
 	type listItem struct {
 		name  string
@@ -337,7 +342,11 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			first.Skill.Name + " (personal)",
 			"  Location: " + shortPath(home, first.Path),
 		}
-		if deps := skills.CheckDeps(first.Skill.Name, first.Skill.Depends, presentDeps); len(deps) > 0 {
+		depNames := slices.Clone(first.Skill.Depends)
+		if raw := skills.ReadFileLimited(filepath.Join(first.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
+			depNames = mergeDepNames(depNames, skills.SiblingMentions(first.Skill.Name, raw, activeSiblings))
+		}
+		if deps := skills.CheckDeps(first.Skill.Name, depNames, presentDeps); len(deps) > 0 {
 			lines = append(lines, "  Depends on: "+formatDepStatuses(deps))
 		}
 		showUnselected := len(cfg.Agents) == 0
