@@ -290,11 +290,11 @@ func TestDiscoverMultiSelectInstallFlowPreviewCacheAndProof(t *testing.T) {
 		"react-best-practices",
 		"abcdef1",
 		"script",
-		"~/.agents/skills/postgres-tuning",
+		"Folders",
+		"~/.agents/skills/<skill>",
 		"~/.claude/skills/postgres-tuning",
-		"new",
-		"already installed",
-		"blocked",
+		"Already in",
+		"Blocked",
 		"also read by",
 	} {
 		if !strings.Contains(preview, want) {

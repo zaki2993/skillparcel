@@ -1098,69 +1098,25 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		focusedEntryIdx = depIndices[m.modal.depCursor]
 	}
 
-	renderTargets := func(entry installPreviewEntry, indent string) {
-		maxAgentW := 0
-		for _, t := range entry.Targets {
-			names := make([]string, len(t.Agents))
-			for i, a := range t.Agents {
-				names[i] = a.Name
-			}
-			if w := lipgloss.Width(strings.Join(names, ", ")); w > maxAgentW {
-				maxAgentW = w
-			}
+	appendWrapped := func(indent, text string, style lipgloss.Style) {
+		indentW := lipgloss.Width(indent)
+		for _, w := range wrapWords(text, max(1, innerW-indentW)) {
+			content = append(content, style.Render(truncateWidth(indent+w, innerW)))
 		}
-		if maxAgentW > 20 {
-			maxAgentW = 20
-		}
-		var sharedOthers []string
+	}
+
+	renderExceptions := func(entry installPreviewEntry, indent string) {
 		for _, t := range entry.Targets {
-			for _, o := range t.Others {
-				if o != "" && !slices.Contains(sharedOthers, o) {
-					sharedOthers = append(sharedOthers, o)
-				}
-			}
-			agentNames := make([]string, len(t.Agents))
-			for i, a := range t.Agents {
-				agentNames[i] = a.Name
-			}
-			agentLabel := strings.Join(agentNames, ", ")
-			sym := "+"
-			tag := "(new)"
-			style := m.theme.statusInstalled
-			switch t.Status {
-			case skills.Present:
-				sym = "✓"
-				tag = "(already installed)"
-				style = m.theme.muted
-			case skills.Blocked:
-				sym = "!"
-				tag = "(blocked)"
-				style = m.theme.statusWarn
-			}
 			pathStr := shortPath(m.home, t.Dest)
-			pad := max(1, maxAgentW-lipgloss.Width(agentLabel)+2)
-			oneLine := fmt.Sprintf("%s%s %s%s%s  %s", indent, sym, agentLabel, strings.Repeat(" ", pad), pathStr, tag)
-			if lipgloss.Width(oneLine) <= innerW {
-				content = append(content,
-					style.Render(fmt.Sprintf("%s%s %s", indent, sym, agentLabel))+
-						strings.Repeat(" ", pad)+
-						m.theme.body.Render(pathStr)+
-						"  "+
-						style.Render(tag))
-			} else {
-				head := fmt.Sprintf("%s%s %s  %s", indent, sym, agentLabel, tag)
-				content = append(content, style.Render(truncateWidth(head, innerW)))
-				content = append(content, m.theme.muted.Render(truncateWidth(indent+"  "+pathStr, innerW)))
-			}
-			if t.Status == skills.Blocked && t.Reason != "" {
-				for _, w := range wrapWords(t.Reason, max(1, innerW-len(indent)-2)) {
-					content = append(content, m.theme.statusWarn.Render(truncateWidth(indent+"  "+w, innerW)))
+			switch t.Status {
+			case skills.Blocked:
+				appendWrapped(indent, "! Blocked: "+pathStr, m.theme.statusWarn)
+				if t.Reason != "" {
+					appendWrapped(indent+"  ", t.Reason, m.theme.statusWarn)
 				}
+			case skills.Present:
+				appendWrapped(indent, "✓ Already in "+pathStr, m.theme.muted)
 			}
-		}
-		if len(sharedOthers) > 0 {
-			shared := indent + "also read by " + strings.Join(sharedOthers, ", ")
-			content = append(content, m.theme.muted.Render(truncateWidth(shared, innerW)))
 		}
 	}
 
@@ -1191,26 +1147,18 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		}
 		if entry.Scripts > 0 {
 			warn := fmt.Sprintf("! Contains %d script %s (never executed by Skillparcel)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
-			for _, w := range wrapWords(warn, innerW) {
-				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-			}
+			appendWrapped("  ", warn, m.theme.statusWarn)
 		}
-		renderTargets(entry, "  ")
+		renderExceptions(entry, "  ")
 		for _, miss := range entry.Prepared.MissingDeps {
 			label := sanitizeOneLine(miss.Name)
 			if label == "" {
 				label = sanitizeOneLine(miss.Raw)
 			}
-			note := fmt.Sprintf("  ! Unresolved dependency: %s (not fetched automatically)", label)
-			for _, w := range wrapWords(note, innerW) {
-				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-			}
+			appendWrapped("  ", fmt.Sprintf("! Unresolved dependency: %s (not fetched automatically)", label), m.theme.statusWarn)
 		}
 		if entry.Prepared.DepCapped {
-			note := fmt.Sprintf("  ! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps)
-			for _, w := range wrapWords(note, innerW) {
-				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-			}
+			appendWrapped("  ", fmt.Sprintf("! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps), m.theme.statusWarn)
 		}
 	}
 
@@ -1226,11 +1174,8 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		}
 		heading := fmt.Sprintf("Dependencies (%d of %d selected)", selectedDeps, len(depIndices))
 		content = append(content, m.theme.sectionLabel.Render(truncateWidth(heading, innerW)))
-		content = append(content, m.theme.muted.Render(truncateWidth("↑/↓ move · Space toggle · a all/none · PgUp/PgDn scroll", innerW)))
 		for _, note := range m.modal.installNotes {
-			for _, w := range wrapWords(note, innerW) {
-				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-			}
+			appendWrapped("", note, m.theme.statusWarn)
 		}
 
 		maxDepNameW := 0
@@ -1241,8 +1186,8 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 				}
 			}
 		}
-		if maxDepNameW > 22 {
-			maxDepNameW = 22
+		if maxDepNameW > 24 {
+			maxDepNameW = 24
 		}
 
 		for _, idx := range depIndices {
@@ -1253,15 +1198,15 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			}
 			depLines[idx] = len(content)
 			focused := idx == focusedEntryIdx
-			// Always expand dependencies so every destination path stays visible.
-			expanded := true
 			pointer := "  "
 			if focused {
 				pointer = "▸ "
 			}
 			box := "[ ]"
+			boxStyle := m.theme.checkOff
 			if entry.Selected {
 				box = "[x]"
+				boxStyle = m.theme.checkOn
 			}
 			pad := max(2, maxDepNameW-lipgloss.Width(s.Name)+2)
 			var metaParts []string
@@ -1269,57 +1214,97 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 				metaParts = append(metaParts, "needed by "+strings.Join(entry.Prepared.RequiredBy, ", "))
 			}
 			metaParts = append(metaParts, fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files")))
+
+			leftPlain := fmt.Sprintf("%s%s %s", pointer, box, s.Name)
+			meta := strings.Join(metaParts, " · ")
+			nameStyle := m.theme.bodyBold
+			if focused {
+				nameStyle = m.theme.accent
+			} else if !entry.Selected {
+				nameStyle = m.theme.body
+			}
+			ptrStyle := m.theme.body
+			if focused {
+				ptrStyle = m.theme.accent
+			}
+			styledLeft := ptrStyle.Render(pointer) + boxStyle.Render(box) + " " + nameStyle.Render(s.Name)
+			if lipgloss.Width(leftPlain)+pad+lipgloss.Width(meta) <= innerW {
+				content = append(content, styledLeft+strings.Repeat(" ", pad)+m.theme.muted.Render(meta))
+			} else if lipgloss.Width(leftPlain) <= innerW {
+				content = append(content, styledLeft)
+				appendWrapped("      ", meta, m.theme.muted)
+			} else {
+				content = append(content, nameStyle.Render(truncateWidth(leftPlain, innerW)))
+				appendWrapped("      ", meta, m.theme.muted)
+			}
+
 			if entry.Scripts > 0 {
-				metaParts = append(metaParts, fmt.Sprintf("! %d %s — opt-in", entry.Scripts, pluralize(entry.Scripts, "script", "scripts")))
+				warn := fmt.Sprintf("! %d %s — opt-in (never executed)", entry.Scripts, pluralize(entry.Scripts, "script", "scripts"))
+				appendWrapped("      ", warn, m.theme.statusWarn)
 			}
 			if slicesHasBlocked(entry.Targets) {
-				metaParts = append(metaParts, "! conflict — opt-in")
+				appendWrapped("      ", "! conflict — opt-in", m.theme.statusWarn)
 			}
+			renderExceptions(entry, "      ")
+			for _, miss := range entry.Prepared.MissingDeps {
+				label := sanitizeOneLine(miss.Name)
+				if label == "" {
+					label = sanitizeOneLine(miss.Raw)
+				}
+				appendWrapped("      ", fmt.Sprintf("! Unresolved dependency: %s (not fetched automatically)", label), m.theme.statusWarn)
+			}
+		}
+	}
 
-			left := fmt.Sprintf("%s%s %s", pointer, box, s.Name)
-			meta := strings.Join(metaParts, " · ")
-			rowStyle := m.theme.bodyBold
-			if focused {
-				rowStyle = m.theme.accent
-			} else if !entry.Selected {
-				rowStyle = m.theme.body
+	type folderSummary struct {
+		path   string
+		agents string
+	}
+	var folders []folderSummary
+	seenFolder := make(map[string]bool)
+	singleEntry := len(m.modal.installEntries) == 1
+	for _, entry := range m.modal.installEntries {
+		for _, t := range entry.Targets {
+			if seenFolder[t.Folder] {
+				continue
 			}
-			if lipgloss.Width(left)+pad+lipgloss.Width(meta) <= innerW {
-				content = append(content, rowStyle.Render(left)+strings.Repeat(" ", pad)+m.theme.muted.Render(meta))
+			seenFolder[t.Folder] = true
+			p := shortPath(m.home, t.Folder) + "/<skill>"
+			if singleEntry {
+				p = shortPath(m.home, t.Dest)
+			}
+			agentNames := make([]string, len(t.Agents))
+			for i, a := range t.Agents {
+				agentNames[i] = a.Name
+			}
+			ag := strings.Join(agentNames, ", ")
+			if len(t.Others) > 0 {
+				ag += " (also read by " + strings.Join(t.Others, ", ") + ")"
+			}
+			folders = append(folders, folderSummary{path: p, agents: ag})
+		}
+	}
+	if len(folders) > 0 {
+		if len(content) > 0 {
+			content = append(content, "")
+		}
+		content = append(content, m.theme.sectionLabel.Render(truncateWidth("Folders", innerW)))
+		maxPathW := 0
+		for _, f := range folders {
+			if w := lipgloss.Width(f.path); w > maxPathW {
+				maxPathW = w
+			}
+		}
+		if maxPathW > 34 {
+			maxPathW = 34
+		}
+		for _, f := range folders {
+			pad := max(2, maxPathW-lipgloss.Width(f.path)+2)
+			if 2+lipgloss.Width(f.path)+pad+lipgloss.Width(f.agents) <= innerW {
+				content = append(content, "  "+m.theme.body.Render(f.path)+strings.Repeat(" ", pad)+m.theme.muted.Render(f.agents))
 			} else {
-				content = append(content, rowStyle.Render(truncateWidth(left, innerW)))
-				content = append(content, m.theme.muted.Render(truncateWidth("      "+meta, innerW)))
-			}
-
-			if expanded {
-				if entry.Scripts > 0 {
-					warn := fmt.Sprintf("      ! Contains %d script %s (never executed)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
-					for _, w := range wrapWords(warn, innerW) {
-						content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-					}
-				}
-				renderTargets(entry, "      ")
-				for _, miss := range entry.Prepared.MissingDeps {
-					label := sanitizeOneLine(miss.Name)
-					if label == "" {
-						label = sanitizeOneLine(miss.Raw)
-					}
-					note := fmt.Sprintf("      ! Unresolved dependency: %s (not fetched automatically)", label)
-					for _, w := range wrapWords(note, innerW) {
-						content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-					}
-				}
-			} else if len(entry.Prepared.MissingDeps) > 0 {
-				var labels []string
-				for _, miss := range entry.Prepared.MissingDeps {
-					label := sanitizeOneLine(miss.Name)
-					if label == "" {
-						label = sanitizeOneLine(miss.Raw)
-					}
-					labels = append(labels, label)
-				}
-				note := "      ! Unresolved dependency: " + strings.Join(labels, ", ")
-				content = append(content, m.theme.statusWarn.Render(truncateWidth(note, innerW)))
+				content = append(content, m.theme.body.Render(truncateWidth("  "+f.path, innerW)))
+				appendWrapped("    ", f.agents, m.theme.muted)
 			}
 		}
 	}
@@ -1547,7 +1532,7 @@ func (m Model) renderScrollableChoiceModal(
 	lines := make([]string, 0, innerH)
 	lines = append(lines, m.theme.title.Render(truncateWidth(title, innerW)))
 	if innerH >= 6 {
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 68))))
+		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", innerW)))
 	}
 	if innerH >= 9 {
 		lines = append(lines, "")

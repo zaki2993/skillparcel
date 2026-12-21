@@ -84,14 +84,12 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	entries := m.buildInstallPreview(prepared)
 	m.openInstallPreviewModal(entries)
 
-	rendered := m.renderInstallPreviewModal(96, 40)
+	rendered := stripStyles(m.renderInstallPreviewModal(96, 40))
 	for _, want := range []string{
 		"phase-loop",
 		"Unresolved dependency: ext/missing-repo",
 		"Unresolved dependency: ext/transitive-other",
 		"Dependencies (2 of 3 selected)",
-		"PgUp/PgDn scroll",
-		"a all/none",
 		"[x] full-stop",
 		"[ ] full-send",
 		"[x] shared-tool",
@@ -110,19 +108,19 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	// "a" selects every dep when one is unchecked, then clears them all.
 	next, _ := m.updateInstallPreviewModal(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m = next.(Model)
-	if v := m.renderInstallPreviewModal(96, 40); !strings.Contains(v, "Dependencies (3 of 3 selected)") || !strings.Contains(v, "[x] full-send") {
+	if v := stripStyles(m.renderInstallPreviewModal(96, 40)); !strings.Contains(v, "Dependencies (3 of 3 selected)") || !strings.Contains(v, "[x] full-send") {
 		t.Fatalf("after a expected all deps selected:\n%s", v)
 	}
 	next, _ = m.updateInstallPreviewModal(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m = next.(Model)
-	if v := m.renderInstallPreviewModal(96, 40); !strings.Contains(v, "Dependencies (0 of 3 selected)") || !strings.Contains(v, "[ ] full-stop") {
+	if v := stripStyles(m.renderInstallPreviewModal(96, 40)); !strings.Contains(v, "Dependencies (0 of 3 selected)") || !strings.Contains(v, "[ ] full-stop") {
 		t.Fatalf("after second a expected no deps selected:\n%s", v)
 	}
 
 	// Check full-stop: its clean helper shared-tool follows; scripted full-send stays unchecked.
 	next, _ = m.updateInstallPreviewModal(tea.KeyPressMsg{Code: tea.KeySpace})
 	m = next.(Model)
-	afterToggle := m.renderInstallPreviewModal(96, 28)
+	afterToggle := stripStyles(m.renderInstallPreviewModal(96, 28))
 	if !strings.Contains(afterToggle, "[x] full-stop") || !strings.Contains(afterToggle, "[ ] full-send") || !strings.Contains(afterToggle, "[x] shared-tool") {
 		t.Fatalf("after Space toggle expected full-stop and shared-tool checked, full-send unchecked:\n%s", afterToggle)
 	}

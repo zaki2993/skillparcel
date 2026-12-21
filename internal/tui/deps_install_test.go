@@ -366,7 +366,7 @@ func TestPreviewUnchecksOrphanAndShowsAllPaths(t *testing.T) {
 	})
 	m.openInstallPreviewModal(entries)
 	view := stripStyles(m.renderInstallPreviewModal(100, 40))
-	for _, want := range []string{"[ ] risky", "[ ] deep", "~/.agents/skills/risky", "~/.agents/skills/deep"} {
+	for _, want := range []string{"[ ] risky", "[ ] deep", "Folders", "~/.agents/skills/<skill>"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
 		}
