@@ -419,22 +419,27 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case key.Matches(km, m.keys.SelectAll):
-		// Select all dependencies if any is unchecked; otherwise clear them all.
-		// Dependencies blocked for every agent stay unchecked: they cannot install.
-		selectAll := false
+		// Select every dependency that can install. Dependencies that conflict
+		// for every agent, and their helpers, stay unchecked. If that changes
+		// nothing, clear them all instead.
+		all := slices.Clone(m.modal.installEntries)
 		for _, idx := range depIndices {
-			e := m.modal.installEntries[idx]
-			if !e.Selected && !allTargetsBlocked(e.Targets) {
-				selectAll = true
+			all[idx].Selected = !allTargetsBlocked(all[idx].Targets)
+		}
+		uncheckOrphanDeps(all)
+		changed := false
+		for _, idx := range depIndices {
+			if all[idx].Selected != m.modal.installEntries[idx].Selected {
+				changed = true
 				break
 			}
 		}
-		for _, idx := range depIndices {
-			e := &m.modal.installEntries[idx]
-			e.Selected = selectAll && !allTargetsBlocked(e.Targets)
+		if !changed {
+			for _, idx := range depIndices {
+				all[idx].Selected = false
+			}
 		}
-		// Helpers of a blocked dependency stay unchecked too.
-		uncheckOrphanDeps(m.modal.installEntries)
+		m.modal.installEntries = all
 		return m, nil
 	case key.Matches(km, m.keys.Up):
 		if len(depIndices) > 0 {

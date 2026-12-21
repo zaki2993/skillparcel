@@ -653,6 +653,34 @@ func TestPreviewBlockedDepAndItsHelper(t *testing.T) {
 	}
 }
 
+func TestPreviewSelectAllClearsWithBlockedHelper(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	src := t.TempDir()
+	cleanDir := writeDepSkill(t, src, "x-clean", "Clean.\n")
+	conflictDir := writeDepSkill(t, src, "b-blocked", "Repo copy.\n")
+	childDir := writeDepSkill(t, src, "c-child", "Child.\n")
+	writeDepSkill(t, filepath.Join(m.home, ".agents", "skills"), "b-blocked", "Different local copy.\n")
+	entries := m.buildInstallPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "x-clean"}, Skill: readDepSkill(t, cleanDir), IsDep: true, RequiredBy: []string{"main"}},
+		{Item: DiscoverItem{Name: "b-blocked"}, Skill: readDepSkill(t, conflictDir), IsDep: true, RequiredBy: []string{"main"}},
+		{Item: DiscoverItem{Name: "c-child"}, Skill: readDepSkill(t, childDir), IsDep: true, RequiredBy: []string{"b-blocked"}},
+	})
+	m.openInstallPreviewModal(entries)
+
+	m, _ = pressKey(t, m, 'a')
+	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 3 selected)") {
+		t.Fatalf("first a should clear x-clean (nothing else can install):\n%s", view)
+	}
+	m, _ = pressKey(t, m, 'a')
+	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (1 of 3 selected)") || !strings.Contains(view, "[x] x-clean") {
+		t.Fatalf("second a should select x-clean only:\n%s", view)
+	}
+	m, _ = pressKey(t, m, 'a')
+	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 3 selected)") {
+		t.Errorf("third a should clear again:\n%s", view)
+	}
+}
+
 func TestFetchRepoDepsTimeoutAndMerge(t *testing.T) {
 	repo, _ := github.Parse("owner/repo")
 	ctx, cancel := context.WithCancel(context.Background())
