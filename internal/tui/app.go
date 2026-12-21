@@ -151,6 +151,7 @@ type Model struct {
 	statusTone   statusTone
 	modal        modalState
 	viewer       *viewerState
+	viewerSeq    int
 	viewerCancel context.CancelFunc
 
 	// Discover tab state.

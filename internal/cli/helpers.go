@@ -200,16 +200,6 @@ func collectReloadHints(list []agents.Agent) string {
 	return strings.Join(seen, " ")
 }
 
-func countScripts(s *skills.Skill) int {
-	n := 0
-	for _, f := range s.Files {
-		if f.Script() {
-			n++
-		}
-	}
-	return n
-}
-
 func shortSHA(sha string) string {
 	if len(sha) > 7 {
 		return sha[:7]

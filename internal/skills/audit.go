@@ -97,11 +97,7 @@ func IsBinary(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
-	probe := data
-	if len(probe) > 8192 {
-		probe = probe[:8192]
-	}
-	if bytes.IndexByte(probe, 0) >= 0 {
+	if bytes.IndexByte(data, 0) >= 0 {
 		return true
 	}
 	return !utf8.Valid(data)
@@ -110,10 +106,10 @@ func IsBinary(data []byte) bool {
 const maxFindingsPerRulePerFile = 10
 
 var (
-	pipeToShellRe = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b`)
-	b64PipeRe     = regexp.MustCompile(`(?i)\bbase64\s+(?:-[a-z]*d|--decode)\b[^|\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b`)
+	pipeToShellRe = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:\S+/)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b`)
+	b64PipeRe     = regexp.MustCompile(`(?i)\bbase64\s+(?:-[a-z]*d|--decode)\b[^\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:\S+/)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b`)
 	evalExecRe    = regexp.MustCompile(`\b(?:eval|exec)\s*\(`)
-	subprocShell  = regexp.MustCompile(`\bsubprocess\.(?:run|Popen|call|check_output|check_call)\s*\([^)\n]*\bshell\s*=\s*True\b`)
+	subprocShell  = regexp.MustCompile(`\bsubprocess\.(?:run|Popen|call|check_output|check_call)\s*\([^\n]*\bshell\s*=\s*True\b`)
 	shellEvalRe   = regexp.MustCompile(`(?:^|[;&|]\s*|\s)eval\s+["'$]`)
 
 	credPathPatterns = []struct {
@@ -124,7 +120,7 @@ var (
 		{"~/.aws", regexp.MustCompile(`(?:~|\$HOME|\$\{HOME\})/\.aws(?:\b|/)`)},
 		{"~/.gnupg", regexp.MustCompile(`(?:~|\$HOME|\$\{HOME\})/\.gnupg(?:\b|/)`)},
 		{"/etc/shadow", regexp.MustCompile(`/etc/shadow\b`)},
-		{".env", regexp.MustCompile(`(?:^|[\s"'` + "`" + `=/(:])\.env(?:\.[A-Za-z0-9_-]+)?\b`)},
+		{".env", regexp.MustCompile(`(?:^|[\s"'` + "`" + `=/(:@])\.env(?:\.[A-Za-z0-9_.-]+)?\b`)},
 	}
 
 	outboundNetPatterns = []struct {
@@ -274,15 +270,21 @@ func AuditFile(relPath string, exec bool, data []byte) []Finding {
 	return out
 }
 
-func isHiddenUnicodeRune(r rune) bool {
+// IsHiddenUnicode reports whether r is a zero-width, bidi control, invisible
+// format, mid-file BOM, or Unicode tag-block character.
+func IsHiddenUnicode(r rune) bool {
 	switch {
-	case r >= 0x200B && r <= 0x200F:
+	case r == 0x00AD, r == 0x034F, r == 0x061C, r == 0x180E:
 		return true
-	case r == 0xFEFF:
+	case r >= 0x200B && r <= 0x200F:
 		return true
 	case r >= 0x202A && r <= 0x202E:
 		return true
+	case r >= 0x2060 && r <= 0x2064:
+		return true
 	case r >= 0x2066 && r <= 0x2069:
+		return true
+	case r == 0xFEFF:
 		return true
 	case r >= 0xE0000 && r <= 0xE007F:
 		return true
@@ -294,7 +296,7 @@ func isHiddenUnicodeRune(r rune) bool {
 func findHiddenUnicode(line string) []rune {
 	var seen []rune
 	for _, r := range line {
-		if !isHiddenUnicodeRune(r) {
+		if !IsHiddenUnicode(r) {
 			continue
 		}
 		if !slices.Contains(seen, r) {
@@ -315,11 +317,11 @@ func formatHiddenUnicodeMsg(runes []rune) string {
 	kind := "hidden Unicode"
 	r0 := runes[0]
 	switch {
-	case (r0 >= 0x202A && r0 <= 0x202E) || (r0 >= 0x2066 && r0 <= 0x2069):
+	case r0 == 0x061C || (r0 >= 0x202A && r0 <= 0x202E) || (r0 >= 0x2066 && r0 <= 0x2069):
 		kind = "hidden bidi control"
 	case r0 >= 0xE0000 && r0 <= 0xE007F:
 		kind = "hidden Unicode tag character"
-	case r0 >= 0x200B && r0 <= 0x200F:
+	case r0 == 0x00AD || r0 == 0x034F || r0 == 0x180E || (r0 >= 0x200B && r0 <= 0x200F) || (r0 >= 0x2060 && r0 <= 0x2064):
 		kind = "hidden zero-width character"
 	case r0 == 0xFEFF:
 		kind = "mid-file byte-order mark"
@@ -332,14 +334,18 @@ func hasCodeEvalSink(line string, isScript bool) bool {
 		return true
 	}
 	for _, loc := range evalExecRe.FindAllStringIndex(line, -1) {
-		start := loc[0]
-		// Skip method calls like regex.exec(...) or pattern.exec(...).
-		if start > 0 && line[start-1] == '.' {
-			continue
-		}
-		// Skip word characters immediately before (already bounded by \b, guard '$' too).
+		start, end := loc[0], loc[1]
+		token := line[start:end]
 		if start > 0 && line[start-1] == '$' {
 			continue
+		}
+		// Skip method calls like regex.exec(...), but still flag child_process.exec(...)
+		// and any *.eval(...) call such as window.eval(...).
+		if strings.HasPrefix(token, "exec") && start > 0 && line[start-1] == '.' {
+			prefix := line[:start-1]
+			if !strings.HasSuffix(prefix, "child_process") {
+				continue
+			}
 		}
 		return true
 	}
@@ -351,7 +357,20 @@ func hasCodeEvalSink(line string, isScript bool) bool {
 
 func findOutboundNetTool(text string) string {
 	for _, p := range outboundNetPatterns {
-		if p.re.MatchString(text) {
+		if p.label != "fetch" {
+			if p.re.MatchString(text) {
+				return p.label
+			}
+			continue
+		}
+		for _, loc := range p.re.FindAllStringIndex(text, -1) {
+			start := loc[0]
+			if start > 0 && text[start-1] == '.' {
+				prefix := text[:start-1]
+				if !strings.HasSuffix(prefix, "window") && !strings.HasSuffix(prefix, "globalThis") {
+					continue
+				}
+			}
 			return p.label
 		}
 	}
@@ -401,29 +420,37 @@ type ViewEntry struct {
 }
 
 // ReadForView reads the files inside dir for read-only display without
-// requiring valid SKILL.md frontmatter. It rejects a symlinked root, refuses
-// to follow symlinks inside dir, and caps per-file reads at MaxViewFileBytes.
-func ReadForView(dir string) ([]ViewEntry, error) {
+// requiring valid SKILL.md frontmatter. It rejects a symlinked root, opens
+// files through os.OpenRoot to block symlink-swap traversal, verifies each
+// opened descriptor is a regular file, and caps per-file reads at
+// MaxViewFileBytes. It also reports whether MaxViewFiles truncated the list.
+func ReadForView(dir string) ([]ViewEntry, bool, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	linfo, err := os.Lstat(abs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if linfo.Mode()&fs.ModeSymlink != 0 {
-		return nil, errors.New("refused to view a symbolic link")
+		return nil, false, errors.New("refused to view a symbolic link")
 	}
 	if !linfo.IsDir() {
-		return nil, fmt.Errorf("%s is not a folder", abs)
+		return nil, false, fmt.Errorf("%s is not a folder", abs)
 	}
 	realRoot, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	root, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return nil, false, err
+	}
+	defer root.Close()
 
 	var entries []ViewEntry
+	truncated := false
 	err = filepath.WalkDir(realRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -431,38 +458,43 @@ func ReadForView(dir string) ([]ViewEntry, error) {
 		if p == realRoot {
 			return nil
 		}
+		if d.IsDir() && d.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		if len(entries) >= MaxViewFiles {
+			truncated = true
+			return filepath.SkipAll
+		}
 		rel, err := filepath.Rel(realRoot, p)
 		if err != nil {
 			return nil
 		}
-		rel = filepath.ToSlash(rel)
+		slashRel := filepath.ToSlash(rel)
 		if d.Type()&fs.ModeSymlink != 0 {
-			if len(entries) < MaxViewFiles {
-				entries = append(entries, ViewEntry{Path: rel, Symlink: true})
-			}
-			return nil
-		}
-		if d.IsDir() {
+			entries = append(entries, ViewEntry{Path: slashRel, Symlink: true})
 			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if len(entries) >= MaxViewFiles {
-			return filepath.SkipAll
-		}
-		info, err := d.Info()
+		f, err := root.Open(rel)
 		if err != nil {
+			// If replaced by a symlink or removed during walk, skip safely.
+			if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&fs.ModeSymlink != 0 {
+				entries = append(entries, ViewEntry{Path: slashRel, Symlink: true})
+			}
+			return nil
+		}
+		info, serr := f.Stat()
+		if serr != nil || !info.Mode().IsRegular() {
+			f.Close()
 			return nil
 		}
 		size := info.Size()
 		execBit := info.Mode()&0o111 != 0
 		if size > MaxViewFileBytes {
-			entries = append(entries, ViewEntry{Path: rel, Exec: execBit, Size: size, TooLarge: true})
-			return nil
-		}
-		f, err := os.Open(p)
-		if err != nil {
+			f.Close()
+			entries = append(entries, ViewEntry{Path: slashRel, Exec: execBit, Size: size, TooLarge: true})
 			return nil
 		}
 		data, rerr := io.ReadAll(io.LimitReader(f, MaxViewFileBytes+1))
@@ -471,14 +503,14 @@ func ReadForView(dir string) ([]ViewEntry, error) {
 			return nil
 		}
 		if len(data) > MaxViewFileBytes {
-			entries = append(entries, ViewEntry{Path: rel, Exec: execBit, Size: int64(len(data)), TooLarge: true})
+			entries = append(entries, ViewEntry{Path: slashRel, Exec: execBit, Size: int64(len(data)), TooLarge: true})
 			return nil
 		}
-		entries = append(entries, ViewEntry{Path: rel, Exec: execBit, Size: size, Data: data})
+		entries = append(entries, ViewEntry{Path: slashRel, Exec: execBit, Size: size, Data: data})
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return entries, nil
+	return entries, truncated, nil
 }

@@ -259,6 +259,7 @@ func (m *Model) cancelViewerFetch() {
 
 func (m *Model) closeViewer() {
 	m.cancelViewerFetch()
+	m.viewerSeq++
 	m.viewer = nil
 }
 
@@ -313,14 +314,21 @@ func (m *Model) openInstalledViewer() {
 	subtitle := shortPath(m.home, dir)
 	if dir == "" && item.Managed && m.cacheDir != "" && item.Hash != "" {
 		candidate := filepath.Join(m.cacheDir, item.Hash, item.Name)
-		if entries, err := skills.ReadForView(candidate); err == nil {
+		if entries, trunc, err := skills.ReadForView(candidate); err == nil {
+			var note string
+			if trunc {
+				note = fmt.Sprintf("Showing first %d files.", skills.MaxViewFiles)
+			}
 			m.cancelViewerFetch()
+			m.viewerSeq++
 			m.viewer = &viewerState{
+				seq: m.viewerSeq,
 				skills: []viewerSkill{{
 					Name:     item.Name,
 					Subtitle: "cached copy",
 					Source:   viewerFromDisk,
 					Files:    viewerFilesFromViewEntries(entries),
+					Note:     note,
 				}},
 			}
 			return
@@ -330,18 +338,32 @@ func (m *Model) openInstalledViewer() {
 		m.setStatus(fmt.Sprintf("No readable copy of %s found on disk.", item.Name), statusToneWarn)
 		return
 	}
-	entries, err := skills.ReadForView(dir)
+	entries, trunc, err := skills.ReadForView(dir)
+	if err != nil && item.Managed && m.cacheDir != "" && item.Hash != "" {
+		candidate := filepath.Join(m.cacheDir, item.Hash, item.Name)
+		if centries, ctrunc, cerr := skills.ReadForView(candidate); cerr == nil {
+			entries, trunc, err = centries, ctrunc, nil
+			subtitle = "cached copy"
+		}
+	}
 	if err != nil {
 		m.setStatus(fmt.Sprintf("Cannot view %s: %s", item.Name, sanitizeOneLine(err.Error())), statusToneErr)
 		return
 	}
+	var note string
+	if trunc {
+		note = fmt.Sprintf("Showing first %d files.", skills.MaxViewFiles)
+	}
 	m.cancelViewerFetch()
+	m.viewerSeq++
 	m.viewer = &viewerState{
+		seq: m.viewerSeq,
 		skills: []viewerSkill{{
 			Name:     item.Name,
 			Subtitle: subtitle,
 			Source:   viewerFromDisk,
 			Files:    viewerFilesFromViewEntries(entries),
+			Note:     note,
 		}},
 	}
 }
@@ -353,10 +375,8 @@ func (m *Model) openDiscoverViewer() tea.Cmd {
 	}
 	item := m.discoverItems[m.discoverCursor]
 	m.cancelViewerFetch()
-	seq := 1
-	if m.viewer != nil {
-		seq = m.viewer.seq + 1
-	}
+	m.viewerSeq++
+	seq := m.viewerSeq
 	ctx, cancel := context.WithTimeout(context.Background(), viewerFetchTimeout)
 	m.viewerCancel = cancel
 	subtitle := item.Repo
@@ -444,7 +464,9 @@ func fetchDiscoverViewer(ctx context.Context, seq int, item DiscoverItem, lookup
 	}
 
 	var note string
-	if listErr != nil {
+	if rawErr != nil {
+		note = "Could not load SKILL.md (" + sanitizeOneLine(rawErr.Error()) + ")."
+	} else if listErr != nil {
 		note = "Could not list extra files (" + sanitizeOneLine(listErr.Error()) + ")."
 	} else if truncated {
 		note = "Repository file list was truncated by GitHub."
@@ -546,6 +568,7 @@ func (m Model) updateViewerAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 			vs.LoadErr = sanitizeOneLine(msg.err.Error())
 			return m, nil
 		}
+		vs.LoadErr = ""
 		vs.Repo = msg.repo
 		vs.Ref = msg.ref
 		vs.Dir = msg.dir
@@ -558,7 +581,7 @@ func (m Model) updateViewerAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 			subtitle += "/" + msg.dir
 		}
 		if msg.ref != "" && msg.ref != "HEAD" {
-			subtitle += " @ " + shortSHA(msg.ref)
+			subtitle += " @ " + formatViewerRef(msg.ref)
 		}
 		vs.Subtitle = subtitle
 		return m, m.maybeLoadViewerCurrentFile()
@@ -677,32 +700,56 @@ func (m Model) renderViewer(width, height int) string {
 	return fitLines(out, height)
 }
 
+func formatViewerRef(ref string) string {
+	if len(ref) == 40 {
+		allHex := true
+		for i := range len(ref) {
+			c := ref[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				allHex = false
+				break
+			}
+		}
+		if allHex {
+			return ref[:7]
+		}
+	}
+	return ref
+}
+
 func (m Model) layoutViewerBody(width, height int) (header []string, bodyLines []string, maxScroll int) {
 	vs := m.activeViewerSkill()
 	if vs == nil || height <= 0 {
 		return nil, nil, 0
 	}
 
-	titleParts := []string{vs.Name}
+	safeName := sanitizeOneLine(vs.Name)
+	safeSub := sanitizeOneLine(vs.Subtitle)
+	safeNote := sanitizeOneLine(vs.Note)
+
+	titleParts := []string{safeName}
 	if len(m.viewer.skills) > 1 {
 		titleParts = append(titleParts, fmt.Sprintf("skill %d/%d", m.viewer.skillIdx+1, len(m.viewer.skills)))
 	}
-	leftTitle := m.theme.title.Render(strings.Join(titleParts, " · "))
+	titleText := strings.Join(titleParts, " · ")
+	leftTitle := m.theme.title.Render(titleText)
 	var rightInfo string
 	if len(vs.Files) > 0 {
 		rightInfo = fmt.Sprintf("[%d/%d]", vs.FileIdx+1, len(vs.Files))
 	}
-	if rightInfo != "" && lipgloss.Width(leftTitle)+2+len(rightInfo) <= width {
-		gap := width - lipgloss.Width(leftTitle) - len(rightInfo)
+	if rightInfo != "" && lipgloss.Width(leftTitle)+2+lipgloss.Width(rightInfo) <= width {
+		gap := width - lipgloss.Width(leftTitle) - lipgloss.Width(rightInfo)
 		header = append(header, leftTitle+strings.Repeat(" ", gap)+m.theme.muted.Render(rightInfo))
 	} else {
-		header = append(header, m.theme.title.Render(truncateWidth(strings.Join(titleParts, " · "), width)))
+		header = append(header, m.theme.title.Render(truncateWidth(titleText, width)))
 	}
 
-	if height >= 6 && vs.Subtitle != "" {
-		sub := vs.Subtitle
-		if vs.Note != "" && len(vs.Note)+3+len(sub) <= width {
-			sub += " · " + vs.Note
+	noteInline := false
+	if height >= 6 && safeSub != "" {
+		sub := safeSub
+		if safeNote != "" && lipgloss.Width(sub)+3+lipgloss.Width(safeNote) <= width {
+			sub += " · " + safeNote
+			noteInline = true
 		}
 		header = append(header, m.theme.muted.Render(truncateWidth(sub, width)))
 	}
@@ -719,14 +766,14 @@ func (m Model) layoutViewerBody(width, height int) (header []string, bodyLines [
 		vf = &vs.Files[vs.FileIdx]
 	}
 
-	// Compact warning banner for flagged files.
+	// Compact warning banner for flagged files, keeping at least 1 body line.
 	if vf != nil && height >= 8 {
+		maxBanner := max(0, height-len(header)-1)
 		risks := skills.RiskFindings(vf.Findings)
-		if len(risks) > 0 {
-			bannerLines := m.renderViewerBanner(risks, width)
-			header = append(header, bannerLines...)
-		} else if vs.Note != "" && len(vs.Subtitle)+3+len(vs.Note) > width {
-			header = append(header, m.theme.statusWarn.Render(truncateWidth("! "+vs.Note, width)))
+		if len(risks) > 0 && maxBanner > 0 {
+			header = append(header, m.renderViewerBanner(risks, width, maxBanner)...)
+		} else if safeNote != "" && !noteInline && maxBanner > 0 {
+			header = append(header, m.theme.statusWarn.Render(truncateWidth("! "+safeNote, width)))
 		}
 	}
 
@@ -737,7 +784,7 @@ func (m Model) layoutViewerBody(width, height int) (header []string, bodyLines [
 	case vs.Loading:
 		allLines = []string{m.theme.muted.Render(truncateWidth("Loading SKILL.md and file list from GitHub…", width))}
 	case vs.LoadErr != "":
-		for _, w := range wrapWords("Cannot load skill files: "+vs.LoadErr, width) {
+		for _, w := range wrapWords("Cannot load skill files: "+sanitizeOneLine(vs.LoadErr), width) {
 			allLines = append(allLines, m.theme.statusErr.Render(w))
 		}
 	case vf == nil:
@@ -747,14 +794,14 @@ func (m Model) layoutViewerBody(width, height int) (header []string, bodyLines [
 	case vf.TooLarge:
 		allLines = []string{m.theme.statusWarn.Render(truncateWidth(fmt.Sprintf("File is too large to preview (%d KB > %d KB limit).", (vf.Size+1023)/1024, skills.MaxViewFileBytes/1024), width))}
 	case vf.Loading:
-		allLines = []string{m.theme.muted.Render(truncateWidth("Loading "+vf.Path+" from GitHub…", width))}
+		allLines = []string{m.theme.muted.Render(truncateWidth("Loading "+sanitizeOneLine(vf.Path)+" from GitHub…", width))}
 	case vf.LoadErr != "":
-		for _, w := range wrapWords("Cannot load "+vf.Path+": "+vf.LoadErr, width) {
+		for _, w := range wrapWords("Cannot load "+sanitizeOneLine(vf.Path)+": "+sanitizeOneLine(vf.LoadErr), width) {
 			allLines = append(allLines, m.theme.statusErr.Render(w))
 		}
 	case vf.Binary:
 		allLines = []string{m.theme.muted.Render(truncateWidth(fmt.Sprintf("Binary or non-UTF-8 file (%d bytes). Preview hidden for safety.", len(vf.Data)), width))}
-	case len(vf.DisplayLines) == 0:
+	case len(vf.Data) == 0:
 		allLines = []string{m.theme.muted.Render("(empty file)")}
 	default:
 		allLines = m.renderViewerCodeLines(*vf, width)
@@ -784,15 +831,18 @@ func (m Model) renderViewerFileBar(vs viewerSkill, width int) string {
 	chips := make([]string, len(vs.Files))
 	chipW := make([]int, len(vs.Files))
 	for i, f := range vs.Files {
-		label := f.Path
+		safePath := sanitizeOneLine(f.Path)
+		prefix := ""
+		maxLabelW := 28
 		if skills.HasRisk(f.Findings) {
-			label = "! " + label
+			prefix = "! "
+			maxLabelW = 26
 		}
-		if len(label) > 28 {
-			if runes := []rune(label); len(runes) > 28 {
-				label = "…" + string(runes[len(runes)-27:])
-			}
+		label := safePath
+		if lipgloss.Width(label) > maxLabelW {
+			label = truncateTailWidth(label, maxLabelW)
 		}
+		label = prefix + label
 		var rendered string
 		if i == vs.FileIdx {
 			rendered = m.theme.chipActive.Render(label)
@@ -833,9 +883,35 @@ func (m Model) renderViewerFileBar(vs viewerSkill, width int) string {
 	return truncateStyledLine(strings.Join(parts, " "), width)
 }
 
-func (m Model) renderViewerBanner(risks []skills.Finding, width int) []string {
+func truncateTailWidth(s string, maxW int) string {
+	if maxW <= 1 {
+		return "…"
+	}
+	if lipgloss.Width(s) <= maxW {
+		return s
+	}
+	runes := []rune(s)
+	w := 0
+	cut := len(runes)
+	for cut > 0 {
+		rw := lipgloss.Width(string(runes[cut-1]))
+		if w+rw > maxW-1 {
+			break
+		}
+		w += rw
+		cut--
+	}
+	return "…" + string(runes[cut:])
+}
+
+func (m Model) renderViewerBanner(risks []skills.Finding, width, maxLines int) []string {
 	var lines []string
-	shown := min(len(risks), maxViewerBanner)
+	capLines := min(maxViewerBanner, maxLines)
+	needOverflow := len(risks) > capLines && maxLines >= 2
+	shown := min(len(risks), capLines)
+	if needOverflow {
+		shown = min(len(risks), capLines-1)
+	}
 	for _, f := range risks[:shown] {
 		prefix := fmt.Sprintf("! [%s] ", f.Severity)
 		if f.Line > 0 {
@@ -848,18 +924,25 @@ func (m Model) renderViewerBanner(risks []skills.Finding, width int) []string {
 		}
 		lines = append(lines, style.Render(truncateWidth(msg, width)))
 	}
-	if extra := len(risks) - shown; extra > 0 {
+	if extra := len(risks) - shown; extra > 0 && len(lines) < maxLines {
 		lines = append(lines, m.theme.statusWarn.Render(truncateWidth(fmt.Sprintf("  +%d more static safety %s in this file", extra, pluralize(extra, "warning", "warnings")), width)))
 	}
 	return lines
 }
 
 func (m Model) renderViewerCodeLines(vf viewerFile, width int) []string {
+	showGutter := width >= 12
 	numW := max(3, len(fmt.Sprintf("%d", len(vf.DisplayLines))))
 	sep := " │ "
-	gutterW := numW + lipgloss.Width(sep)
+	gutterW := 0
+	if showGutter {
+		gutterW = numW + lipgloss.Width(sep)
+	}
 	textW := max(1, width-gutterW)
-	blankGutter := m.theme.muted.Render(strings.Repeat(" ", numW) + sep)
+	blankGutter := ""
+	if showGutter {
+		blankGutter = m.theme.muted.Render(strings.Repeat(" ", numW) + sep)
+	}
 
 	out := make([]string, 0, len(vf.DisplayLines))
 	for i, rawLine := range vf.DisplayLines {
@@ -879,7 +962,7 @@ func (m Model) renderViewerCodeLines(vf viewerFile, width int) []string {
 		chunks := softWrapWidth(rawLine, textW)
 		for ci, chunk := range chunks {
 			g := blankGutter
-			if ci == 0 {
+			if showGutter && ci == 0 {
 				g = numStyle.Render(numStr) + m.theme.muted.Render(sep)
 			}
 			out = append(out, g+textStyle.Render(chunk))
@@ -965,11 +1048,7 @@ func sanitizeViewerLine(line string) string {
 		switch {
 		case r >= 0x80 && r <= 0x9f:
 			fmt.Fprintf(&b, "‹0x%02X›", r)
-		case (r >= 0x200B && r <= 0x200F) ||
-			(r >= 0x202A && r <= 0x202E) ||
-			(r >= 0x2066 && r <= 0x2069) ||
-			r == 0xFEFF ||
-			(r >= 0xE0000 && r <= 0xE007F):
+		case skills.IsHiddenUnicode(r):
 			fmt.Fprintf(&b, "<U+%04X>", r)
 		default:
 			b.WriteRune(r)
@@ -986,13 +1065,18 @@ func skipEscapeSeq(s string, start int) int {
 	}
 	next := s[start+1]
 	switch next {
-	case '[': // CSI: ESC [ params intermediates final(0x40..0x7E)
+	case '[': // CSI: ESC [ params(0x30..0x3F) intermediates(0x20..0x2F) final(0x40..0x7E)
 		for j := start + 2; j < n; j++ {
-			if s[j] >= 0x40 && s[j] <= 0x7e {
+			b := s[j]
+			if b >= 0x40 && b <= 0x7e {
 				return j + 1
 			}
+			if b < 0x20 || b > 0x3f {
+				return start + 2
+			}
 		}
-		return n
+		// Unterminated CSI: consume only ESC [ so trailing text stays visible.
+		return start + 2
 	case ']', 'P', '^', '_', 'X': // OSC / DCS / PM / APC / SOS terminated by BEL or ST (ESC \)
 		for j := start + 2; j < n; j++ {
 			if s[j] == 0x07 {
@@ -1002,7 +1086,8 @@ func skipEscapeSeq(s string, start int) int {
 				return j + 2
 			}
 		}
-		return n
+		// Unterminated sequence: consume only the 2-byte introducer so trailing text stays visible.
+		return start + 2
 	default:
 		if next >= 0x20 && next <= 0x7e {
 			return start + 2

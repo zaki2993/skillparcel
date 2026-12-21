@@ -516,9 +516,6 @@ func (m Model) updateShareConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.Down):
 		m.scrollModal(&m.modal.shareScroll, 1)
 		return m, nil
-	case key.Matches(km, m.keys.View):
-		m.openInstallPreviewViewer()
-		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.shareScroll, -5)
 		return m, nil
@@ -558,9 +555,6 @@ func (m Model) updateRepairConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.Down):
 		m.scrollModal(&m.modal.repairScroll, 1)
 		return m, nil
-	case key.Matches(km, m.keys.View):
-		m.openInstallPreviewViewer()
-		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.repairScroll, -5)
 		return m, nil
@@ -599,9 +593,6 @@ func (m Model) updateRemoveConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case key.Matches(km, m.keys.Down):
 		m.scrollModal(&m.modal.removeScroll, 1)
-		return m, nil
-	case key.Matches(km, m.keys.View):
-		m.openInstallPreviewViewer()
 		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.removeScroll, -5)

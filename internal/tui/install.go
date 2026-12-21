@@ -76,16 +76,6 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-func countScripts(s *skills.Skill) int {
-	n := 0
-	for _, f := range s.Files {
-		if f.Script() {
-			n++
-		}
-	}
-	return n
-}
-
 func countRegularFiles(s *skills.Skill) int {
 	n := 0
 	for _, f := range s.Files {
@@ -726,7 +716,7 @@ func uncheckOrphanDeps(entries []installPreviewEntry) {
 
 // toggleHelpersOf checks or unchecks the dependencies that only name needs,
 // and their own helpers. Unchecking skips a helper that another checked skill
-// still needs. Checking skips helpers with scripts or conflicts.
+// still needs. Checking skips helpers with scripts, conflicts, or high-risk findings.
 func toggleHelpersOf(entries []installPreviewEntry, name string, selected bool) {
 	idxByName := make(map[string]int, len(entries))
 	for i, e := range entries {
