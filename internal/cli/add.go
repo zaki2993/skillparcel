@@ -29,6 +29,7 @@ or a local skill folder.
 
 Flags:
   --skill <name>   Install only the named skill from a repository.
+  --with-deps      Include missing same-repo or sibling dependencies.
   -y, --yes        Confirm and install without prompting.
   -h, --help       Show this help.
 `
@@ -45,15 +46,28 @@ type cliPreviewTarget struct {
 }
 
 type cliAddEntry struct {
-	Skill   *skills.Skill
-	Scripts int
-	Targets []cliPreviewTarget
+	Skill       *skills.Skill
+	Scripts     int
+	Targets     []cliPreviewTarget
+	IsDep       bool
+	RequiredBy  []string
+	MissingDeps []skills.MissingDep
+	DepCapped   bool
+}
+
+type loadedSource struct {
+	Skills      []*skills.Skill
+	Deps        []*skills.Skill
+	DepReqBy    map[string][]string
+	MissingDeps []skills.MissingDep
+	DepCapped   bool
 }
 
 func runAdd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	skillFilter := fs.String("skill", "", "")
+	withDeps := fs.Bool("with-deps", false, "")
 	yes := fs.Bool("yes", false, "")
 	fs.BoolVar(yes, "y", false, "")
 
@@ -103,14 +117,14 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	loaded, err := loadSkillsFromSource(source, strings.TrimSpace(*skillFilter))
+	loaded, err := loadSkillsFromSource(source, strings.TrimSpace(*skillFilter), home)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: %v\n", err)
 		return 1
 	}
 
-	entries := buildAddPreview(loaded, selected, all, state)
-	printAddPreview(stdout, home, entries)
+	entries, optionalDeps := buildAddPreview(loaded, selected, all, state, *withDeps)
+	printAddPreview(stdout, home, entries, optionalDeps)
 
 	if !*yes {
 		if !interactiveFn() {
@@ -134,19 +148,19 @@ func isExplicitGitHubSource(source string) bool {
 		strings.HasPrefix(lower, "github.com/")
 }
 
-func loadSkillsFromSource(source, skillFilter string) ([]*skills.Skill, error) {
+func loadSkillsFromSource(source, skillFilter, home string) (*loadedSource, error) {
 	if !isExplicitGitHubSource(source) {
 		if info, err := os.Stat(source); err == nil && info.IsDir() {
-			return loadLocalSkill(source, skillFilter)
+			return loadLocalSkill(source, skillFilter, home)
 		}
 	}
 	if repo, ok := github.Parse(source); ok {
 		return loadSkillsFromGitHub(repo, skillFilter)
 	}
-	return loadLocalSkill(source, skillFilter)
+	return loadLocalSkill(source, skillFilter, home)
 }
 
-func loadLocalSkill(source, skillFilter string) ([]*skills.Skill, error) {
+func loadLocalSkill(source, skillFilter, home string) (*loadedSource, error) {
 	s, err := skills.Read(source)
 	if err != nil {
 		return nil, err
@@ -154,10 +168,43 @@ func loadLocalSkill(source, skillFilter string) ([]*skills.Skill, error) {
 	if skillFilter != "" && s.Name != skillFilter {
 		return nil, fmt.Errorf("no skill named %q found at %s (found %q)", skillFilter, source, s.Name)
 	}
-	return []*skills.Skill{s}, nil
+	absDir, aerr := filepath.Abs(source)
+	if aerr != nil {
+		return &loadedSource{Skills: []*skills.Skill{s}}, nil
+	}
+	graph := skills.ResolveLocalSiblingDeps(absDir, filepath.Dir(absDir), home)
+	out := &loadedSource{
+		Skills:      []*skills.Skill{s},
+		DepReqBy:    make(map[string][]string),
+		MissingDeps: graph.Missing,
+		DepCapped:   graph.Capped,
+	}
+	// Replace raw DeclaredDepNames with resolver-confirmed names when the parent
+	// folder was scanned; keep declared names when scanning was skipped ($HOME, /).
+	if graph.DepsBySkill != nil {
+		s.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(s.Name)])
+	}
+	for _, dep := range graph.Resolved {
+		ds, derr := skills.ReadSource(dep.Dir)
+		if derr != nil {
+			for _, reqBy := range dep.RequiredBy {
+				out.MissingDeps = append(out.MissingDeps, skills.MissingDep{
+					Name:       dep.Name,
+					Raw:        dep.RelPath + " (invalid SKILL.md)",
+					Source:     "frontmatter",
+					RequiredBy: reqBy,
+				})
+			}
+			continue
+		}
+		ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(dep.Name)])
+		out.Deps = append(out.Deps, ds)
+		out.DepReqBy[strings.ToLower(ds.Name)] = slices.Clone(dep.RequiredBy)
+	}
+	return out, nil
 }
 
-func loadSkillsFromGitHub(repo github.Repo, skillFilter string) ([]*skills.Skill, error) {
+func loadSkillsFromGitHub(repo github.Repo, skillFilter string) (*loadedSource, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), addTimeout)
 	defer cancel()
 
@@ -190,7 +237,7 @@ type repoSkillCandidate struct {
 	baseName string
 }
 
-func discoverRepoSkills(repoRoot, realRoot string, repo github.Repo, sha, skillFilter string) ([]*skills.Skill, error) {
+func discoverRepoSkills(repoRoot, realRoot string, repo github.Repo, sha, skillFilter string) (*loadedSource, error) {
 	var cands []repoSkillCandidate
 	var walkErr error
 	err := filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, err error) error {
@@ -267,10 +314,12 @@ func discoverRepoSkills(repoRoot, realRoot string, repo github.Repo, sha, skillF
 		}
 		s.Source = repo.Tree(sha, chosen.relDir)
 		s.Revision = sha
-		return []*skills.Skill{s}, nil
+		graph := skills.ResolveRepoDeps(repoRoot, []string{chosen.realDir}, catalog.IgnoredSkillPath)
+		return buildLoadedSourceFromGraph([]*skills.Skill{s}, graph, repo, sha), nil
 	}
 
 	var out []*skills.Skill
+	seedDirs := make([]string, 0, len(cands))
 	for _, c := range cands {
 		s, err := skills.ReadSource(c.realDir)
 		if err != nil {
@@ -279,11 +328,46 @@ func discoverRepoSkills(repoRoot, realRoot string, repo github.Repo, sha, skillF
 		s.Source = repo.Tree(sha, c.relDir)
 		s.Revision = sha
 		out = append(out, s)
+		seedDirs = append(seedDirs, c.realDir)
 	}
 	slices.SortStableFunc(out, func(a, b *skills.Skill) int {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
-	return out, nil
+	graph := skills.ResolveRepoDeps(repoRoot, seedDirs, catalog.IgnoredSkillPath)
+	return buildLoadedSourceFromGraph(out, graph, repo, sha), nil
+}
+
+func buildLoadedSourceFromGraph(seeds []*skills.Skill, graph skills.DepGraph, repo github.Repo, sha string) *loadedSource {
+	for _, s := range seeds {
+		// Replace raw DeclaredDepNames with resolver-confirmed names.
+		s.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(s.Name)])
+	}
+	res := &loadedSource{
+		Skills:      seeds,
+		DepReqBy:    make(map[string][]string, len(graph.Resolved)),
+		MissingDeps: graph.Missing,
+		DepCapped:   graph.Capped,
+	}
+	for _, dep := range graph.Resolved {
+		ds, derr := skills.ReadSource(dep.Dir)
+		if derr != nil {
+			for _, reqBy := range dep.RequiredBy {
+				res.MissingDeps = append(res.MissingDeps, skills.MissingDep{
+					Name:       dep.Name,
+					Raw:        dep.RelPath + " (invalid SKILL.md)",
+					Source:     "frontmatter",
+					RequiredBy: reqBy,
+				})
+			}
+			continue
+		}
+		ds.Source = repo.Tree(sha, dep.RelPath)
+		ds.Revision = sha
+		ds.Depends = slices.Clone(graph.DepsBySkill[strings.ToLower(dep.Name)])
+		res.Deps = append(res.Deps, ds)
+		res.DepReqBy[strings.ToLower(ds.Name)] = slices.Clone(dep.RequiredBy)
+	}
+	return res
 }
 
 func matchRepoCandidate(cands []repoSkillCandidate, want string) (repoSkillCandidate, bool) {
@@ -310,16 +394,21 @@ func matchRepoCandidate(cands []repoSkillCandidate, want string) (repoSkillCandi
 	return repoSkillCandidate{}, false
 }
 
-func buildAddPreview(loaded []*skills.Skill, selected, all []agents.Agent, state store.State) []cliAddEntry {
-	entries := make([]cliAddEntry, 0, len(loaded))
-	seenNames := make(map[string]bool, len(loaded))
-	for _, s := range loaded {
-		if s == nil {
-			continue
-		}
+func buildAddPreview(loaded *loadedSource, selected, all []agents.Agent, state store.State, withDeps bool) (entries []cliAddEntry, optionalDeps []cliAddEntry) {
+	if loaded == nil {
+		return nil, nil
+	}
+	entries = make([]cliAddEntry, 0, len(loaded.Skills)+len(loaded.Deps))
+	seenNames := make(map[string]bool, len(loaded.Skills))
+	seedIdx := make(map[string]int, len(loaded.Skills))
+
+	makeEntry := func(s *skills.Skill, isDep bool, reqBy []string) (cliAddEntry, bool) {
 		targets := skills.Targets(selected, all, skillExistsFunc(s.Name))
 		var blockReason string
 		if seenNames[s.Name] {
+			if isDep {
+				return cliAddEntry{}, false
+			}
 			blockReason = fmt.Sprintf("Duplicate skill %q in this install batch. Skipped.", s.Name)
 		} else {
 			seenNames[s.Name] = true
@@ -333,12 +422,16 @@ func buildAddPreview(loaded []*skills.Skill, selected, all []agents.Agent, state
 			}
 		}
 
+		allPresent := len(targets) > 0
 		previewTargets := make([]cliPreviewTarget, 0, len(targets))
 		for _, t := range targets {
 			st, reason := skills.Check(s, t.Folder)
 			if blockReason != "" {
 				st = skills.Blocked
 				reason = blockReason
+			}
+			if st != skills.Present {
+				allPresent = false
 			}
 			previewTargets = append(previewTargets, cliPreviewTarget{
 				Folder: t.Folder,
@@ -349,21 +442,76 @@ func buildAddPreview(loaded []*skills.Skill, selected, all []agents.Agent, state
 				Reason: reason,
 			})
 		}
-		entries = append(entries, cliAddEntry{
-			Skill:   s,
-			Scripts: countScripts(s),
-			Targets: previewTargets,
-		})
+		if isDep && allPresent {
+			return cliAddEntry{}, false
+		}
+		return cliAddEntry{
+			Skill:      s,
+			Scripts:    countScripts(s),
+			Targets:    previewTargets,
+			IsDep:      isDep,
+			RequiredBy: reqBy,
+		}, true
 	}
-	return entries
+
+	for _, s := range loaded.Skills {
+		if s == nil {
+			continue
+		}
+		e, ok := makeEntry(s, false, nil)
+		if !ok {
+			continue
+		}
+		seedIdx[strings.ToLower(s.Name)] = len(entries)
+		entries = append(entries, e)
+	}
+	depEntryIdx := make(map[string]int, len(loaded.Deps))
+	depOptIdx := make(map[string]int, len(loaded.Deps))
+	for _, ds := range loaded.Deps {
+		if ds == nil {
+			continue
+		}
+		e, ok := makeEntry(ds, true, loaded.DepReqBy[strings.ToLower(ds.Name)])
+		if !ok {
+			continue
+		}
+		if withDeps {
+			depEntryIdx[strings.ToLower(ds.Name)] = len(entries)
+			entries = append(entries, e)
+		} else {
+			depOptIdx[strings.ToLower(ds.Name)] = len(optionalDeps)
+			optionalDeps = append(optionalDeps, e)
+		}
+	}
+	// Attach unresolved/external dependency notes to seed, included dep, or optional dep entries.
+	for _, miss := range loaded.MissingDeps {
+		lowReq := strings.ToLower(miss.RequiredBy)
+		if idx, ok := seedIdx[lowReq]; ok {
+			entries[idx].MissingDeps = append(entries[idx].MissingDeps, miss)
+		} else if idx, ok := depEntryIdx[lowReq]; ok {
+			entries[idx].MissingDeps = append(entries[idx].MissingDeps, miss)
+		} else if idx, ok := depOptIdx[lowReq]; ok {
+			optionalDeps[idx].MissingDeps = append(optionalDeps[idx].MissingDeps, miss)
+		} else if len(entries) > 0 {
+			entries[0].MissingDeps = append(entries[0].MissingDeps, miss)
+		}
+	}
+	if loaded.DepCapped && len(entries) > 0 {
+		entries[0].DepCapped = true
+	}
+	return entries, optionalDeps
 }
 
-func printAddPreview(out io.Writer, home string, entries []cliAddEntry) {
+func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddEntry) {
 	for i, e := range entries {
 		if i > 0 {
 			fmt.Fprintln(out)
 		}
-		fmt.Fprintln(out, e.Skill.Name)
+		title := e.Skill.Name
+		if e.IsDep && len(e.RequiredBy) > 0 {
+			title += " (dependency of " + strings.Join(e.RequiredBy, ", ") + ")"
+		}
+		fmt.Fprintln(out, title)
 		src := shortPath(home, e.Skill.Source)
 		if e.Skill.Revision != "" {
 			src += " (" + shortSHA(e.Skill.Revision) + ")"
@@ -373,6 +521,60 @@ func printAddPreview(out io.Writer, home string, entries []cliAddEntry) {
 			fmt.Fprintf(out, "  Warning: contains %d %s. Skillparcel never runs scripts; review before use.\n", e.Scripts, pluralize(e.Scripts, "script", "scripts"))
 		}
 		printPreviewTargets(out, home, e.Targets)
+		for _, miss := range e.MissingDeps {
+			label := sanitizeLine(miss.Name)
+			if label == "" {
+				label = sanitizeLine(miss.Raw)
+			}
+			if miss.RequiredBy != "" && !strings.EqualFold(miss.RequiredBy, e.Skill.Name) {
+				fmt.Fprintf(out, "  Note: unresolved dependency %s (needed by %s; not fetched automatically).\n", label, sanitizeLine(miss.RequiredBy))
+			} else {
+				fmt.Fprintf(out, "  Note: unresolved dependency %s (not fetched automatically).\n", label)
+			}
+		}
+		if e.DepCapped {
+			fmt.Fprintf(out, "  Note: dependency limit (%d) reached; extra dependencies were skipped.\n", skills.MaxResolvedDeps)
+		}
+	}
+	if len(optionalDeps) > 0 {
+		hasConflict := false
+		for _, d := range optionalDeps {
+			for _, t := range d.Targets {
+				if t.Status == skills.Blocked {
+					hasConflict = true
+					break
+				}
+			}
+		}
+		fmt.Fprintln(out)
+		if hasConflict {
+			fmt.Fprintln(out, "Additional dependencies (not included; re-run with --with-deps):")
+		} else {
+			fmt.Fprintln(out, "Missing dependencies (not included; re-run with --with-deps):")
+		}
+		for _, d := range optionalDeps {
+			line := "  " + d.Skill.Name
+			if len(d.RequiredBy) > 0 {
+				line += " (needed by " + strings.Join(d.RequiredBy, ", ") + ")"
+			}
+			if slices.ContainsFunc(d.Targets, func(t cliPreviewTarget) bool { return t.Status == skills.Blocked }) {
+				line += " [conflict on disk]"
+			}
+			if len(d.Targets) > 0 {
+				line += "  " + shortPath(home, d.Targets[0].Dest)
+			}
+			fmt.Fprintln(out, line)
+			if d.Scripts > 0 {
+				fmt.Fprintf(out, "    Warning: contains %d %s. Skillparcel never runs scripts; review before use.\n", d.Scripts, pluralize(d.Scripts, "script", "scripts"))
+			}
+			for _, miss := range d.MissingDeps {
+				label := sanitizeLine(miss.Name)
+				if label == "" {
+					label = sanitizeLine(miss.Raw)
+				}
+				fmt.Fprintf(out, "    Note: unresolved dependency %s (not fetched automatically).\n", label)
+			}
+		}
 	}
 }
 
@@ -442,12 +644,14 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 				rec.Owned = nil
 				rec.Agents = nil
 				rec.Results = nil
+				rec.Depends = nil
 			}
 		} else {
 			rec = store.SkillRecord{Name: s.Name}
 		}
 		rec.Owned = slices.Clone(rec.Owned)
 		rec.Agents = slices.Clone(rec.Agents)
+		rec.Depends = mergeDepNames(nil, s.Depends)
 		resultsCopy := make(map[string]store.Result, len(rec.Results)+len(selected))
 		for k, v := range rec.Results {
 			resultsCopy[k] = v
@@ -525,6 +729,10 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 			stateChanged = true
 		} else if hadExisting && origHash == s.Hash && skillPresent > 0 {
 			cacheApprovedCopy(cacheDir, s)
+			if !slices.Equal(fresh.Skills[recIdx].Depends, rec.Depends) {
+				fresh.Skills[recIdx].Depends = rec.Depends
+				stateChanged = true
+			}
 		}
 	}
 

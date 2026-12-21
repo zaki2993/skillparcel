@@ -1,0 +1,288 @@
+package skills
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/zaki2993/skillparcel/internal/agents"
+)
+
+func writeTestSkill(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := fmt.Sprintf("---\nname: %s\ndescription: Skill %s.\n---\n\n%s\n", name, name, body)
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestParseDepsFrontmatterAndLinks(t *testing.T) {
+	raw := []byte(`---
+name: phase-loop
+description: Runs a phased workflow.
+depends:
+  - full-send
+  - "owner/external-repo"
+  - https://example.com/skill
+  - 42
+  - true
+  - {bad: map}
+---
+
+Read [full-stop](../full-stop/SKILL.md) and [council](../council/SKILL.md#rules).
+Check [nested](./nested-helper/SKILL.md "title").
+Ignore [self](./SKILL.md), [image](../img/SKILL.md) -> ![alt](../img/SKILL.md).
+Ignore [abs](/etc/SKILL.md) and [url](https://example.com/foo/SKILL.md).
+Ignore inline ` + "`[ghost](../ghost/SKILL.md)`" + ` code.
+
+` + "```markdown\n[fenced](../fenced/SKILL.md)\n```" + `
+
+~~~
+[tilde](../tilde/SKILL.md)
+~~~
+`)
+
+	refs := ParseDeps(raw)
+	gotNames := DeclaredDepNames("phase-loop", raw)
+	// img appears once as a normal link too, so expect it; ghost/fenced/tilde/abs/url/self must not appear.
+	for _, want := range []string{"council", "full-send", "full-stop", "img", "nested-helper"} {
+		if !slices.Contains(gotNames, want) {
+			t.Errorf("DeclaredDepNames missing %q in %v", want, gotNames)
+		}
+	}
+	for _, forbid := range []string{"ghost", "fenced", "tilde", "phase-loop"} {
+		if slices.Contains(gotNames, forbid) {
+			t.Errorf("DeclaredDepNames unexpectedly included %q in %v", forbid, gotNames)
+		}
+	}
+
+	var externals []string
+	for _, r := range refs {
+		if r.Source == "frontmatter" && r.Name == "" {
+			externals = append(externals, r.Raw)
+		}
+	}
+	wantExt := []string{"owner/external-repo", "https://example.com/skill"}
+	if !reflect.DeepEqual(externals, wantExt) {
+		t.Errorf("external refs = %v, want %v", externals, wantExt)
+	}
+
+	// Single-string frontmatter depends.
+	single := []byte("---\nname: a\ndescription: A.\ndepends: helper-one\n---\n")
+	if got := DeclaredDepNames("a", single); !reflect.DeepEqual(got, []string{"helper-one"}) {
+		t.Errorf("single depends = %v, want [helper-one]", got)
+	}
+
+	// Escaping links (more than one parent up) must not enter DeclaredDepNames.
+	escaped := []byte("---\nname: a\ndescription: A.\n---\nSee [etc](../../../etc/SKILL.md) and [ok](../ok-sib/SKILL.md).\n")
+	if got := DeclaredDepNames("a", escaped); !reflect.DeepEqual(got, []string{"ok-sib"}) {
+		t.Errorf("escaped DeclaredDepNames = %v, want [ok-sib]", got)
+	}
+
+	// C1 control characters (e.g. U+009B CSI) must be rejected in frontmatter depends.
+	c1 := []byte("---\nname: a\ndescription: A.\ndepends: \"evil\u009b[31m/repo\"\n---\n")
+	if got := ParseDeps(c1); len(got) != 0 {
+		t.Errorf("ParseDeps accepted C1 control char: %+v", got)
+	}
+
+	// Invalid depends shape must not break Read.
+	dir := filepath.Join(t.TempDir(), "weird")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	weird := "---\nname: weird\ndescription: Weird deps.\ndepends:\n  nested: [1, 2]\n---\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(weird), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Read(dir)
+	if err != nil {
+		t.Fatalf("Read failed on unusual depends shape: %v", err)
+	}
+	if len(s.Depends) != 0 {
+		t.Errorf("weird.Depends = %v, want empty", s.Depends)
+	}
+}
+
+func TestResolveRepoDepsTransitiveDiamondCycleAndSafety(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	// Chain + diamond: phase-loop -> full-stop -> full-send -> shared, and phase-loop -> council -> shared.
+	// Cycle: full-send -> full-stop.
+	seed := writeTestSkill(t, filepath.Join(root, "skills", "phase-loop"), "phase-loop",
+		"Read [full-stop](../full-stop/SKILL.md) and [council](../council/SKILL.md).")
+	writeTestSkill(t, filepath.Join(root, "skills", "full-stop"), "full-stop",
+		"Read [full-send](../full-send/SKILL.md).")
+	writeTestSkill(t, filepath.Join(root, "skills", "full-send"), "full-send",
+		"Loop [full-stop](../full-stop/SKILL.md) and [shared](../shared-dir/SKILL.md).")
+	writeTestSkill(t, filepath.Join(root, "skills", "council"), "council",
+		"Use [shared](../shared-dir/SKILL.md).")
+	// Mismatched folder name vs frontmatter name.
+	writeTestSkill(t, filepath.Join(root, "skills", "shared-dir"), "shared-tool",
+		"Base helper.")
+
+	// Escaping link must never be read and must NOT fall back to a same-name sibling.
+	escapedDir := writeTestSkill(t, filepath.Join(outside, "escape-me"), "escape-me", "Secret.")
+	_ = writeTestSkill(t, filepath.Join(root, "skills", "escape-me"), "escape-me", "Decoy sibling.")
+	_ = writeTestSkill(t, filepath.Join(root, "skills", "symlink-dep"), "symlink-dep", "Should be rejected.")
+	symPath := filepath.Join(root, "skills", "sym-link")
+	if err := os.Symlink(escapedDir, symPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add escaping link + symlink link + external ref onto phase-loop.
+	relEsc, _ := filepath.Rel(seed, filepath.Join(escapedDir, "SKILL.md"))
+	escBody := fmt.Sprintf("---\nname: phase-loop\ndescription: Skill phase-loop.\ndepends:\n  - ext/repo\n---\n\n"+
+		"Read [full-stop](../full-stop/SKILL.md), [council](../council/SKILL.md), [esc](%s), [sym](../sym-link/SKILL.md).\n",
+		filepath.ToSlash(relEsc))
+	if err := os.WriteFile(filepath.Join(seed, "SKILL.md"), []byte(escBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	graph := ResolveRepoDeps(root, []string{seed}, nil)
+	if graph.Capped {
+		t.Fatal("unexpected Capped = true")
+	}
+
+	byName := make(map[string]ResolvedDep, len(graph.Resolved))
+	for _, d := range graph.Resolved {
+		byName[d.Name] = d
+	}
+	for _, want := range []string{"full-stop", "council", "full-send", "shared-tool"} {
+		if _, ok := byName[want]; !ok {
+			t.Errorf("resolved deps missing %q (got %+v)", want, graph.Resolved)
+		}
+	}
+	if _, bad := byName["escape-me"]; bad {
+		t.Errorf("escaped link unexpectedly fell back to sibling: %+v", byName["escape-me"])
+	}
+	if _, bad := byName["sym-link"]; bad {
+		t.Errorf("symlink dep unexpectedly resolved: %+v", byName["sym-link"])
+	}
+
+	// Diamond dependency appears once with both requirers.
+	shared := byName["shared-tool"]
+	if !slices.Contains(shared.RequiredBy, "full-send") || !slices.Contains(shared.RequiredBy, "council") {
+		t.Errorf("shared-tool RequiredBy = %v, want full-send and council", shared.RequiredBy)
+	}
+
+	// Mismatched folder name resolves to frontmatter name in DepsBySkill.
+	if !slices.Contains(graph.DepsBySkill["council"], "shared-tool") {
+		t.Errorf("DepsBySkill[council] = %v, want shared-tool", graph.DepsBySkill["council"])
+	}
+
+	var missingRaw []string
+	for _, m := range graph.Missing {
+		missingRaw = append(missingRaw, m.Raw)
+	}
+	if !slices.Contains(missingRaw, "ext/repo") {
+		t.Errorf("Missing missing ext/repo: %+v", graph.Missing)
+	}
+	if !slices.Contains(missingRaw, filepath.ToSlash(relEsc)) {
+		t.Errorf("Missing missing escaped link %q: %+v", relEsc, graph.Missing)
+	}
+	if !slices.Contains(missingRaw, "../sym-link/SKILL.md") {
+		t.Errorf("Missing missing symlink link: %+v", graph.Missing)
+	}
+}
+
+func TestResolveRepoDepsRespectsCap(t *testing.T) {
+	root := t.TempDir()
+	var links []string
+	for i := 0; i < MaxResolvedDeps+5; i++ {
+		name := fmt.Sprintf("dep-%02d", i)
+		writeTestSkill(t, filepath.Join(root, name), name, "Helper.")
+		links = append(links, fmt.Sprintf("[%s](../%s/SKILL.md)", name, name))
+	}
+	seed := writeTestSkill(t, filepath.Join(root, "root-skill"), "root-skill", strings.Join(links, " "))
+	graph := ResolveRepoDeps(root, []string{seed}, nil)
+	if !graph.Capped {
+		t.Errorf("Capped = false, want true")
+	}
+	if len(graph.Resolved) != MaxResolvedDeps {
+		t.Errorf("len(Resolved) = %d, want %d", len(graph.Resolved), MaxResolvedDeps)
+	}
+}
+
+func TestResolveLocalSiblingDepsAndSafetyGuards(t *testing.T) {
+	home := t.TempDir()
+	pack := filepath.Join(home, "my-pack")
+	seed := writeTestSkill(t, filepath.Join(pack, "main-skill"), "main-skill", "Read [sub](../sub-skill/SKILL.md).")
+	writeTestSkill(t, filepath.Join(pack, "sub-skill"), "sub-skill", "Sub.")
+
+	graph := ResolveLocalSiblingDeps(seed, pack, home)
+	if len(graph.Resolved) != 1 || graph.Resolved[0].Name != "sub-skill" {
+		t.Fatalf("ResolveLocalSiblingDeps = %+v, want [sub-skill]", graph.Resolved)
+	}
+
+	// Refuses to scan home directory directly.
+	topSeed := writeTestSkill(t, filepath.Join(home, "top-skill"), "top-skill", "Read [other](../other-skill/SKILL.md).")
+	writeTestSkill(t, filepath.Join(home, "other-skill"), "other-skill", "Other.")
+	homeGraph := ResolveLocalSiblingDeps(topSeed, home, home)
+	if len(homeGraph.Resolved) != 0 {
+		t.Errorf("ResolveLocalSiblingDeps scanned home dir: %+v", homeGraph.Resolved)
+	}
+
+	// Refuses to scan filesystem root.
+	rootGraph := ResolveLocalSiblingDeps(seed, string(filepath.Separator), home)
+	if len(rootGraph.Resolved) != 0 {
+		t.Errorf("ResolveLocalSiblingDeps scanned root dir: %+v", rootGraph.Resolved)
+	}
+}
+
+func TestPresentSkillPathsCheckDepsAndDependents(t *testing.T) {
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".agents", "skills")
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	piDir := filepath.Join(home, ".pi", "agent", "skills")
+	writeTestSkill(t, filepath.Join(codexDir, "shared-a"), "shared-a", "A.")
+	writeTestSkill(t, filepath.Join(piDir, "pi-only"), "pi-only", "Pi.")
+	targetB := writeTestSkill(t, filepath.Join(home, "dotfiles", "linked-b"), "linked-b", "B.")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetB, filepath.Join(claudeDir, "linked-b")); err != nil {
+		t.Fatal(err)
+	}
+
+	all := agents.Known(home, func(string) string { return "" })
+	var selected []agents.Agent
+	for _, a := range all {
+		if a.Command == "codex" || a.Command == "claude" {
+			selected = append(selected, a)
+		}
+	}
+	found := Scan([]string{codexDir, claudeDir, piDir})
+	present := PresentSkillPaths(selected, found)
+
+	statuses := CheckDeps("main", []string{"shared-a", "linked-b", "pi-only", "nope"}, present)
+	wantPresent := map[string]bool{
+		"shared-a": true,
+		"linked-b": true,
+		"pi-only":  false, // Unselected agent copy does not satisfy selected agents.
+		"nope":     false,
+	}
+	for _, s := range statuses {
+		if s.Present != wantPresent[s.Name] {
+			t.Errorf("CheckDeps[%s].Present = %v, want %v", s.Name, s.Present, wantPresent[s.Name])
+		}
+	}
+
+	depsMap := map[string][]string{
+		"phase-loop": {"full-stop", "council"},
+		"full-stop":  {"full-send"},
+		"unrelated":  {"other"},
+		"full-send":  {"full-send"},
+	}
+	if got := Dependents("full-stop", depsMap); !reflect.DeepEqual(got, []string{"phase-loop"}) {
+		t.Errorf("Dependents(full-stop) = %v, want [phase-loop]", got)
+	}
+}

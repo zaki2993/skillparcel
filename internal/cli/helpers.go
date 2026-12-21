@@ -243,3 +243,24 @@ func joinAgentNames(list []agents.Agent) string {
 	}
 	return strings.Join(names, ", ")
 }
+
+func mergeDepNames(a, b []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, n := range list {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			low := strings.ToLower(n)
+			if seen[low] {
+				continue
+			}
+			seen[low] = true
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}

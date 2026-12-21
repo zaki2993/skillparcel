@@ -33,12 +33,13 @@ type cliRemoveCopy struct {
 }
 
 type cliRemovePlan struct {
-	Name      string
-	Hash      string
-	Source    string
-	Removable []cliRemoveCopy
-	Kept      []cliRemoveCopy
-	Missing   []string
+	Name       string
+	Hash       string
+	Source     string
+	Removable  []cliRemoveCopy
+	Kept       []cliRemoveCopy
+	Missing    []string
+	Dependents []string
 }
 
 func runRemove(args []string, stdout, stderr io.Writer) int {
@@ -99,7 +100,7 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	plan := buildRemovePlan(state.Skills[recIdx], all)
+	plan := buildRemovePlan(state.Skills[recIdx], all, state)
 	printRemovePreview(stdout, home, plan)
 
 	if !*yes {
@@ -116,11 +117,37 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 	return executeRemove(stdout, stderr, statePath, all, plan)
 }
 
-func buildRemovePlan(rec store.SkillRecord, all []agents.Agent) cliRemovePlan {
+func buildRemovePlan(rec store.SkillRecord, all []agents.Agent, state store.State) cliRemovePlan {
+	skillDeps := make(map[string][]string)
+	managedByLow := make(map[string]bool, len(state.Skills))
+	hasStoredByLow := make(map[string]bool, len(state.Skills))
+	for _, r := range state.Skills {
+		if r.Name == "" {
+			continue
+		}
+		low := strings.ToLower(r.Name)
+		managedByLow[low] = true
+		if len(r.Depends) > 0 {
+			hasStoredByLow[low] = true
+			skillDeps[r.Name] = mergeDepNames(skillDeps[r.Name], r.Depends)
+		}
+	}
+	for _, f := range skills.Scan(uniqueAgentFolders(all)) {
+		if f.Skill == nil || len(f.Skill.Depends) == 0 {
+			continue
+		}
+		low := strings.ToLower(f.Skill.Name)
+		if managedByLow[low] && hasStoredByLow[low] {
+			continue
+		}
+		skillDeps[f.Skill.Name] = mergeDepNames(skillDeps[f.Skill.Name], f.Skill.Depends)
+	}
+
 	plan := cliRemovePlan{
-		Name:   rec.Name,
-		Hash:   rec.Hash,
-		Source: rec.Source,
+		Name:       rec.Name,
+		Hash:       rec.Hash,
+		Source:     rec.Source,
+		Dependents: skills.Dependents(rec.Name, skillDeps),
 	}
 	ownedSet := make(map[string]bool, len(rec.Owned)*2)
 	seenOwned := make(map[string]bool)
@@ -170,6 +197,9 @@ func printRemovePreview(out io.Writer, home string, plan cliRemovePlan) {
 	fmt.Fprintln(out, plan.Name)
 	if plan.Source != "" {
 		fmt.Fprintf(out, "  Source: %s\n", shortPath(home, plan.Source))
+	}
+	if len(plan.Dependents) > 0 {
+		fmt.Fprintf(out, "  Warning: required by installed %s: %s (%s will not be removed).\n", pluralize(len(plan.Dependents), "skill", "skills"), strings.Join(plan.Dependents, ", "), pluralize(len(plan.Dependents), "it", "they"))
 	}
 	for _, c := range plan.Removable {
 		fmt.Fprintf(out, "  Remove: %s\n", shortPath(home, c.Path))

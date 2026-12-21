@@ -46,7 +46,7 @@ Run `skillparcel` to open the three-tab terminal interface.
 | `skillparcel` | Open the terminal interface. Opens Agents on first run and Discover after. |
 | `skillparcel agents` | Open the Agents tab in a terminal, or print detected agents and saved choices without one. |
 | `skillparcel list` | Print managed and personal skills with live disk status for your configured agents. |
-| `skillparcel add <source>` | Install from `owner/repo`, a GitHub URL, or a local folder. Accepts `--skill <name>` and `-y` or `--yes`. |
+| `skillparcel add <source>` | Install from `owner/repo`, a GitHub URL, or a local folder. Accepts `--skill <name>`, `--with-deps`, and `-y` or `--yes`. |
 | `skillparcel remove <name>` | Remove unchanged managed copies of a skill. Defaults to Cancel. Accepts `-y` or `--yes`. |
 | `skillparcel sync` | Restore missing copies of managed skills from an approved local copy. Accepts `-y` or `--yes`. |
 | `skillparcel --help` | Print help text without writing any files. |

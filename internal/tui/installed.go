@@ -46,6 +46,7 @@ type installedSkillItem struct {
 	Record      *store.SkillRecord
 	ReadableDir string
 	AgentRows   []installedAgentRow
+	Deps        []skills.DepStatus
 	Health      string
 	CanRepair   bool
 }
@@ -57,11 +58,12 @@ type removeCopyItem struct {
 }
 
 type removePlan struct {
-	Name      string
-	Hash      string
-	Removable []removeCopyItem
-	Kept      []removeCopyItem
-	Missing   []string // Missing owned paths to prune from state.
+	Name       string
+	Hash       string
+	Removable  []removeCopyItem
+	Kept       []removeCopyItem
+	Missing    []string // Missing owned paths to prune from state.
+	Dependents []string // Installed managed or personal skills that depend on Name.
 }
 
 type repairPlan struct {
@@ -78,6 +80,11 @@ func (m *Model) refreshInstalledTab() {
 
 	allFolders := uniqueAgentFolders(m.allAgents)
 	found := skills.Scan(allFolders)
+	activeAgents := m.configuredAgents()
+	if len(activeAgents) == 0 {
+		activeAgents = m.allAgents
+	}
+	presentDeps := skills.PresentSkillPaths(activeAgents, found)
 
 	managedNames := make(map[string]bool)
 	managedReals := make(map[string]bool)
@@ -88,7 +95,7 @@ func (m *Model) refreshInstalledTab() {
 		if strings.TrimSpace(rec.Name) == "" {
 			continue
 		}
-		item := m.buildManagedInstalledItem(rec, found)
+		item := m.buildManagedInstalledItem(rec, found, presentDeps)
 		items = append(items, item)
 		managedNames[strings.ToLower(rec.Name)] = true
 		for _, p := range rec.Owned {
@@ -119,7 +126,7 @@ func (m *Model) refreshInstalledTab() {
 		personalGroups[lowName] = append(personalGroups[lowName], f)
 	}
 	for _, key := range personalOrder {
-		items = append(items, m.buildPersonalInstalledItem(personalGroups[key]))
+		items = append(items, m.buildPersonalInstalledItem(personalGroups[key], presentDeps))
 	}
 
 	slices.SortFunc(items, func(a, b installedSkillItem) int {
@@ -158,10 +165,11 @@ func uniqueAgentFolders(all []agents.Agent) []string {
 	return folders
 }
 
-func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.Found) installedSkillItem {
+func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.Found, presentDeps map[string]string) installedSkillItem {
 	recCopy := rec
 	recCopy.Agents = slices.Clone(rec.Agents)
 	recCopy.Owned = slices.Clone(rec.Owned)
+	recCopy.Depends = slices.Clone(rec.Depends)
 	if rec.Results != nil {
 		res := make(map[string]store.Result, len(rec.Results))
 		for k, v := range rec.Results {
@@ -305,11 +313,22 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	}
 	if desc == "" && m.cacheDir != "" && rec.Hash != "" {
 		cacheMD := filepath.Join(m.cacheDir, rec.Hash, rec.Name, "SKILL.md")
-		if raw, err := os.ReadFile(cacheMD); err == nil {
+		if raw := skills.ReadFileLimited(cacheMD, 256<<10); len(raw) > 0 {
 			_, d := skills.ParseFrontmatter(raw)
 			desc = strings.TrimSpace(d)
 		}
 	}
+
+	depNames := slices.Clone(rec.Depends)
+	// Use live SKILL.md only for pre-Phase-8 managed records with no stored depends.
+	if len(depNames) == 0 {
+		if readableDir != "" {
+			depNames = skills.ReadSkillMDDeps(readableDir, rec.Name)
+		} else if m.cacheDir != "" && rec.Hash != "" {
+			depNames = skills.ReadSkillMDDeps(filepath.Join(m.cacheDir, rec.Hash, rec.Name), rec.Name)
+		}
+	}
+	deps := skills.CheckDeps(rec.Name, depNames, presentDeps)
 
 	health := managedHealthLabel(expected, presentCount, missingCount, editedCount, linkCount)
 	return installedSkillItem{
@@ -322,6 +341,7 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		Record:      &recCopy,
 		ReadableDir: readableDir,
 		AgentRows:   rows,
+		Deps:        deps,
 		Health:      health,
 		CanRepair:   canRepair,
 	}
@@ -376,7 +396,7 @@ func managedHealthLabel(expected, present, missing, edited, links int) string {
 	return strings.Join(parts, " · ")
 }
 
-func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillItem {
+func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[string]string) installedSkillItem {
 	first := group[0]
 	name := first.Skill.Name
 	desc := first.Skill.Description
@@ -439,6 +459,7 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found) installedSkillIt
 		Source:      shortPath(m.home, first.Path),
 		ReadableDir: first.Path,
 		AgentRows:   rows,
+		Deps:        skills.CheckDeps(name, first.Skill.Depends, presentDeps),
 		Health:      "personal",
 		CanRepair:   false,
 	}
@@ -537,7 +558,13 @@ func (m *Model) startShareFocused() {
 			Reason: reason,
 		})
 	}
-	m.openShareModal(item, s, previewTargets)
+	var missingDeps []string
+	for _, d := range item.Deps {
+		if !d.Present {
+			missingDeps = append(missingDeps, d.Name)
+		}
+	}
+	m.openShareModal(item, s, previewTargets, missingDeps)
 }
 
 func (m *Model) confirmShare() {
@@ -576,13 +603,19 @@ func (m *Model) confirmShare() {
 		}
 	} else {
 		rec = store.SkillRecord{
-			Name:   s.Name,
-			Source: s.Source,
-			Hash:   s.Hash,
+			Name:    s.Name,
+			Source:  s.Source,
+			Hash:    s.Hash,
+			Depends: mergeDepNames(nil, s.Depends),
 		}
 	}
 	if rec.Results == nil {
 		rec.Results = make(map[string]store.Result)
+	}
+	// Preserve resolver-confirmed Depends on managed records; populate only
+	// when adopting a personal skill or backfilling a pre-Phase-8 record.
+	if !hadExisting || len(rec.Depends) == 0 {
+		rec.Depends = mergeDepNames(nil, s.Depends)
 	}
 
 	// Preserve existing agent locations in Results WITHOUT adding unowned
@@ -946,8 +979,9 @@ func (m *Model) startRemoveFocused() {
 
 func (m Model) buildRemovePlan(rec store.SkillRecord) removePlan {
 	plan := removePlan{
-		Name: rec.Name,
-		Hash: rec.Hash,
+		Name:       rec.Name,
+		Hash:       rec.Hash,
+		Dependents: skills.Dependents(rec.Name, m.allInstalledSkillDeps()),
 	}
 	ownedSet := make(map[string]bool, len(rec.Owned)*2)
 	seenOwned := make(map[string]bool)
@@ -992,6 +1026,35 @@ func (m Model) buildRemovePlan(rec store.SkillRecord) removePlan {
 		}
 	}
 	return plan
+}
+
+func (m Model) allInstalledSkillDeps() map[string][]string {
+	out := make(map[string][]string)
+	managedByLow := make(map[string]bool, len(m.state.Skills))
+	hasStoredByLow := make(map[string]bool, len(m.state.Skills))
+	for _, r := range m.state.Skills {
+		if r.Name == "" {
+			continue
+		}
+		low := strings.ToLower(r.Name)
+		managedByLow[low] = true
+		if len(r.Depends) > 0 {
+			hasStoredByLow[low] = true
+			out[r.Name] = mergeDepNames(out[r.Name], r.Depends)
+		}
+	}
+	for _, f := range skills.Scan(uniqueAgentFolders(m.allAgents)) {
+		if f.Skill == nil || len(f.Skill.Depends) == 0 {
+			continue
+		}
+		low := strings.ToLower(f.Skill.Name)
+		// Skip managed records that already store resolver-confirmed depends.
+		if managedByLow[low] && hasStoredByLow[low] {
+			continue
+		}
+		out[f.Skill.Name] = mergeDepNames(out[f.Skill.Name], f.Skill.Depends)
+	}
+	return out
 }
 
 func (m *Model) confirmRemove() {
@@ -1414,6 +1477,26 @@ func (m Model) renderInstalledInspector(width, height int) string {
 		}
 	}
 
+	// Dependencies status.
+	if len(item.Deps) > 0 && len(lines) < innerH {
+		if innerH >= 14 && len(lines)+2 < innerH {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Dependencies", innerW)))
+		for _, d := range item.Deps {
+			if len(lines) >= innerH {
+				break
+			}
+			if d.Present {
+				line := fmt.Sprintf("%s ✓  %s", d.Name, shortPath(m.home, d.Path))
+				lines = append(lines, m.theme.statusInstalled.Render(truncateWidth(line, innerW)))
+			} else {
+				line := fmt.Sprintf("%s ✗ missing", d.Name)
+				lines = append(lines, m.theme.statusWarn.Render(truncateWidth(line, innerW)))
+			}
+		}
+	}
+
 	// Reload hints for present selected agents (or all present agents if none selected).
 	var presentAgents []agents.Agent
 	for _, row := range item.AgentRows {
@@ -1495,6 +1578,17 @@ func (m Model) renderInstalledDetailCompact(width, height int) string {
 		sym, _, style := m.installedAgentDisplay(row)
 		text := fmt.Sprintf("%s %s %s", row.Agent.Name, sym, shortPath(m.home, row.Path))
 		lines = append(lines, style.Render(truncateWidth(text, width)))
+	}
+	if len(item.Deps) > 0 && len(lines) < height {
+		parts := make([]string, 0, len(item.Deps))
+		for _, d := range item.Deps {
+			sym := "✗"
+			if d.Present {
+				sym = "✓"
+			}
+			parts = append(parts, d.Name+" "+sym)
+		}
+		lines = append(lines, m.theme.muted.Render(truncateWidth("Deps: "+strings.Join(parts, ", "), width)))
 	}
 	return fitLines(lines, height)
 }

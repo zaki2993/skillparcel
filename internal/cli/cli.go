@@ -229,6 +229,11 @@ func runList(args []string, stdout, stderr io.Writer) int {
 	}
 
 	found := skills.Scan(uniqueAgentFolders(all))
+	activeAgents := configuredAgents(all, cfg.Agents)
+	if len(activeAgents) == 0 {
+		activeAgents = all
+	}
+	presentDeps := skills.PresentSkillPaths(activeAgents, found)
 
 	type listItem struct {
 		name  string
@@ -271,6 +276,18 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 		if len(r.Agents) > 0 {
 			lines = append(lines, "  Agents: "+strings.Join(agentNamesOrIDs(all, r.Agents), ", "))
+		}
+		depNames := slices.Clone(r.Depends)
+		if len(depNames) == 0 {
+			for _, f := range found {
+				if f.Skill != nil && strings.EqualFold(f.Skill.Name, r.Name) {
+					depNames = slices.Clone(f.Skill.Depends)
+					break
+				}
+			}
+		}
+		if deps := skills.CheckDeps(r.Name, depNames, presentDeps); len(deps) > 0 {
+			lines = append(lines, "  Depends on: "+formatDepStatuses(deps))
 		}
 		for _, a := range all {
 			selected := slices.Contains(cfg.Agents, a.Command)
@@ -320,6 +337,9 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			first.Skill.Name + " (personal)",
 			"  Location: " + shortPath(home, first.Path),
 		}
+		if deps := skills.CheckDeps(first.Skill.Name, first.Skill.Depends, presentDeps); len(deps) > 0 {
+			lines = append(lines, "  Depends on: "+formatDepStatuses(deps))
+		}
 		showUnselected := len(cfg.Agents) == 0
 		for _, a := range all {
 			selected := slices.Contains(cfg.Agents, a.Command)
@@ -361,6 +381,18 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+func formatDepStatuses(deps []skills.DepStatus) string {
+	parts := make([]string, 0, len(deps))
+	for _, d := range deps {
+		if d.Present {
+			parts = append(parts, d.Name+" ✓")
+		} else {
+			parts = append(parts, d.Name+" ✗ missing")
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func formatDiskStatus(st skills.CopyState, cmpErr error) string {
