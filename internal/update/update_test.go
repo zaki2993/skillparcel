@@ -282,7 +282,7 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 		t.Fatalf("expected only brand-new-dep in NewMissingDeps, got %v", retryPlan.NewMissingDeps)
 	}
 	retryRes := Apply(retryPlan, &retryState, filepath.Join(home, "cache"))
-	if retryRes.Failed != 0 || !retryRes.StateChanged || retryState.Skills[0].Hash != v2Skill.Hash {
+	if retryRes.Updated != 1 || retryRes.Failed != 0 || !retryRes.StateChanged || retryState.Skills[0].Hash != v2Skill.Hash {
 		t.Fatalf("expected retry to reconcile hash to v2, got res=%+v hash=%s", retryRes, retryState.Skills[0].Hash)
 	}
 }

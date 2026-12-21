@@ -157,6 +157,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 					res := update.Apply(p, &fresh, cacheDir)
 					if res.Failed > 0 {
 						hadErr = true
+						if len(res.Details) > 0 {
+							fmt.Fprintf(stderr, "✗ %s: %s\n", sanitizeLine(p.Record.Name), sanitizeLine(res.Details[0]))
+						}
 					}
 					if res.StateChanged {
 						changed = true
@@ -222,7 +225,14 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	agentSeen := make(map[string]bool)
 
 	for _, p := range noChanges {
-		if update.Apply(p, &fresh, cacheDir).StateChanged {
+		res := update.Apply(p, &fresh, cacheDir)
+		if res.Failed > 0 {
+			hadErr = true
+			if len(res.Details) > 0 {
+				fmt.Fprintf(stderr, "✗ %s: %s\n", sanitizeLine(p.Record.Name), sanitizeLine(res.Details[0]))
+			}
+		}
+		if res.StateChanged {
 			stateChanged = true
 		}
 	}
@@ -248,7 +258,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stdout, ", %d failed — state not updated", res.Failed)
 			}
 			fmt.Fprintln(stdout, ")")
-		} else if res.Failed == 0 {
+		} else if res.Failed > 0 {
+			fmt.Fprintf(stdout, "✗ %s: %d failed — state not updated\n", sanitizeLine(p.Record.Name), res.Failed)
+		} else {
 			fmt.Fprintf(stdout, "· %s: no unchanged copies to update (%d skipped)\n", sanitizeLine(p.Record.Name), res.Skipped)
 		}
 		for _, d := range res.Details {

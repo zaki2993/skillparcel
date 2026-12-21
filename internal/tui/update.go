@@ -190,29 +190,30 @@ func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
 		fresh = loaded
 	}
 	changed := false
+	var firstErr error
 	for _, p := range plans {
 		res := update.Apply(p, &fresh, m.cacheDir)
-		if res.Failed > 0 {
+		if res.Failed > 0 && firstErr == nil {
 			if len(res.Details) > 0 {
-				return fmt.Errorf("%s", res.Details[0])
+				firstErr = fmt.Errorf("%s", res.Details[0])
+			} else {
+				firstErr = fmt.Errorf("failed to update state for %s", p.Record.Name)
 			}
-			return fmt.Errorf("failed to update state for %s", p.Record.Name)
 		}
 		if res.StateChanged {
 			changed = true
 		}
 	}
-	if !changed {
-		return nil
-	}
-	if m.statePath != "" {
-		if err := store.SaveState(m.statePath, fresh); err != nil {
-			return err
+	if changed {
+		if m.statePath != "" {
+			if err := store.SaveState(m.statePath, fresh); err != nil {
+				return err
+			}
 		}
+		m.state = fresh
+		m.refreshInstalledTab()
 	}
-	m.state = fresh
-	m.refreshInstalledTab()
-	return nil
+	return firstErr
 }
 
 func (m *Model) openUpdatePreviewViewer() {

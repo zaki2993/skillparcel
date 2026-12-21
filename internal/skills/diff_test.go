@@ -117,6 +117,18 @@ func TestReplaceUnchangedModifiedLinkAndRollback(t *testing.T) {
 		t.Fatalf("expected real-path redirect refusal, got %v", err)
 	}
 
+	// 1c. Replace succeeds through a verified symlinked parent folder.
+	symParent := filepath.Join(t.TempDir(), "linked-skills")
+	if err := os.Symlink(root, symParent); err != nil {
+		t.Fatal(err)
+	}
+	if err := Replace(v1, filepath.Join(symParent, "demo"), v2.Hash, realDest); err != nil {
+		t.Fatalf("Replace through symlinked parent failed: %v", err)
+	}
+	if err := Replace(v2, filepath.Join(symParent, "demo"), v1.Hash, realDest); err != nil {
+		t.Fatalf("Replace back to v2 through symlinked parent failed: %v", err)
+	}
+
 	// 2. Replace refuses locally edited copy without modifying disk.
 	if err := os.WriteFile(filepath.Join(dest, "SKILL.md"), []byte("local edit"), 0o644); err != nil {
 		t.Fatal(err)

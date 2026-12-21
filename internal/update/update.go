@@ -512,12 +512,25 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 			// If a prior partial apply or failed state save already wrote the exact
 			// new version to this copy, count it as reconciled rather than edited.
 			if t.Action == ActionSkipEdited {
-				if st, err := skills.Compare(t.Path, plan.NewSkill.Hash); err == nil && st == skills.Same {
-					alreadyNew++
-					for _, a := range t.Agents {
-						rec.Results[a.Command] = store.Result{Path: t.Path, Installed: true}
+				realOK := t.Real == ""
+				if !realOK {
+					if now, err := filepath.EvalSymlinks(t.Path); err == nil && now == t.Real {
+						realOK = true
 					}
-					continue
+				}
+				if realOK {
+					if st, err := skills.Compare(t.Path, plan.NewSkill.Hash); err == nil && st == skills.Same {
+						alreadyNew++
+						res.Updated++
+						for _, a := range t.Agents {
+							rec.Results[a.Command] = store.Result{Path: t.Path, Installed: true}
+							if !agentSeen[a.Command] {
+								agentSeen[a.Command] = true
+								res.UpdatedAgents = append(res.UpdatedAgents, a)
+							}
+						}
+						continue
+					}
 				}
 			}
 			res.Skipped++
