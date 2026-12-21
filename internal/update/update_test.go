@@ -1,0 +1,203 @@
+package update
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+func TestParseGitHubSource(t *testing.T) {
+	r, p, ok := ParseGitHubSource("https://github.com/acme/repo/tree/0123456789abcdef0123456789abcdef01234567/skills/demo")
+	if !ok || r.String() != "acme/repo" || p != "skills/demo" {
+		t.Fatalf("unexpected parse: r=%v p=%q ok=%v", r, p, ok)
+	}
+	r, p, ok = ParseGitHubSource("https://github.com/acme/repo")
+	if !ok || r.String() != "acme/repo" || p != "." {
+		t.Fatalf("unexpected root parse: r=%v p=%q ok=%v", r, p, ok)
+	}
+	if _, _, ok := ParseGitHubSource("/tmp/local-skill"); ok {
+		t.Fatal("local path should not parse as GitHub")
+	}
+}
+
+func TestCheckAndApplyLocalUpdatePreservesLocalEdit(t *testing.T) {
+	home := t.TempDir()
+	srcDir := filepath.Join(home, "src", "demo")
+	codexDir := filepath.Join(home, ".agents", "skills")
+	claudeDir := filepath.Join(home, ".claude", "skills")
+	cacheDir := filepath.Join(home, "cache")
+	for _, d := range []string{srcDir, codexDir, claudeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "SKILL.md"), []byte("---\nname: demo\ndescription: v1\n---\nhello v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v1, err := skills.Read(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := skills.Install(v1, codexDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := skills.Install(v1, claudeDir); err != nil {
+		t.Fatal(err)
+	}
+	// Locally edit Claude copy.
+	claudeCopy := filepath.Join(claudeDir, "demo")
+	if err := os.WriteFile(filepath.Join(claudeCopy, "SKILL.md"), []byte("my custom edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Update upstream source with a new line and a new script.
+	if err := os.MkdirAll(filepath.Join(srcDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "SKILL.md"), []byte("---\nname: demo\ndescription: v2\n---\nhello v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	all := []agents.Agent{
+		{Command: "codex", Name: "Codex", Folders: []string{codexDir}},
+		{Command: "claude", Name: "Claude Code", Folders: []string{claudeDir}},
+	}
+	codexCopy := filepath.Join(codexDir, "demo")
+	st := store.State{
+		Skills: []store.SkillRecord{{
+			Name:   "demo",
+			Source: srcDir,
+			Hash:   v1.Hash,
+			Agents: []string{"codex", "claude"},
+			Owned:  []string{codexCopy, claudeCopy},
+		}},
+	}
+
+	plan := CheckOne(context.Background(), st.Skills[0], all, all, cacheDir, home)
+	if plan.Status != StatusUpdateAvailable {
+		t.Fatalf("expected StatusUpdateAvailable, got %v (err=%v)", plan.Status, plan.Err)
+	}
+	if len(plan.Diff.NewScripts) != 1 || plan.Diff.NewScripts[0] != "scripts/run.sh" {
+		t.Fatalf("expected new script scripts/run.sh, got %v", plan.Diff.NewScripts)
+	}
+	if plan.UpdatableCount() != 1 {
+		t.Fatalf("expected 1 updatable target, got %d (%+v)", plan.UpdatableCount(), plan.Targets)
+	}
+
+	res := Apply(plan, &st, cacheDir)
+	if res.Updated != 1 || res.Skipped != 1 || res.Failed != 0 || !res.StateChanged {
+		t.Fatalf("unexpected Apply result: %+v", res)
+	}
+	// Codex copy updated, Claude local edit untouched.
+	gotCodex, _ := os.ReadFile(filepath.Join(codexCopy, "SKILL.md"))
+	if !strings.Contains(string(gotCodex), "hello v2") {
+		t.Fatalf("codex copy not updated: %q", string(gotCodex))
+	}
+	gotClaude, _ := os.ReadFile(filepath.Join(claudeCopy, "SKILL.md"))
+	if string(gotClaude) != "my custom edit" {
+		t.Fatalf("claude local edit overwritten: %q", string(gotClaude))
+	}
+}
+
+func TestCheckAllGitHubGroupingAndNoSkillChanges(t *testing.T) {
+	origBase := github.BaseURL
+	t.Cleanup(func() { github.BaseURL = origBase })
+
+	oldSHA := "1111111111111111111111111111111111111111"
+	newSHA := "2222222222222222222222222222222222222222"
+	resolveCalls := 0
+	zipCalls := 0
+
+	zipBytes := buildTestZip(t, map[string]string{
+		"repo-main/skills/alpha/SKILL.md": "---\nname: alpha\ndescription: unchanged\n---\nsame body\n",
+		"repo-main/README.md":             "updated readme only\n",
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/pack/commits/HEAD":
+			resolveCalls++
+			_, _ = w.Write([]byte(newSHA))
+		case "/repos/acme/pack/zipball/" + newSHA:
+			zipCalls++
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	github.BaseURL = srv.URL
+
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".agents", "skills")
+	alphaDir := filepath.Join(codexDir, "alpha")
+	if err := os.MkdirAll(alphaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(alphaDir, "SKILL.md"), []byte("---\nname: alpha\ndescription: unchanged\n---\nsame body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := skills.Read(alphaDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	all := []agents.Agent{{Command: "codex", Name: "Codex", Folders: []string{codexDir}}}
+	st := store.State{
+		Skills: []store.SkillRecord{{
+			Name:     "alpha",
+			Source:   "https://github.com/acme/pack/tree/" + oldSHA + "/skills/alpha",
+			Revision: oldSHA,
+			Hash:     s.Hash,
+			Agents:   []string{"codex"},
+			Owned:    []string{alphaDir},
+		}},
+	}
+
+	plans := CheckAll(context.Background(), st.Skills, all, all, filepath.Join(home, "cache"), home)
+	if resolveCalls != 1 || zipCalls != 1 {
+		t.Fatalf("expected 1 resolve and 1 zip call, got resolve=%d zip=%d", resolveCalls, zipCalls)
+	}
+	if len(plans) != 1 || plans[0].Status != StatusNoSkillChanges {
+		t.Fatalf("expected StatusNoSkillChanges, got %+v", plans)
+	}
+	res := Apply(plans[0], &st, filepath.Join(home, "cache"))
+	if !res.StateChanged || st.Skills[0].Revision != newSHA {
+		t.Fatalf("expected Revision refreshed to %s, got %+v", newSHA, st.Skills[0])
+	}
+}
+
+func buildTestZip(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		fh := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		fh.SetMode(0o644)
+		w, err := zw.CreateHeader(fh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}

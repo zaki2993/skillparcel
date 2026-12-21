@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/update"
 )
 
 type modalKind int
@@ -25,6 +26,8 @@ const (
 	modalShareConfirm
 	modalRepairConfirm
 	modalRemoveConfirm
+	modalUpdateLoading
+	modalUpdatePreview
 )
 
 type modalState struct {
@@ -76,6 +79,12 @@ type modalState struct {
 	removePlan   removePlan
 	removeChoice int // 0 = Remove, 1 = Cancel (default)
 	removeScroll int
+
+	// Update loading & preview modal state.
+	updateLoadingName string
+	updatePlan        update.Plan
+	updateChoice      int // 0 = Update, 1 = Cancel
+	updateScroll      int
 }
 
 func (m *Model) openAddCustomModal() tea.Cmd {
@@ -188,6 +197,26 @@ func (m *Model) openRemoveModal(plan removePlan) {
 	}
 }
 
+func (m *Model) openUpdateLoadingModal(name string) {
+	m.modal = modalState{
+		kind:              modalUpdateLoading,
+		updateLoadingName: name,
+	}
+}
+
+func (m *Model) openUpdatePreviewModal(plan update.Plan) {
+	choice := 0 // Default to Update when clean.
+	if plan.Diff.HasHighNewRisk() || plan.UpdatableCount() == 0 {
+		choice = 1 // Default to Cancel when new High safety alerts appear or nothing can update.
+	}
+	m.modal = modalState{
+		kind:         modalUpdatePreview,
+		updatePlan:   plan,
+		updateChoice: choice,
+		updateScroll: 0,
+	}
+}
+
 func (m *Model) closeModal() {
 	m.modal = modalState{}
 }
@@ -219,6 +248,10 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateRepairConfirmModal(msg)
 	case modalRemoveConfirm:
 		return m.updateRemoveConfirmModal(msg)
+	case modalUpdateLoading:
+		return m.updateUpdateLoadingModal(msg)
+	case modalUpdatePreview:
+		return m.updateUpdatePreviewModal(msg)
 	default:
 		return m, nil
 	}
@@ -639,6 +672,66 @@ func (m Model) updateDeleteCustomModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) updateUpdateLoadingModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		m.cancelUpdateCheck()
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.cancelUpdateCheck()
+		m.closeModal()
+		m.setStatus("Update check canceled.", statusToneMuted)
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) updateUpdatePreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch {
+	case key.Matches(km, m.keys.ForceQ):
+		return m, tea.Quit
+	case key.Matches(km, m.keys.Cancel):
+		m.closeModal()
+		m.setStatus("Update canceled.", statusToneMuted)
+		return m, nil
+	case key.Matches(km, m.keys.Left), key.Matches(km, m.keys.Right), key.Matches(km, m.keys.NextTab), key.Matches(km, m.keys.PrevTab):
+		m.modal.updateChoice = 1 - m.modal.updateChoice
+		return m, nil
+	case key.Matches(km, m.keys.Up):
+		m.scrollModal(&m.modal.updateScroll, -1)
+		return m, nil
+	case key.Matches(km, m.keys.Down):
+		m.scrollModal(&m.modal.updateScroll, 1)
+		return m, nil
+	case key.Matches(km, m.keys.PgUp):
+		m.scrollModal(&m.modal.updateScroll, -6)
+		return m, nil
+	case key.Matches(km, m.keys.PgDown):
+		m.scrollModal(&m.modal.updateScroll, 6)
+		return m, nil
+	case key.Matches(km, m.keys.View):
+		m.openUpdatePreviewViewer()
+		return m, nil
+	case km.Code == tea.KeyEnter:
+		if m.modal.updateChoice == 0 {
+			m.confirmUpdate()
+		} else {
+			m.closeModal()
+			m.setStatus("Update canceled.", statusToneMuted)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
 func (m Model) renderModal(width, height int) string {
 	switch m.modal.kind {
 	case modalAddCustom:
@@ -657,6 +750,10 @@ func (m Model) renderModal(width, height int) string {
 		return m.renderRepairConfirmModal(width, height)
 	case modalRemoveConfirm:
 		return m.renderRemoveConfirmModal(width, height)
+	case modalUpdateLoading:
+		return m.renderUpdateLoadingModal(width, height)
+	case modalUpdatePreview:
+		return m.renderUpdatePreviewModal(width, height)
 	default:
 		return ""
 	}
@@ -1076,6 +1173,11 @@ func (m Model) currentModalMaxScroll() int {
 		content := m.removeConfirmLines(lay.innerW)
 		btnLines := m.choiceButtonLines(lay.innerW, "Remove", "Cancel", m.modal.removeChoice)
 		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
+	case modalUpdatePreview:
+		lay := computeChoiceModalLayout(contentW, contentH, 92)
+		content := m.updatePreviewLines(lay.innerW)
+		btnLines := m.choiceButtonLines(lay.innerW, "Update", "Cancel", m.modal.updateChoice)
+		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
 	default:
 		return 0
 	}
@@ -1125,12 +1227,16 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 
 	appendAuditLines := func(entry installPreviewEntry, indent string) {
 		if entry.Scripts > 0 {
-			for _, p := range entry.ScriptPaths[:min(len(entry.ScriptPaths), 3)] {
-				appendWrapped(indent, "  "+sanitizeOneLine(p), m.theme.muted)
+			shown := min(len(entry.ScriptPaths), 3)
+			names := make([]string, shown)
+			for i := range shown {
+				names[i] = sanitizeOneLine(entry.ScriptPaths[i])
 			}
-			if extra := len(entry.ScriptPaths) - 3; extra > 0 {
-				appendWrapped(indent, fmt.Sprintf("  +%d more script %s", extra, pluralize(extra, "file", "files")), m.theme.muted)
+			line := "Scripts: " + strings.Join(names, ", ")
+			if extra := len(entry.ScriptPaths) - shown; extra > 0 {
+				line += fmt.Sprintf(" (+%d more)", extra)
 			}
+			appendWrapped(indent, line, m.theme.muted)
 		}
 		if len(entry.BinaryPaths) > 0 {
 			shown := min(len(entry.BinaryPaths), 3)
@@ -1155,10 +1261,10 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			if f.Severity == skills.SeverityHigh {
 				style = m.theme.statusErr
 			}
-			appendWrapped(indent, fmt.Sprintf("! [%s] %s: %s", f.Severity, loc, sanitizeOneLine(f.Message)), style)
+			appendWrapped(indent, fmt.Sprintf("! %s · %s · %s", f.Severity, loc, sanitizeOneLine(f.Message)), style)
 		}
 		if extra := len(risks) - shown; extra > 0 {
-			appendWrapped(indent, fmt.Sprintf("! +%d more safety %s (press v to inspect)", extra, pluralize(extra, "warning", "warnings")), m.theme.statusWarn)
+			appendWrapped(indent, fmt.Sprintf("  +%d more alerts (press v to read files)", extra), m.theme.muted)
 		}
 	}
 
@@ -1561,6 +1667,214 @@ func (m Model) renderRemoveConfirmModal(width, height int) string {
 		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
 		title, content, m.modal.removeScroll,
 		"Remove", "Cancel", m.modal.removeChoice,
+	)
+}
+
+func (m Model) renderUpdateLoadingModal(width, height int) string {
+	boxW := min(width, 58)
+	if boxW < 24 {
+		boxW = width
+	}
+	padX, padY := 2, 1
+	if boxW < 36 || height < 10 {
+		padX, padY = 1, 0
+	}
+	hasBorder := boxW >= 10 && height >= 6
+	borderSize := 0
+	if hasBorder {
+		borderSize = 2
+	}
+	innerW := max(1, boxW-borderSize-2*padX)
+	innerH := max(1, height-borderSize-2*padY)
+
+	lines := make([]string, 0, innerH)
+	lines = append(lines, m.theme.title.Render(truncateWidth("Checking for updates…", innerW)))
+	if innerH >= 6 {
+		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
+	}
+	if innerH >= 8 {
+		lines = append(lines, "")
+	}
+	msg := fmt.Sprintf("Checking %s against its source…", sanitizeOneLine(m.modal.updateLoadingName))
+	for _, w := range wrapWords(msg, innerW) {
+		if len(lines) >= innerH-1 {
+			break
+		}
+		lines = append(lines, m.theme.body.Render(truncateWidth(w, innerW)))
+	}
+	if len(lines) < innerH {
+		if innerH >= 8 && len(lines)+1 < innerH {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.theme.muted.Render(truncateWidth("Press Esc to cancel.", innerW)))
+	}
+	body := fitLines(lines, min(len(lines), innerH))
+	if !hasBorder {
+		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
+	}
+	box := m.theme.modalBox.Padding(padY, padX).Width(boxW).Render(body)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) updatePreviewLines(innerW int) []string {
+	plan := m.modal.updatePlan
+	var content []string
+
+	appendWrapped := func(indent, text string, style lipgloss.Style) {
+		indentW := lipgloss.Width(indent)
+		for _, w := range wrapWords(text, max(1, innerW-indentW)) {
+			content = append(content, style.Render(truncateWidth(indent+w, innerW)))
+		}
+	}
+
+	// Version and summary header.
+	var meta string
+	if plan.SourceKind == "github" && plan.OldRevision != "" && plan.NewRevision != "" {
+		meta = fmt.Sprintf("Commit %s → %s", shortSHA(plan.OldRevision), shortSHA(plan.NewRevision))
+	} else {
+		meta = "Source: " + sanitizeOneLine(shortPath(m.home, plan.Record.Source))
+	}
+	content = append(content, m.theme.muted.Render(truncateWidth(meta, innerW)))
+
+	var counts []string
+	if plan.Diff.Added > 0 {
+		counts = append(counts, fmt.Sprintf("+%d added", plan.Diff.Added))
+	}
+	if plan.Diff.Modified > 0 {
+		counts = append(counts, fmt.Sprintf("~%d modified", plan.Diff.Modified))
+	}
+	if plan.Diff.Removed > 0 {
+		counts = append(counts, fmt.Sprintf("-%d removed", plan.Diff.Removed))
+	}
+	if plan.Diff.ExecChanged > 0 {
+		counts = append(counts, fmt.Sprintf("%d mode changed", plan.Diff.ExecChanged))
+	}
+	if len(counts) > 0 {
+		content = append(content, m.theme.bodyBold.Render(truncateWidth(strings.Join(counts, " · "), innerW)))
+	}
+
+	// Safety alerts for new scripts and new static risks.
+	if len(plan.Diff.NewScripts) > 0 || len(plan.Diff.NewRisks) > 0 {
+		content = append(content, "")
+		content = append(content, m.theme.sectionLabel.Render("Safety"))
+		if len(plan.Diff.NewScripts) > 0 {
+			shown := min(len(plan.Diff.NewScripts), 4)
+			names := make([]string, shown)
+			for i := range shown {
+				names[i] = sanitizeOneLine(plan.Diff.NewScripts[i])
+			}
+			line := "! New scripts: " + strings.Join(names, ", ")
+			if extra := len(plan.Diff.NewScripts) - shown; extra > 0 {
+				line += fmt.Sprintf(" (+%d more)", extra)
+			}
+			appendWrapped("  ", line, m.theme.statusWarn)
+		}
+		shown := min(len(plan.Diff.NewRisks), 4)
+		for _, f := range plan.Diff.NewRisks[:shown] {
+			loc := sanitizeOneLine(f.Path)
+			if f.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", loc, f.Line)
+			}
+			style := m.theme.statusWarn
+			if f.Severity == skills.SeverityHigh {
+				style = m.theme.statusErr
+			}
+			appendWrapped("  ", fmt.Sprintf("! %s · %s · %s", f.Severity, loc, sanitizeOneLine(f.Message)), style)
+		}
+		if extra := len(plan.Diff.NewRisks) - shown; extra > 0 {
+			appendWrapped("  ", fmt.Sprintf("+%d more new alerts (press v to read files)", extra), m.theme.muted)
+		}
+	}
+
+	if len(plan.NewMissingDeps) > 0 {
+		content = append(content, "")
+		appendWrapped("", "! New missing dependencies: "+strings.Join(plan.NewMissingDeps, ", "), m.theme.statusWarn)
+	}
+
+	// Target folders.
+	if len(plan.Targets) > 0 {
+		content = append(content, "")
+		content = append(content, m.theme.sectionLabel.Render("Folders"))
+		for _, t := range plan.Targets {
+			p := shortPath(m.home, t.Path)
+			switch t.Action {
+			case update.ActionUpdate:
+				ag := make([]string, len(t.Agents))
+				for i, a := range t.Agents {
+					ag[i] = a.Name
+				}
+				label := "  update   " + p
+				if len(ag) > 0 {
+					label += "  (" + strings.Join(ag, ", ") + ")"
+				}
+				content = append(content, m.theme.statusOk.Render(truncateWidth(label, innerW)))
+			default:
+				label := fmt.Sprintf("  skipped  %s  (%s)", p, sanitizeOneLine(t.Reason))
+				content = append(content, m.theme.statusWarn.Render(truncateWidth(label, innerW)))
+			}
+		}
+	}
+
+	// Color-coded unified diff.
+	if len(plan.Diff.Files) > 0 {
+		content = append(content, "")
+		content = append(content, m.theme.sectionLabel.Render("Changes (press v to read full files)"))
+		for _, fd := range plan.Diff.Files {
+			hdr := fmt.Sprintf("%s %s", fileChangeSymbol(fd.Kind), sanitizeOneLine(fd.Path))
+			content = append(content, m.theme.bodyBold.Render(truncateWidth(hdr, innerW)))
+			switch {
+			case fd.Kind == skills.FileExecChanged:
+				content = append(content, m.theme.muted.Render(truncateWidth(fmt.Sprintf("  mode: exec %t → %t", fd.OldExec, fd.NewExec), innerW)))
+			case fd.Binary:
+				content = append(content, m.theme.muted.Render(truncateWidth(fmt.Sprintf("  binary file (%d → %d bytes)", fd.OldSize, fd.NewSize), innerW)))
+			case fd.Truncated:
+				content = append(content, m.theme.muted.Render(truncateWidth("  diff too large for inline view (press v to inspect)", innerW)))
+			default:
+				for _, h := range fd.Hunks {
+					hunkHdr := fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldCount, h.NewStart, h.NewCount)
+					content = append(content, m.theme.muted.Render(truncateWidth(hunkHdr, innerW)))
+					for _, dl := range h.Lines {
+						clean := sanitizeViewerLine(dl.Text)
+						switch dl.Kind {
+						case skills.DiffAdded:
+							content = append(content, m.theme.statusOk.Render(truncateWidth("+"+clean, innerW)))
+						case skills.DiffRemoved:
+							content = append(content, m.theme.statusErr.Render(truncateWidth("-"+clean, innerW)))
+						default:
+							content = append(content, m.theme.body.Render(truncateWidth(" "+clean, innerW)))
+						}
+					}
+				}
+			}
+		}
+	}
+	return content
+}
+
+func fileChangeSymbol(k skills.FileChangeKind) string {
+	switch k {
+	case skills.FileAdded:
+		return "+"
+	case skills.FileRemoved:
+		return "-"
+	case skills.FileExecChanged:
+		return "chmod"
+	default:
+		return "~"
+	}
+}
+
+func (m Model) renderUpdatePreviewModal(width, height int) string {
+	lay := computeChoiceModalLayout(width, height, 92)
+	content := m.updatePreviewLines(lay.innerW)
+	title := fmt.Sprintf("Update %s?", sanitizeOneLine(m.modal.updatePlan.Record.Name))
+	if m.modal.updatePlan.Diff.HasHighNewRisk() {
+		title += " (new high-risk alerts)"
+	}
+	return m.renderScrollableChoiceModal(
+		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
+		title, content, m.modal.updateScroll,
+		"Update", "Cancel", m.modal.updateChoice,
 	)
 }
 

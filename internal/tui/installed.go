@@ -503,6 +503,10 @@ func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.startRemoveFocused()
 	case key.Matches(msg, m.keys.View):
 		m.openInstalledViewer()
+	case key.Matches(msg, m.keys.Update):
+		return m, m.startUpdateFocused()
+	case key.Matches(msg, m.keys.CheckUpdates):
+		return m, m.startCheckAllUpdates()
 	case key.Matches(msg, m.keys.InstDeps):
 		return m.startInstallMissingDeps()
 	}
@@ -1573,6 +1577,10 @@ func (m Model) renderInstalledRow(idx, width int) string {
 
 	healthPlain := item.Health
 	healthStyle := m.installedHealthStyle(item)
+	if item.Managed && m.updateAvailable[strings.ToLower(item.Name)] {
+		healthPlain = "↑ update"
+		healthStyle = m.theme.statusWarn
+	}
 
 	showHealth := healthPlain != "" && width >= 28 && !(healthPlain == "personal" && badgePlain == "personal")
 	showBadge := width >= 36

@@ -133,6 +133,84 @@ func Install(s *Skill, folder string) error {
 	return os.Rename(tmp, dest)
 }
 
+var replaceRenameFn = os.Rename
+
+// Replace atomically replaces an unchanged managed skill copy at dest with
+// newSkill. It re-verifies that dest still matches expectedOldHash right before
+// swapping, stages newSkill in a sibling temp folder, moves dest to a sibling
+// backup, renames the staged copy into place, and rolls back the backup if the
+// rename fails. Locally edited or symlinked copies are refused without writing.
+func Replace(newSkill *Skill, dest, expectedOldHash string) error {
+	if newSkill == nil {
+		return errors.New("no replacement skill provided")
+	}
+	state, err := Compare(dest, expectedOldHash)
+	if err != nil {
+		return err
+	}
+	switch state {
+	case Missing:
+		return errors.New("the copy is missing. Skillparcel did not recreate it")
+	case Link:
+		return errors.New("the copy is a symbolic link. Skillparcel left it unchanged")
+	case Changed:
+		return errors.New("the copy was edited locally. Skillparcel left it unchanged")
+	}
+
+	parent := filepath.Dir(dest)
+	staged, err := os.MkdirTemp(parent, ".skillparcel-update-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staged)
+
+	for _, f := range newSkill.Files {
+		path := filepath.Join(staged, filepath.FromSlash(f.Path))
+		if f.Dir {
+			err = os.Mkdir(path, 0o755)
+		} else {
+			mode := fs.FileMode(0o644)
+			if f.Exec {
+				mode = 0o755
+			}
+			err = writeNew(path, f.Data, mode)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := os.Chmod(staged, 0o755); err != nil {
+		return err
+	}
+
+	// Re-verify right before moving dest out of the way.
+	if state, err := Compare(dest, expectedOldHash); err != nil {
+		return err
+	} else if state != Same {
+		return errors.New("the copy changed before update. Skillparcel left it unchanged")
+	}
+
+	backupDir, err := os.MkdirTemp(parent, ".skillparcel-backup-*")
+	if err != nil {
+		return err
+	}
+	backup := filepath.Join(backupDir, filepath.Base(dest))
+	if err := os.Rename(dest, backup); err != nil {
+		os.Remove(backupDir)
+		return err
+	}
+
+	if err := replaceRenameFn(staged, dest); err != nil {
+		if rerr := os.Rename(backup, dest); rerr != nil {
+			return fmt.Errorf("update failed (%v) and rollback failed (%v); previous copy kept at %s", err, rerr, backup)
+		}
+		os.Remove(backupDir)
+		return fmt.Errorf("update failed; previous copy restored: %w", err)
+	}
+	_ = os.RemoveAll(backupDir)
+	return nil
+}
+
 // writeNew writes a file that must not exist yet. On a volume that ignores
 // case, A.txt and a.txt are one file, so the second write fails and does
 // not replace the first.

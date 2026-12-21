@@ -209,6 +209,12 @@ type Model struct {
 	// Installed tab state.
 	installedItems  []installedSkillItem
 	installedCursor int
+
+	// Update flow state.
+	updateSeq       int
+	updateCancel    context.CancelFunc
+	checkingUpdates bool
+	updateAvailable map[string]bool
 }
 
 // NewModel returns an initialized shell model from opts.
@@ -370,6 +376,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateDiscoverAsync(msg)
 	case installPreparedMsg:
 		return m.updateInstallAsync(msg)
+	case updateCheckedOneMsg, updateCheckedAllMsg:
+		return m.updateCheckAsync(msg)
 	case viewerDiscoverLoadedMsg, viewerFileLoadedMsg:
 		return m.updateViewerAsync(msg)
 	}
@@ -843,7 +851,7 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "←→ enter esc"
-	case m.modal.kind == modalInstallLoading:
+	case m.modal.kind == modalInstallLoading, m.modal.kind == modalUpdateLoading:
 		if width >= 30 {
 			hints = []hint{
 				{"esc", "cancel"},
@@ -896,7 +904,7 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "space a v enter esc"
-	case m.modal.kind == modalInstallPreview:
+	case m.modal.kind == modalInstallPreview, m.modal.kind == modalUpdatePreview:
 		if width >= 64 {
 			hints = []hint{
 				{"←→", "choose"},
@@ -1057,6 +1065,7 @@ func (m Model) renderFooter(width int) string {
 			hints = []hint{
 				{"↑↓", "move"},
 				{"v", "view"},
+				{"u", "upd"},
 				{"i", "install deps"},
 				{"s", "share"},
 				{"r", "repair"},
@@ -1064,10 +1073,11 @@ func (m Model) renderFooter(width int) string {
 				{"1-3", "tabs"},
 				{"q", "quit"},
 			}
-		case width >= 80:
+		case width >= 88:
 			hints = []hint{
 				{"↑↓", "move"},
 				{"v", "view"},
+				{"u", "upd"},
 				{"i", "deps"},
 				{"s", "share"},
 				{"r", "repair"},
@@ -1079,6 +1089,7 @@ func (m Model) renderFooter(width int) string {
 			hints = []hint{
 				{"↑↓", ""},
 				{"v", ""},
+				{"u", ""},
 				{"i", "deps"},
 				{"s", ""},
 				{"r", ""},
@@ -1088,29 +1099,32 @@ func (m Model) renderFooter(width int) string {
 		default:
 			hints = []hint{
 				{"v", ""},
+				{"u", ""},
 				{"i", ""},
-				{"s", ""},
 				{"d", ""},
 				{"q", ""},
 			}
 		}
-		fallback = "v i s r d q"
+		fallback = "v u i s r d q"
 	case m.tab == TabInstalled:
 		switch {
-		case width >= 104:
+		case width >= 114:
 			hints = []hint{
 				{"↑↓", "move"},
 				{"v", "view"},
+				{"u", "update"},
+				{"U", "check all"},
 				{"s", "share"},
 				{"r", "repair"},
 				{"d", "remove"},
 				{"1-3", "tabs"},
 				{"q", "quit"},
 			}
-		case width >= 72:
+		case width >= 80:
 			hints = []hint{
 				{"↑↓", "move"},
 				{"v", "view"},
+				{"u/U", "update"},
 				{"s", "share"},
 				{"r", "repair"},
 				{"d", "del"},
@@ -1121,22 +1135,22 @@ func (m Model) renderFooter(width int) string {
 			hints = []hint{
 				{"↑↓", ""},
 				{"v", ""},
+				{"u", ""},
 				{"s", ""},
 				{"r", ""},
 				{"d", ""},
-				{"1-3", ""},
 				{"q", ""},
 			}
 		default:
 			hints = []hint{
 				{"v", ""},
+				{"u", ""},
 				{"s", ""},
-				{"r", ""},
 				{"d", ""},
 				{"q", ""},
 			}
 		}
-		fallback = "v s r d q"
+		fallback = "v u s r d q"
 	case m.tab == TabAgents:
 		dirty := m.agentsDirty()
 		escDesc := "discard"

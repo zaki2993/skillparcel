@@ -49,7 +49,7 @@ func TestAddPreviewShowsExactScriptsAndSafetyWarnings(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		"scripts/build.sh",
-		"Warning [High]",
+		"Alert [High]",
 		"U+200B",
 		"downloads and pipes content straight to an interpreter",
 		"high-risk warnings",

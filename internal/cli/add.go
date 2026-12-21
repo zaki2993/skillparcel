@@ -707,12 +707,12 @@ const maxCLIRiskLines = 6
 func printAddAudit(out io.Writer, indent string, e cliAddEntry) {
 	if e.Scripts > 0 {
 		names := formatShortPathList(e.ScriptPaths, 4)
-		fmt.Fprintf(out, "%sWarning: contains %d %s (%s). Skillparcel never runs scripts; review before use.\n",
+		fmt.Fprintf(out, "%sWarning: contains %d %s (%s) — never run.\n",
 			indent, e.Scripts, pluralize(e.Scripts, "script", "scripts"), names)
 	}
 	if len(e.BinaryPaths) > 0 {
 		names := formatShortPathList(e.BinaryPaths, 4)
-		fmt.Fprintf(out, "%sBinary files: %s\n", indent, names)
+		fmt.Fprintf(out, "%sBinary:  %s\n", indent, names)
 	}
 	risks := skills.RiskFindings(e.Findings)
 	shown := min(len(risks), maxCLIRiskLines)
@@ -721,10 +721,10 @@ func printAddAudit(out io.Writer, indent string, e cliAddEntry) {
 		if f.Line > 0 {
 			loc = fmt.Sprintf("%s:%d", loc, f.Line)
 		}
-		fmt.Fprintf(out, "%sWarning [%s]: %s: %s\n", indent, f.Severity, loc, sanitizeLine(f.Message))
+		fmt.Fprintf(out, "%sAlert [%s]  %s  %s\n", indent, f.Severity, loc, sanitizeLine(f.Message))
 	}
 	if extra := len(risks) - shown; extra > 0 {
-		fmt.Fprintf(out, "%s  (+%d more safety %s)\n", indent, extra, pluralize(extra, "warning", "warnings"))
+		fmt.Fprintf(out, "%s  +%d more safety %s\n", indent, extra, pluralize(extra, "alert", "alerts"))
 	}
 }
 

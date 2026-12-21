@@ -1,0 +1,286 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/zaki2993/skillparcel/internal/store"
+	"github.com/zaki2993/skillparcel/internal/update"
+)
+
+const updateCheckTimeout = 2 * time.Minute
+
+type updateCheckedOneMsg struct {
+	seq  int
+	plan update.Plan
+}
+
+type updateCheckedAllMsg struct {
+	seq   int
+	plans []update.Plan
+}
+
+func (m *Model) cancelUpdateCheck() {
+	m.updateSeq++
+	if m.updateCancel != nil {
+		m.updateCancel()
+		m.updateCancel = nil
+	}
+	m.checkingUpdates = false
+}
+
+func (m *Model) startUpdateFocused() tea.Cmd {
+	if len(m.installedItems) == 0 || m.installedCursor < 0 || m.installedCursor >= len(m.installedItems) {
+		m.setStatus("No skills installed yet.", statusToneWarn)
+		return nil
+	}
+	item := m.installedItems[m.installedCursor]
+	if !item.Managed || item.Record == nil {
+		m.setStatus("Personal skills have no tracked source to update.", statusToneWarn)
+		return nil
+	}
+	rec := *item.Record
+	m.cancelUpdateCheck()
+	seq := m.updateSeq
+	ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
+	m.updateCancel = cancel
+	m.openUpdateLoadingModal(item.Name)
+
+	all := slices.Clone(m.allAgents)
+	sel := m.configuredAgents()
+	cacheDir := m.cacheDir
+	home := m.home
+	return func() tea.Msg {
+		plan := update.CheckOne(ctx, rec, all, sel, cacheDir, home)
+		return updateCheckedOneMsg{seq: seq, plan: plan}
+	}
+}
+
+func (m *Model) startCheckAllUpdates() tea.Cmd {
+	if len(m.state.Skills) == 0 {
+		m.setStatus("No managed skills to check for updates.", statusToneWarn)
+		return nil
+	}
+	m.cancelUpdateCheck()
+	seq := m.updateSeq
+	ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
+	m.updateCancel = cancel
+	m.checkingUpdates = true
+	m.setStatus(fmt.Sprintf("Checking %d managed %s for updates…", len(m.state.Skills), pluralize(len(m.state.Skills), "skill", "skills")), statusToneMuted)
+
+	records := slices.Clone(m.state.Skills)
+	all := slices.Clone(m.allAgents)
+	sel := m.configuredAgents()
+	cacheDir := m.cacheDir
+	home := m.home
+	return func() tea.Msg {
+		plans := update.CheckAll(ctx, records, all, sel, cacheDir, home)
+		return updateCheckedAllMsg{seq: seq, plans: plans}
+	}
+}
+
+func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case updateCheckedOneMsg:
+		if msg.seq != m.updateSeq {
+			return m, nil
+		}
+		if m.updateCancel != nil {
+			m.updateCancel()
+			m.updateCancel = nil
+		}
+		if m.modal.kind == modalUpdateLoading {
+			m.closeModal()
+		}
+		plan := msg.plan
+		nameKey := strings.ToLower(plan.Record.Name)
+		if m.updateAvailable == nil {
+			m.updateAvailable = make(map[string]bool)
+		}
+		switch plan.Status {
+		case update.StatusUpToDate:
+			delete(m.updateAvailable, nameKey)
+			m.setStatus(fmt.Sprintf("✓ %s is up to date.", sanitizeOneLine(plan.Record.Name)), statusToneOk)
+		case update.StatusNoSkillChanges:
+			delete(m.updateAvailable, nameKey)
+			m.refreshNoChangeRevisions([]update.Plan{plan})
+			m.setStatus(fmt.Sprintf("✓ %s has no skill changes.", sanitizeOneLine(plan.Record.Name)), statusToneOk)
+		case update.StatusUnsupported, update.StatusError:
+			errMsg := "cannot check for updates"
+			if plan.Err != nil {
+				errMsg = sanitizeOneLine(plan.Err.Error())
+			}
+			m.setStatus(fmt.Sprintf("Update check failed for %s: %s", sanitizeOneLine(plan.Record.Name), errMsg), statusToneErr)
+		case update.StatusUpdateAvailable:
+			m.updateAvailable[nameKey] = true
+			m.openUpdatePreviewModal(plan)
+		}
+		return m, nil
+
+	case updateCheckedAllMsg:
+		if msg.seq != m.updateSeq {
+			return m, nil
+		}
+		if m.updateCancel != nil {
+			m.updateCancel()
+			m.updateCancel = nil
+		}
+		m.checkingUpdates = false
+		if m.updateAvailable == nil {
+			m.updateAvailable = make(map[string]bool)
+		}
+		outdated := 0
+		failed := 0
+		var noChangePlans []update.Plan
+		for _, p := range msg.plans {
+			k := strings.ToLower(p.Record.Name)
+			switch p.Status {
+			case update.StatusUpdateAvailable:
+				m.updateAvailable[k] = true
+				outdated++
+			case update.StatusNoSkillChanges:
+				delete(m.updateAvailable, k)
+				noChangePlans = append(noChangePlans, p)
+			case update.StatusUpToDate:
+				delete(m.updateAvailable, k)
+			default:
+				failed++
+			}
+		}
+		if len(noChangePlans) > 0 {
+			m.refreshNoChangeRevisions(noChangePlans)
+		}
+		switch {
+		case outdated > 0:
+			extra := ""
+			if failed > 0 {
+				extra = fmt.Sprintf(" · %d failed", failed)
+			}
+			m.setStatus(fmt.Sprintf("↑ %d %s available%s. Press u on a highlighted skill to preview.", outdated, pluralize(outdated, "update", "updates"), extra), statusToneWarn)
+		case failed > 0:
+			m.setStatus(fmt.Sprintf("Checked %d skills: %d failed.", len(msg.plans), failed), statusToneWarn)
+		default:
+			m.setStatus(fmt.Sprintf("✓ All %d managed %s are up to date.", len(msg.plans), pluralize(len(msg.plans), "skill", "skills")), statusToneOk)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) refreshNoChangeRevisions(plans []update.Plan) {
+	if len(plans) == 0 {
+		return
+	}
+	fresh := cloneState(m.state)
+	if m.statePath != "" {
+		loaded, err := store.LoadState(m.statePath)
+		if err != nil {
+			return
+		}
+		fresh = loaded
+	}
+	changed := false
+	for _, p := range plans {
+		res := update.Apply(p, &fresh, m.cacheDir)
+		if res.StateChanged {
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if m.statePath != "" {
+		if err := store.SaveState(m.statePath, fresh); err != nil {
+			return
+		}
+	}
+	m.state = fresh
+	m.refreshInstalledTab()
+}
+
+func (m *Model) openUpdatePreviewViewer() {
+	if m.modal.kind != modalUpdatePreview || m.modal.updatePlan.NewSkill == nil {
+		return
+	}
+	s := m.modal.updatePlan.NewSkill
+	m.cancelViewerFetch()
+	m.viewerSeq++
+	m.viewer = &viewerState{
+		seq: m.viewerSeq,
+		skills: []viewerSkill{{
+			Name:     s.Name,
+			Subtitle: "updated version · in-memory preview",
+			Source:   viewerFromMemory,
+			Files:    viewerFilesFromSkill(s),
+		}},
+	}
+}
+
+func (m *Model) confirmUpdate() {
+	plan := m.modal.updatePlan
+	if plan.NewSkill == nil {
+		m.closeModal()
+		return
+	}
+	fresh := cloneState(m.state)
+	if m.statePath != "" {
+		loaded, err := store.LoadState(m.statePath)
+		if err != nil {
+			m.closeModal()
+			m.setStatus(fmt.Sprintf("Cannot read state: %v", err), statusToneErr)
+			return
+		}
+		fresh = loaded
+	}
+
+	res := update.Apply(plan, &fresh, m.cacheDir)
+	var saveErr error
+	if res.StateChanged && m.statePath != "" {
+		saveErr = store.SaveState(m.statePath, fresh)
+	}
+	if res.StateChanged && saveErr == nil {
+		m.state = fresh
+		delete(m.updateAvailable, strings.ToLower(plan.Record.Name))
+	}
+
+	m.refreshInstalledCache()
+	m.refreshInstalledTab()
+	m.closeModal()
+
+	if saveErr != nil {
+		m.setStatus(fmt.Sprintf("Updated files, but cannot save state: %v", saveErr), statusToneErr)
+		return
+	}
+
+	var parts []string
+	if res.Updated > 0 {
+		parts = append(parts, fmt.Sprintf("✓ Updated %d %s of %s", res.Updated, pluralize(res.Updated, "copy", "copies"), sanitizeOneLine(plan.Record.Name)))
+	}
+	if res.Skipped > 0 {
+		parts = append(parts, fmt.Sprintf("%d skipped", res.Skipped))
+	}
+	if res.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", res.Failed))
+	}
+	msg := strings.Join(parts, " · ")
+	if msg == "" {
+		msg = fmt.Sprintf("No unchanged copies of %s to update.", sanitizeOneLine(plan.Record.Name))
+	} else {
+		msg += "."
+	}
+	if hints := collectReloadHints(res.UpdatedAgents); hints != "" {
+		msg += " " + hints
+	}
+
+	tone := statusToneOk
+	if res.Failed > 0 {
+		tone = statusToneErr
+	} else if res.Updated == 0 || res.Skipped > 0 {
+		tone = statusToneWarn
+	}
+	m.setStatus(msg, tone)
+}

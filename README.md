@@ -37,7 +37,8 @@ Run `skillparcel` to open the three-tab terminal interface.
 | Global | `1`, `2`, `3`, `Tab`, `Shift+Tab` switch tabs. `q` quits. `Ctrl+C` quits right away. |
 | Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `v` views files. `Space` selects. `Enter` installs. |
 | Install preview | `↑`/`↓` move between dependencies. `Space` toggles one and the helpers only it needs. `a` selects all or none, including dependencies with scripts or high-risk warnings, but not ones that conflict for every agent. `v` views the skill files. `Enter` confirms. `Esc` cancels. |
-| Installed | `↑`/`↓` or `j`/`k` move. `v` views files. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. |
+| Installed | `↑`/`↓` or `j`/`k` move. `v` views files. `u` updates focused skill. `U` checks all managed skills. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. |
+| Update preview | `↑`/`↓` or `PgUp`/`PgDn` scroll diff. `v` views full updated files. `←`/`→` choose Update or Cancel. `Enter` confirms. `Esc` cancels. |
 | File viewer | `←`/`→`, `Tab`, or `Shift+Tab` switch files. `[`/`]` switch previewed skills. `↑`/`↓` or `j`/`k` scroll. `g`/`G` jump to top or end. `v` or `Esc` close. |
 | Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
 
@@ -51,6 +52,7 @@ Run `skillparcel` to open the three-tab terminal interface.
 | `skillparcel add <source>` | Install from `owner/repo`, a GitHub URL, or a local folder. Asks whether to include missing dependencies. Accepts `--skill <name>`, `--with-deps`, and `-y` or `--yes`. |
 | `skillparcel remove <name>` | Remove unchanged managed copies of a skill. Defaults to Cancel. Accepts `-y` or `--yes`. |
 | `skillparcel sync` | Restore missing copies of managed skills from an approved local copy. Accepts `-y` or `--yes`. |
+| `skillparcel update [name]` | Check managed skills against GitHub or local sources, preview diffs and new safety alerts, and replace unchanged copies. Accepts `--all`, `--check`, `--diff`, and `-y` or `--yes`. |
 | `skillparcel --help` | Print help text without writing any files. |
 | `skillparcel --version` | Print the build version without writing any files. |
 
