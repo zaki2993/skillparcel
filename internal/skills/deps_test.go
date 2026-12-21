@@ -323,26 +323,34 @@ name: full-stop
 description: Stop at PR gate.
 ---
 
-Use ` + "`babysit-pr`" + ` and ` + "`/babysit-pr 123`" + ` and ` + "`deploy-check <env>`" + `.
+Use ` + "`babysit-pr,`" + ` and ` + "`/babysit-pr 123`" + ` and ` + "`deploy-check <env>`" + ` and ` + "`/council:`" + `.
 Run **/council** now or Run:/review-tool.
 In prose, leaving-pr-comments handles feedback.
 Do not match plain English word test or plan, or backticked single word ` + "`plan`" + ` / ` + "`test`" + ` / ` + "`docs`" + `.
 Do not match shell ` + "`go test ./...`" + ` or filename full-send.md.
 Do not match URL https://example.com/?q=url-skill or https://example.com/#frag-skill or https://github.com/o/r/tree/main/skills/file-pr.
-Do not match link target [see](/link-only) or html href="/html-only".
+Do not match link target [see](/link-only) or [guide](https://example.com/a_(b)/nested-only) or html href="/html-only".
 Do not match self full-stop or ` + "`full-stop`" + `.
 
 ` + "```sh\n/modernize\nbabysit-other\n```" + `
 `)
 	siblings := []string{
 		"full-stop", "babysit-pr", "deploy-check", "council", "review-tool", "leaving-pr-comments",
-		"test", "plan", "docs", "full-send", "url-skill", "frag-skill", "file-pr", "link-only", "html-only",
+		"test", "plan", "docs", "full-send", "url-skill", "frag-skill", "file-pr", "link-only", "nested-only", "html-only",
 		"modernize", "babysit-other",
 	}
 	mentions := SiblingMentions("full-stop", body, siblings)
 	wantMentions := []string{"babysit-pr", "council", "deploy-check", "leaving-pr-comments", "review-tool"}
 	if !reflect.DeepEqual(mentions, wantMentions) {
 		t.Errorf("SiblingMentions = %v, want %v", mentions, wantMentions)
+	}
+
+	// ResolveSkillDeps keeps folder links and aliases only when matching real siblings.
+	combo := []byte("---\nname: runner\ndescription: Combo.\nrequires: [git, real-alias]\ndepends: [explicit-dep]\n---\nSee [c](../council) and [d](../docs).\n")
+	comboGot := ResolveSkillDeps("runner", combo, []string{"real-alias", "council"})
+	comboWant := []string{"council", "explicit-dep", "real-alias"}
+	if !reflect.DeepEqual(comboGot, comboWant) {
+		t.Errorf("ResolveSkillDeps = %v, want %v", comboGot, comboWant)
 	}
 }
 

@@ -60,7 +60,6 @@ type DepStatus struct {
 var (
 	markdownLinkPattern = regexp.MustCompile(`!?\[[^\]]*\]\(([^)]+)\)`)
 	urlPattern          = regexp.MustCompile(`https?://[^\s<>()]+`)
-	linkTargetPattern   = regexp.MustCompile(`\]\([^)]+\)`)
 	htmlAttrURLPattern  = regexp.MustCompile(`(?i)\b(?:href|src)\s*=\s*(?:"[^"]*"|'[^']*')`)
 )
 
@@ -194,6 +193,41 @@ func AliasDepNames(selfName string, data []byte) []string {
 	return names
 }
 
+// ResolveSkillDeps returns sorted, deduplicated dependency names for selfName
+// from raw SKILL.md bytes and a known list of real sibling skill names.
+// It combines explicit depends:/SKILL.md links, frontmatter aliases
+// (requires/dependencies) matching a sibling, relative folder links
+// (../<sibling>) matching a sibling, and SiblingMentions.
+func ResolveSkillDeps(selfName string, data []byte, siblings []string) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	sibByLow := make(map[string]string, len(siblings))
+	for _, s := range siblings {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low != "" && !strings.EqualFold(low, selfName) {
+			if _, exists := sibByLow[low]; !exists {
+				sibByLow[low] = s
+			}
+		}
+	}
+	out := DeclaredDepNames(selfName, data)
+	var extra []string
+	for _, ref := range ParseDeps(data) {
+		if ref.Source != "frontmatter-alias" && ref.Source != "folder-link" {
+			continue
+		}
+		if ref.Name == "" || strings.EqualFold(ref.Name, selfName) {
+			continue
+		}
+		if canon, ok := sibByLow[strings.ToLower(ref.Name)]; ok {
+			extra = append(extra, canon)
+		}
+	}
+	extra = append(extra, SiblingMentions(selfName, data, siblings)...)
+	return MergeDepNames(out, extra)
+}
+
 // SiblingMentions finds sibling skill names from siblings that appear in
 // SKILL.md's body outside fenced code blocks, URLs, and link targets.
 // To avoid false positives with common English words (like "plan" or "test"),
@@ -260,7 +294,7 @@ func SiblingMentions(selfName string, data []byte, siblings []string) []string {
 		if len(fields) == 0 {
 			continue
 		}
-		first := fields[0]
+		first := strings.TrimRight(fields[0], ",:;")
 		hasSlash := strings.HasPrefix(first, "/")
 		tok := strings.ToLower(strings.TrimPrefix(first, "/"))
 		if tok == "" {
@@ -278,7 +312,7 @@ func SiblingMentions(selfName string, data []byte, siblings []string) []string {
 	// Pass 2: prose outside inline code spans, URLs, markdown link targets, and HTML URL attrs.
 	noCode := stripInlineCodeLines(stripped)
 	noCode = htmlAttrURLPattern.ReplaceAllString(noCode, " ")
-	noCode = linkTargetPattern.ReplaceAllString(noCode, "] ")
+	noCode = stripMarkdownLinkTargets(noCode)
 	noCode = urlPattern.ReplaceAllString(noCode, " ")
 	// Lowercase ONCE and reuse across all siblings (avoids O(siblings * body) allocations).
 	lower := strings.ToLower(noCode)
@@ -343,6 +377,40 @@ func extractInlineCodeSpans(text string) []string {
 		}
 	}
 	return spans
+}
+
+func stripMarkdownLinkTargets(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if text[i] == ']' && i+1 < len(text) && text[i+1] == '(' {
+			b.WriteString("] ")
+			depth := 1
+			j := i + 2
+			for j < len(text) && depth > 0 {
+				if text[j] == '\n' {
+					break
+				}
+				switch text[j] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+				j++
+			}
+			if depth == 0 {
+				i = j
+				continue
+			}
+			// Unclosed '(' — skip just "](" so remaining text stays intact.
+			i += 2
+			continue
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
 }
 
 func stripInlineCodeLines(text string) string {

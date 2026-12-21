@@ -474,16 +474,7 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 			continue
 		}
 
-		aliasMatched := make([]string, 0)
-		for _, a := range skills.AliasDepNames(name, ps.raw) {
-			if seenSib[strings.ToLower(a)] {
-				aliasMatched = append(aliasMatched, a)
-			}
-		}
-		rawDeps := skills.MergeDepNames(
-			skills.DeclaredDepNames(name, ps.raw),
-			skills.MergeDepNames(aliasMatched, skills.SiblingMentions(name, ps.raw, siblingNames)),
-		)
+		rawDeps := skills.ResolveSkillDeps(name, ps.raw, siblingNames)
 		var deps []string
 		for _, d := range rawDeps {
 			if canonicalName, ok := baseToName[strings.ToLower(d)]; ok {

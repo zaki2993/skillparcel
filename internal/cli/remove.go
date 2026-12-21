@@ -149,7 +149,7 @@ func buildRemovePlan(rec store.SkillRecord, all []agents.Agent, state store.Stat
 		}
 		deps := slices.Clone(f.Skill.Depends)
 		if raw := skills.ReadFileLimited(filepath.Join(f.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
-			deps = mergeDepNames(deps, skills.SiblingMentions(f.Skill.Name, raw, siblings))
+			deps = mergeDepNames(deps, skills.ResolveSkillDeps(f.Skill.Name, raw, siblings))
 		}
 		if len(deps) == 0 {
 			continue

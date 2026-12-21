@@ -344,7 +344,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 		depNames := slices.Clone(first.Skill.Depends)
 		if raw := skills.ReadFileLimited(filepath.Join(first.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
-			depNames = mergeDepNames(depNames, skills.SiblingMentions(first.Skill.Name, raw, activeSiblings))
+			depNames = mergeDepNames(depNames, skills.ResolveSkillDeps(first.Skill.Name, raw, activeSiblings))
 		}
 		if deps := skills.CheckDeps(first.Skill.Name, depNames, presentDeps); len(deps) > 0 {
 			lines = append(lines, "  Depends on: "+formatDepStatuses(deps))

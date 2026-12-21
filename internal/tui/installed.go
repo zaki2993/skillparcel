@@ -459,7 +459,7 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[
 
 	depNames := slices.Clone(first.Skill.Depends)
 	if raw := skills.ReadFileLimited(filepath.Join(first.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
-		depNames = mergeDepNames(depNames, skills.SiblingMentions(name, raw, siblings))
+		depNames = mergeDepNames(depNames, skills.ResolveSkillDeps(name, raw, siblings))
 	}
 	return installedSkillItem{
 		Name:        name,
@@ -1070,7 +1070,7 @@ func (m Model) allInstalledSkillDeps() map[string][]string {
 		}
 		deps := slices.Clone(f.Skill.Depends)
 		if raw := skills.ReadFileLimited(filepath.Join(f.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
-			deps = mergeDepNames(deps, skills.SiblingMentions(f.Skill.Name, raw, siblings))
+			deps = mergeDepNames(deps, skills.ResolveSkillDeps(f.Skill.Name, raw, siblings))
 		}
 		if len(deps) == 0 {
 			continue

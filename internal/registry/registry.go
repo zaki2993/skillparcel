@@ -161,20 +161,7 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 				}
 				if len(rawMD) > 0 {
 					siblings := siblingNamesFromPaths(filtered, canonical.Name, matched)
-					sibSet := make(map[string]bool, len(siblings))
-					for _, s := range siblings {
-						sibSet[strings.ToLower(s)] = true
-					}
-					var aliasMatched []string
-					for _, a := range skills.AliasDepNames(detail.Name, rawMD) {
-						if sibSet[strings.ToLower(a)] {
-							aliasMatched = append(aliasMatched, a)
-						}
-					}
-					detail.Depends = skills.MergeDepNames(
-						skills.DeclaredDepNames(detail.Name, rawMD),
-						skills.MergeDepNames(aliasMatched, skills.SiblingMentions(detail.Name, rawMD, siblings)),
-					)
+					detail.Depends = skills.ResolveSkillDeps(detail.Name, rawMD, siblings)
 				}
 				dir := path.Dir(matched)
 				detail.Path = dir

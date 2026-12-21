@@ -281,7 +281,10 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 	for i, it := range items {
 		addSib(it.Name)
 		if bases[i] != "" {
-			baseToName[strings.ToLower(bases[i])] = it.Name
+			lowBase := strings.ToLower(bases[i])
+			if _, exists := baseToName[lowBase]; !exists {
+				baseToName[lowBase] = it.Name
+			}
 			addSib(bases[i])
 		}
 	}
@@ -289,16 +292,7 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 		if len(raws[i]) == 0 {
 			continue
 		}
-		var aliasMatched []string
-		for _, a := range skills.AliasDepNames(items[i].Name, raws[i]) {
-			if seenSib[strings.ToLower(a)] {
-				aliasMatched = append(aliasMatched, a)
-			}
-		}
-		rawDeps := skills.MergeDepNames(
-			skills.DeclaredDepNames(items[i].Name, raws[i]),
-			skills.MergeDepNames(aliasMatched, skills.SiblingMentions(items[i].Name, raws[i], siblings)),
-		)
+		rawDeps := skills.ResolveSkillDeps(items[i].Name, raws[i], siblings)
 		var resolved []string
 		for _, d := range rawDeps {
 			if canon, ok := baseToName[strings.ToLower(d)]; ok {
@@ -991,7 +985,7 @@ func (m *Model) refreshInstalledCache() {
 		}
 		// Scope installedSkills to configured agents when agents are set so
 		// Discover dependency checkmarks match Status, Installed, and list.
-		if len(selectedSet) == 0 || selectedSet[agentID] {
+		if len(selectedSet) == 0 || selectedSet[agentID] || agentID == "" {
 			installedSkills[key] = true
 		}
 		if agentID != "" {
