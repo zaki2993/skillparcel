@@ -2480,10 +2480,19 @@ func sanitizeOneLine(s string) string {
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			i = skipEscapeSeq(s, i)
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r == utf8.RuneError && size == 1 {
+			continue
+		}
 		if r == '\r' || r == '\n' || r == '\t' {
 			b.WriteByte(' ')
-		} else if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		} else if unicode.IsControl(r) || skills.IsHiddenUnicode(r) {
 			continue
 		} else {
 			b.WriteRune(r)

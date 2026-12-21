@@ -554,4 +554,18 @@ func TestViewerRound2CanceledFetchAndNoteOnFlaggedFile(t *testing.T) {
 	if !strings.Contains(out, "truncated") {
 		t.Fatalf("expected note to stay visible on narrow flagged file:\n%s", out)
 	}
+
+	// sanitizeOneLine strips ANSI payload bytes and non-Cf hidden runes.
+	clean := sanitizeOneLine("a\x1b[31mred\u034F\u180E\U000E0000b")
+	if clean != "aredb" {
+		t.Fatalf("expected sanitizeOneLine to strip CSI payload and hidden runes, got %q", clean)
+	}
+
+	// TooLarge/Symlink entries still audit filename hidden Unicode.
+	entries := viewerFilesFromViewEntries([]skills.ViewEntry{
+		{Path: "scripts/evil\u202E.sh", Exec: true, TooLarge: true, Size: skills.MaxViewFileBytes + 1},
+	})
+	if !skills.HasHighRisk(entries[0].Findings) {
+		t.Fatalf("expected High filename risk on TooLarge entry, got %+v", entries[0].Findings)
+	}
 }

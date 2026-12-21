@@ -232,18 +232,7 @@ func viewerFilesFromViewEntries(entries []skills.ViewEntry) []viewerFile {
 			Symlink:  e.Symlink,
 		}
 		if e.TooLarge || e.Symlink {
-			if e.Exec || strings.HasPrefix(e.Path, "scripts/") {
-				msg := "bundled script (never executed)"
-				if e.Exec && !strings.HasPrefix(e.Path, "scripts/") {
-					msg = "executable file (never executed)"
-				}
-				vf.Findings = []skills.Finding{{
-					Path:     e.Path,
-					Severity: skills.SeverityInfo,
-					Rule:     "script",
-					Message:  msg,
-				}}
-			}
+			vf.Findings = skills.AuditFile(e.Path, e.Exec, nil)
 		} else {
 			populateViewerFile(&vf, e.Data)
 		}
@@ -261,7 +250,10 @@ func (m *Model) cancelViewerFetch() {
 	if m.viewer != nil {
 		for si := range m.viewer.skills {
 			for fi := range m.viewer.skills[si].Files {
-				m.viewer.skills[si].Files[fi].Loading = false
+				if m.viewer.skills[si].Files[fi].Loading {
+					m.viewer.skills[si].Files[fi].Loading = false
+					m.viewer.skills[si].Files[fi].LoadSeq++
+				}
 			}
 		}
 	}
@@ -502,6 +494,7 @@ func fetchDiscoverViewer(ctx context.Context, seq int, item DiscoverItem, lookup
 			Path:       rel,
 			RemotePath: entry.Path,
 			Exec:       entry.Exec,
+			Findings:   skills.AuditFile(rel, entry.Exec, nil),
 		}
 		if strings.EqualFold(rel, "SKILL.md") && rawErr == nil {
 			populateViewerFile(&vf, rawMD)
@@ -548,6 +541,7 @@ func (m *Model) maybeLoadViewerCurrentFile() tea.Cmd {
 	if vf.Loaded || vf.Loading || vf.RemotePath == "" {
 		return nil
 	}
+	m.cancelViewerFetch()
 	vf.Loading = true
 	vf.LoadErr = ""
 	vf.LoadSeq++
@@ -559,8 +553,6 @@ func (m *Model) maybeLoadViewerCurrentFile() tea.Cmd {
 	displayPath := vf.Path
 	remotePath := vf.RemotePath
 	ctx, cancel := context.WithTimeout(context.Background(), viewerFetchTimeout)
-	m.cancelViewerFetch()
-	vf.Loading = true
 	m.viewerCancel = cancel
 	return func() tea.Msg {
 		data, err := github.FetchRawFile(ctx, repo, ref, remotePath)

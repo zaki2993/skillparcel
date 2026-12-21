@@ -108,16 +108,23 @@ const maxFindingsPerRulePerFile = 10
 
 var (
 	curlWgetRe    = regexp.MustCompile(`(?i)\b(?:curl|wget)\b`)
-	b64DecodeRe   = regexp.MustCompile(`(?i)\bbase64\s+(?:-[a-z]*d|--decode)\b`)
+	b64DecodeRe   = regexp.MustCompile(`(?i)\bbase64\s+(?:-[a-z]*d[a-z]*|--decode)\b`)
 	evalExecRe    = regexp.MustCompile(`\b(?:eval|exec|execSync|execFile)\s*\(`)
 	subprocCallRe = regexp.MustCompile(`\bsubprocess\.(?:run|Popen|call|check_output|check_call)\s*\(`)
 	shellTrueRe   = regexp.MustCompile(`\bshell\s*=\s*True\b`)
 	shellEvalRe   = regexp.MustCompile(`(?:^|[;&|]\s*|\s)eval\s+["'$]`)
 	envAssignRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	childProcRe   = regexp.MustCompile(`\bchild_process\b`)
+	versionedPyRe = regexp.MustCompile(`^python[23]?(?:\.\d+)*$`)
 
 	sudoValueFlags = map[string]bool{
 		"-u": true, "-g": true, "-h": true, "-p": true, "-r": true, "-t": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true,
+		"--user": true, "--group": true, "--host": true, "--prompt": true, "--role": true, "--type": true, "--close-from": true, "--chdir": true, "--chroot": true, "--other-user": true,
+	}
+
+	envValueFlags = map[string]bool{
+		"-u": true, "-C": true, "-S": true,
+		"--unset": true, "--chdir": true, "--split-string": true,
 	}
 
 	interpreterNames = map[string]bool{
@@ -294,9 +301,13 @@ func AuditFile(relPath string, exec bool, data []byte) []Finding {
 }
 
 // IsHiddenUnicode reports whether r is a zero-width, bidi control, Unicode
-// format control (Cf), invisible joiner, mid-file BOM, or tag-block character.
+// format control (Cf), invisible joiner, variation selector, mid-file BOM,
+// or tag-block character.
 func IsHiddenUnicode(r rune) bool {
 	if unicode.Is(unicode.Cf, r) {
+		return true
+	}
+	if (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF) {
 		return true
 	}
 	switch r {
@@ -351,8 +362,14 @@ func matchesPipeToInterpreter(line string) (string, bool) {
 	if !hasCurl && !hasB64 {
 		return "", false
 	}
-	// Normalize |& to | so bash combined stdout+stderr pipes split cleanly.
-	stages := strings.Split(strings.ReplaceAll(line, "|&", "|"), "|")
+	// Replace logical OR (||) before splitting so "curl ... || sh" is not treated
+	// as a pipe. Normalize |& to | so bash combined stdout+stderr pipes split cleanly.
+	normalized := strings.ReplaceAll(line, "||", " ; ")
+	normalized = strings.ReplaceAll(normalized, "|&", "|")
+	stages := strings.Split(normalized, "|")
+	if len(stages) < 2 {
+		return "", false
+	}
 	sourceIdx := -1
 	msg := ""
 	for i, stage := range stages {
@@ -378,7 +395,7 @@ func stageRunsInterpreter(stage string) bool {
 	fields := strings.Fields(stage)
 	i := 0
 	for i < len(fields) {
-		tok := strings.Trim(fields[i], "\"'`(")
+		tok := cleanCommandToken(fields[i])
 		base := strings.ToLower(baseCommandName(tok))
 		switch base {
 		case "sudo":
@@ -393,7 +410,15 @@ func stageRunsInterpreter(stage string) bool {
 		case "env":
 			i++
 			for i < len(fields) {
-				if strings.HasPrefix(fields[i], "-") || envAssignRe.MatchString(fields[i]) {
+				tok := fields[i]
+				if strings.HasPrefix(tok, "-") {
+					i++
+					if envValueFlags[tok] && i < len(fields) {
+						i++
+					}
+					continue
+				}
+				if envAssignRe.MatchString(tok) {
 					i++
 					continue
 				}
@@ -404,11 +429,33 @@ func stageRunsInterpreter(stage string) bool {
 			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
 				i++
 			}
+		case "timeout":
+			i++
+			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+				i++
+			}
+			if i < len(fields) {
+				i++ // duration operand
+			}
+		case "busybox":
+			i++
 		default:
-			return interpreterNames[base]
+			return isInterpreterName(base)
 		}
 	}
 	return false
+}
+
+func cleanCommandToken(tok string) string {
+	tok = strings.Trim(tok, "\"'`();&")
+	if idx := strings.IndexAny(tok, "><;"); idx >= 0 {
+		tok = tok[:idx]
+	}
+	return strings.Trim(tok, "\"'`();&")
+}
+
+func isInterpreterName(base string) bool {
+	return interpreterNames[base] || versionedPyRe.MatchString(base)
 }
 
 func baseCommandName(tok string) string {
@@ -427,7 +474,7 @@ func findSubprocessShellTrueLines(text string) []int {
 		if endIdx < 0 {
 			endIdx = len(text)
 		}
-		args := stripHashComments(text[openIdx+1 : endIdx])
+		args := stripCommentsAndStrings(text[openIdx+1 : endIdx])
 		if shellTrueRe.MatchString(args) {
 			lineNum := 1 + strings.Count(text[:loc[0]], "\n")
 			lines = append(lines, lineNum)
@@ -439,6 +486,7 @@ func findSubprocessShellTrueLines(text string) []int {
 func findMatchingParen(s string, openIdx int) int {
 	depth := 0
 	var quote byte
+	triple := false
 	inComment := false
 	for i := openIdx; i < len(s); i++ {
 		c := s[i]
@@ -453,6 +501,14 @@ func findMatchingParen(s string, openIdx int) int {
 				i++
 				continue
 			}
+			if triple {
+				if c == quote && i+2 < len(s) && s[i+1] == quote && s[i+2] == quote {
+					quote = 0
+					triple = false
+					i += 2
+				}
+				continue
+			}
 			if c == quote {
 				quote = 0
 			}
@@ -463,6 +519,10 @@ func findMatchingParen(s string, openIdx int) int {
 			inComment = true
 		case '\'', '"':
 			quote = c
+			if i+2 < len(s) && s[i+1] == c && s[i+2] == c {
+				triple = true
+				i += 2
+			}
 		case '(':
 			depth++
 		case ')':
@@ -475,31 +535,53 @@ func findMatchingParen(s string, openIdx int) int {
 	return -1
 }
 
-func stripHashComments(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		var quote byte
-		for j := 0; j < len(line); j++ {
-			c := line[j]
-			if quote != 0 {
-				if c == '\\' && j+1 < len(line) {
-					j++
-					continue
-				}
-				if c == quote {
+func stripCommentsAndStrings(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	var quote byte
+	triple := false
+	inComment := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+				b.WriteByte(c)
+			}
+			continue
+		}
+		if quote != 0 {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if triple {
+				if c == quote && i+2 < len(s) && s[i+1] == quote && s[i+2] == quote {
 					quote = 0
+					triple = false
+					i += 2
 				}
 				continue
 			}
-			if c == '\'' || c == '"' {
-				quote = c
-			} else if c == '#' {
-				lines[i] = line[:j]
-				break
+			if c == quote {
+				quote = 0
 			}
+			continue
+		}
+		switch c {
+		case '#':
+			inComment = true
+		case '\'', '"':
+			quote = c
+			if i+2 < len(s) && s[i+1] == c && s[i+2] == c {
+				triple = true
+				i += 2
+			}
+		default:
+			b.WriteByte(c)
 		}
 	}
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 func hasCodeEvalSink(line string, isScript bool) bool {
@@ -509,9 +591,10 @@ func hasCodeEvalSink(line string, isScript bool) bool {
 		if start > 0 && line[start-1] == '$' {
 			continue
 		}
-		// Skip method calls like regex.exec(...), but still flag child_process.exec(...)
-		// (including require('child_process').exec(...)), execSync/execFile, and *.eval(...).
-		if strings.HasPrefix(token, "exec(") && start > 0 && line[start-1] == '.' {
+		// Skip method calls like regex.exec(...) or regex.exec (...), but still flag
+		// child_process.exec(...) (including require('child_process').exec(...)),
+		// execSync/execFile, and *.eval(...).
+		if strings.TrimSpace(strings.TrimSuffix(token, "(")) == "exec" && start > 0 && line[start-1] == '.' {
 			if !childProcRe.MatchString(line[:start]) {
 				continue
 			}
