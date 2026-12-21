@@ -35,9 +35,10 @@ Run `skillparcel` to open the three-tab terminal interface.
 | Screen | Keys |
 | --- | --- |
 | Global | `1`, `2`, `3`, `Tab`, `Shift+Tab` switch tabs. `q` quits. `Ctrl+C` quits right away. |
-| Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `Space` selects. `Enter` installs. |
-| Install preview | `↑`/`↓` move between dependencies. `Space` toggles one and the helpers only it needs. `a` selects all or none, including dependencies with scripts, but not ones that conflict for every agent. `Enter` confirms. `Esc` cancels. |
-| Installed | `↑`/`↓` or `j`/`k` move. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. |
+| Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `v` views files. `Space` selects. `Enter` installs. |
+| Install preview | `↑`/`↓` move between dependencies. `Space` toggles one and the helpers only it needs. `a` selects all or none, including dependencies with scripts or high-risk warnings, but not ones that conflict for every agent. `v` views the skill files. `Enter` confirms. `Esc` cancels. |
+| Installed | `↑`/`↓` or `j`/`k` move. `v` views files. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. |
+| File viewer | `←`/`→`, `Tab`, or `Shift+Tab` switch files. `[`/`]` switch previewed skills. `↑`/`↓` or `j`/`k` scroll. `g`/`G` jump to top or end. `v` or `Esc` close. |
 | Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
 
 ## Commands
@@ -78,7 +79,8 @@ None of the five built-in agents have a verified full-session test record yet. R
 
 - Skillparcel previews every install, share, repair, and removal before it writes to disk.
 - Remove confirmations default to Cancel.
-- Skillparcel never runs scripts inside a skill folder, and the preview flags any script files.
+- Skillparcel never runs scripts inside a skill folder. Previews list exact script paths, binary files, and static safety warnings (hidden Unicode, pipe-to-shell, eval sinks, and secret paths paired with network tools).
+- Press `v` in Discover, Install preview, or Installed to inspect skill files safely inside the terminal with escape-sequence and hidden-Unicode sanitization.
 - It copies real folders with atomic staging and rejects symlinks or paths that escape the skill folder.
 - It never overwrites or deletes personal skills or locally edited files.
 - It detects valid symlinks that point to the same real skill folder and marks them as present.

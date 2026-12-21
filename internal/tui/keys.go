@@ -21,6 +21,9 @@ type keyMap struct {
 	Share     key.Binding
 	Repair    key.Binding
 	InstDeps  key.Binding
+	View      key.Binding
+	Top       key.Binding
+	Bottom    key.Binding
 	Search    key.Binding
 	Sort      key.Binding
 	PrevCat   key.Binding
@@ -105,6 +108,18 @@ func newKeyMap() keyMap {
 		InstDeps: key.NewBinding(
 			key.WithKeys("i"),
 			key.WithHelp("i", "install deps"),
+		),
+		View: key.NewBinding(
+			key.WithKeys("v"),
+			key.WithHelp("v", "view files"),
+		),
+		Top: key.NewBinding(
+			key.WithKeys("g", "home"),
+			key.WithHelp("g", "top"),
+		),
+		Bottom: key.NewBinding(
+			key.WithKeys("G", "end"),
+			key.WithHelp("G", "end"),
 		),
 		Search: key.NewBinding(
 			key.WithKeys("/"),

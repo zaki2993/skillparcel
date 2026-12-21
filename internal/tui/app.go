@@ -147,9 +147,11 @@ type Model struct {
 	selected         map[string]bool
 	agentCursor      int
 
-	status     string
-	statusTone statusTone
-	modal      modalState
+	status       string
+	statusTone   statusTone
+	modal        modalState
+	viewer       *viewerState
+	viewerCancel context.CancelFunc
 
 	// Discover tab state.
 	catalog                catalog.Catalog
@@ -367,6 +369,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateDiscoverAsync(msg)
 	case installPreparedMsg:
 		return m.updateInstallAsync(msg)
+	case viewerDiscoverLoadedMsg, viewerFileLoadedMsg:
+		return m.updateViewerAsync(msg)
+	}
+
+	if m.viewer != nil {
+		if _, ok := msg.(tea.KeyPressMsg); ok {
+			m.disarmQuit()
+		}
+		return m.updateViewer(msg)
 	}
 
 	if m.modal.kind != modalNone {
@@ -623,6 +634,9 @@ func (m Model) panelContentSize() (contentW, contentH int) {
 func (m Model) renderPanel(width, height int) string {
 	// Drop the frame when the terminal is too small for borders plus a body line.
 	if width < 6 || height < 3 {
+		if m.viewer != nil {
+			return m.renderViewer(width, height)
+		}
 		if m.modal.kind != modalNone {
 			return m.renderModal(width, height)
 		}
@@ -649,6 +663,8 @@ func (m Model) renderPanel(width, height int) string {
 
 	var body string
 	switch {
+	case m.viewer != nil:
+		body = m.renderViewer(contentW, contentH)
 	case m.modal.kind != modalNone:
 		body = m.renderModal(contentW, contentH)
 	case m.tab == TabAgents:
@@ -745,6 +761,38 @@ func (m Model) renderFooter(width int) string {
 	var hints []hint
 	var fallback string
 	switch {
+	case m.viewer != nil:
+		multiSkill := len(m.viewer.skills) > 1
+		switch {
+		case width >= 92 && multiSkill:
+			hints = []hint{
+				{"[/]", "skill"},
+				{"←→/tab", "file"},
+				{"↑↓/j/k", "scroll"},
+				{"g/G", "top/end"},
+				{"v/esc", "close"},
+			}
+		case width >= 72:
+			hints = []hint{
+				{"←→/tab", "file"},
+				{"↑↓/j/k", "scroll"},
+				{"g/G", "top/end"},
+				{"v/esc", "close"},
+			}
+		case width >= 46:
+			hints = []hint{
+				{"tab", "file"},
+				{"↑↓", "scroll"},
+				{"v/esc", "close"},
+			}
+		default:
+			hints = []hint{
+				{"tab", ""},
+				{"↑↓", ""},
+				{"esc", ""},
+			}
+		}
+		fallback = "tab ↑↓ v esc"
 	case m.modal.kind == modalAddCustom:
 		action := "add"
 		if m.modal.editAgentID != "" {
@@ -809,43 +857,70 @@ func (m Model) renderFooter(width int) string {
 		fallback = "esc ^c"
 	case m.modal.kind == modalInstallPreview && len(m.installDepIndices()) > 0:
 		switch {
-		case width >= 92:
+		case width >= 104:
 			hints = []hint{
 				{"↑↓", "deps"},
 				{"space", "toggle"},
 				{"a", "all"},
+				{"v", "view"},
 				{"←→", "choose"},
 				{"enter", "confirm"},
 				{"esc", "cancel"},
 			}
-		case width >= 60:
+		case width >= 72:
 			hints = []hint{
 				{"↑↓", ""},
 				{"space", "toggle"},
 				{"a", "all"},
+				{"v", "view"},
 				{"←→", ""},
 				{"enter", "confirm"},
 				{"esc", ""},
 			}
-		case width >= 36:
+		case width >= 42:
 			hints = []hint{
 				{"↑↓", ""},
 				{"space", ""},
 				{"a", ""},
-				{"←→", ""},
+				{"v", ""},
 				{"enter", ""},
 				{"esc", ""},
 			}
 		default:
 			hints = []hint{
 				{"space", ""},
-				{"a", ""},
+				{"v", ""},
 				{"enter", ""},
 				{"esc", ""},
 			}
 		}
-		fallback = "space a enter esc"
-	case m.modal.kind == modalInstallPreview, m.modal.kind == modalShareConfirm, m.modal.kind == modalRepairConfirm, m.modal.kind == modalRemoveConfirm:
+		fallback = "space a v enter esc"
+	case m.modal.kind == modalInstallPreview:
+		if width >= 64 {
+			hints = []hint{
+				{"←→", "choose"},
+				{"↑↓", "scroll"},
+				{"v", "view"},
+				{"enter", "confirm"},
+				{"esc", "cancel"},
+			}
+		} else if width >= 40 {
+			hints = []hint{
+				{"←→", ""},
+				{"↑↓", ""},
+				{"v", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
+		} else {
+			hints = []hint{
+				{"v", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
+		}
+		fallback = "←→ v enter esc"
+	case m.modal.kind == modalShareConfirm, m.modal.kind == modalRepairConfirm, m.modal.kind == modalRemoveConfirm:
 		if width >= 54 {
 			hints = []hint{
 				{"←→", "choose"},
@@ -932,12 +1007,13 @@ func (m Model) renderFooter(width int) string {
 		fallback = "a esc q"
 	case m.tab == TabDiscover:
 		switch {
-		case width >= 102:
+		case width >= 112:
 			hints = []hint{
 				{"↑↓", "move"},
 				{"←→", "category"},
 				{"/", "search"},
 				{"s", "sort"},
+				{"v", "view"},
 				{"space", "select"},
 				{"enter", "install"},
 				{"1-3", "tabs"},
@@ -948,7 +1024,7 @@ func (m Model) renderFooter(width int) string {
 				{"↑↓", "move"},
 				{"←→", "cat"},
 				{"/", "search"},
-				{"s", "sort"},
+				{"v", "view"},
 				{"space", "sel"},
 				{"enter", "inst"},
 				{"1-3", ""},
@@ -957,9 +1033,9 @@ func (m Model) renderFooter(width int) string {
 		case width >= 44:
 			hints = []hint{
 				{"↑↓", ""},
-				{"←→", ""},
 				{"/", "find"},
 				{"s", "sort"},
+				{"v", "view"},
 				{"space", ""},
 				{"enter", ""},
 				{"q", ""},
@@ -967,18 +1043,19 @@ func (m Model) renderFooter(width int) string {
 		default:
 			hints = []hint{
 				{"↑↓", ""},
-				{"←→", ""},
 				{"/", ""},
+				{"v", ""},
 				{"s", ""},
 				{"q", ""},
 			}
 		}
-		fallback = "↑↓ ←→ / s q"
+		fallback = "↑↓ / v s q"
 	case m.tab == TabInstalled && m.focusedHasMissingDeps():
 		switch {
-		case width >= 110:
+		case width >= 116:
 			hints = []hint{
 				{"↑↓", "move"},
+				{"v", "view"},
 				{"i", "install deps"},
 				{"s", "share"},
 				{"r", "repair"},
@@ -989,6 +1066,7 @@ func (m Model) renderFooter(width int) string {
 		case width >= 80:
 			hints = []hint{
 				{"↑↓", "move"},
+				{"v", "view"},
 				{"i", "deps"},
 				{"s", "share"},
 				{"r", "repair"},
@@ -999,6 +1077,7 @@ func (m Model) renderFooter(width int) string {
 		case width >= 46:
 			hints = []hint{
 				{"↑↓", ""},
+				{"v", ""},
 				{"i", "deps"},
 				{"s", ""},
 				{"r", ""},
@@ -1007,27 +1086,30 @@ func (m Model) renderFooter(width int) string {
 			}
 		default:
 			hints = []hint{
+				{"v", ""},
 				{"i", ""},
 				{"s", ""},
 				{"d", ""},
 				{"q", ""},
 			}
 		}
-		fallback = "i s r d q"
+		fallback = "v i s r d q"
 	case m.tab == TabInstalled:
 		switch {
-		case width >= 94:
+		case width >= 104:
 			hints = []hint{
 				{"↑↓", "move"},
+				{"v", "view"},
 				{"s", "share"},
 				{"r", "repair"},
 				{"d", "remove"},
 				{"1-3", "tabs"},
 				{"q", "quit"},
 			}
-		case width >= 68:
+		case width >= 72:
 			hints = []hint{
 				{"↑↓", "move"},
+				{"v", "view"},
 				{"s", "share"},
 				{"r", "repair"},
 				{"d", "del"},
@@ -1037,6 +1119,7 @@ func (m Model) renderFooter(width int) string {
 		case width >= 42:
 			hints = []hint{
 				{"↑↓", ""},
+				{"v", ""},
 				{"s", ""},
 				{"r", ""},
 				{"d", ""},
@@ -1045,13 +1128,14 @@ func (m Model) renderFooter(width int) string {
 			}
 		default:
 			hints = []hint{
+				{"v", ""},
 				{"s", ""},
 				{"r", ""},
 				{"d", ""},
 				{"q", ""},
 			}
 		}
-		fallback = "s r d q"
+		fallback = "v s r d q"
 	case m.tab == TabAgents:
 		dirty := m.agentsDirty()
 		escDesc := "discard"

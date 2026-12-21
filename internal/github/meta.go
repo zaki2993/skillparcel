@@ -85,6 +85,7 @@ func FetchRepoMeta(ctx context.Context, r Repo) (RepoMeta, error) {
 type gitTreeResponse struct {
 	Tree []struct {
 		Path string `json:"path"`
+		Mode string `json:"mode"`
 		Type string `json:"type"`
 	} `json:"tree"`
 	Truncated bool `json:"truncated"`
@@ -123,6 +124,66 @@ func FindSkillFiles(ctx context.Context, r Repo, ref string) ([]string, bool, er
 		}
 	}
 	slices.Sort(files)
+	return files, body.Truncated, nil
+}
+
+// FolderFile describes one regular file blob returned by ListFolderFiles.
+type FolderFile struct {
+	Path string
+	Exec bool
+}
+
+// ListFolderFiles returns clean slash paths of regular blobs inside dir in r
+// at ref. For dir "." or "", it returns blobs across the repository root.
+// Symlinks (mode 120000) are skipped. Paths are relative to the repository root.
+func ListFolderFiles(ctx context.Context, r Repo, ref, dir string) ([]FolderFile, bool, error) {
+	if ref == "" {
+		ref = "HEAD"
+	}
+	if !safe(ref) {
+		return nil, false, fmt.Errorf("unsafe ref %q", ref)
+	}
+	cleanDir := strings.TrimSuffix(strings.TrimSpace(dir), "/")
+	if cleanDir == "" {
+		cleanDir = "."
+	}
+	if cleanDir != "." && !safe(cleanDir) {
+		return nil, false, fmt.Errorf("unsafe folder path %q", dir)
+	}
+	resp, err := get(ctx, r, "/git/trees/"+escapeSlashPath(ref)+"?recursive=1", "application/vnd.github+json")
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+
+	var body gitTreeResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTreeBytes)).Decode(&body); err != nil {
+		return nil, false, fmt.Errorf("cannot decode repository tree for %s: %w", r, err)
+	}
+
+	prefix := ""
+	if cleanDir != "." {
+		prefix = cleanDir + "/"
+	}
+	var files []FolderFile
+	for _, entry := range body.Tree {
+		if entry.Type != "blob" || entry.Mode == "120000" || entry.Path == "" {
+			continue
+		}
+		if !safe(entry.Path) {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(entry.Path, prefix) {
+			continue
+		}
+		files = append(files, FolderFile{
+			Path: entry.Path,
+			Exec: entry.Mode == "100755",
+		})
+	}
+	slices.SortFunc(files, func(a, b FolderFile) int {
+		return strings.Compare(a.Path, b.Path)
+	})
 	return files, body.Truncated, nil
 }
 

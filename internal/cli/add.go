@@ -51,6 +51,10 @@ type cliPreviewTarget struct {
 type cliAddEntry struct {
 	Skill       *skills.Skill
 	Scripts     int
+	ScriptPaths []string
+	BinaryPaths []string
+	Findings    []skills.Finding
+	HighRisk    bool
 	Targets     []cliPreviewTarget
 	IsDep       bool
 	RequiredBy  []string
@@ -458,12 +462,18 @@ func buildAddPreview(loaded *loadedSource, selected, all []agents.Agent, state s
 		if isDep && allPresent {
 			return cliAddEntry{}, false
 		}
+		findings := skills.Audit(s)
+		scriptPaths := skills.ScriptPaths(s)
 		return cliAddEntry{
-			Skill:      s,
-			Scripts:    countScripts(s),
-			Targets:    previewTargets,
-			IsDep:      isDep,
-			RequiredBy: reqBy,
+			Skill:       s,
+			Scripts:     len(scriptPaths),
+			ScriptPaths: scriptPaths,
+			BinaryPaths: skills.BinaryPaths(s),
+			Findings:    findings,
+			HighRisk:    skills.HasHighRisk(findings),
+			Targets:     previewTargets,
+			IsDep:       isDep,
+			RequiredBy:  reqBy,
 		}, true
 	}
 
@@ -523,10 +533,11 @@ const (
 	depChoiceOnly
 )
 
-// allDepsClean reports whether every optional dependency has no scripts and no conflict on disk.
+// allDepsClean reports whether every optional dependency has no scripts, no
+// conflict on disk, and no high-severity safety findings.
 func allDepsClean(deps []cliAddEntry) bool {
 	for _, d := range deps {
-		if d.Scripts > 0 || hasBlockedTarget(d.Targets) {
+		if d.Scripts > 0 || d.HighRisk || hasBlockedTarget(d.Targets) {
 			return false
 		}
 	}
@@ -586,9 +597,7 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 			src += " (" + shortSHA(e.Skill.Revision) + ")"
 		}
 		fmt.Fprintf(out, "  Source: %s\n", src)
-		if e.Scripts > 0 {
-			fmt.Fprintf(out, "  Warning: contains %d %s. Skillparcel never runs scripts; review before use.\n", e.Scripts, pluralize(e.Scripts, "script", "scripts"))
-		}
+		printAddAudit(out, "  ", e)
 		printPreviewTargets(out, home, e.Targets)
 		for _, miss := range e.MissingDeps {
 			label := sanitizeLine(miss.Name)
@@ -640,9 +649,7 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 				line += "  " + shortPath(home, d.Targets[0].Dest)
 			}
 			fmt.Fprintln(out, line)
-			if d.Scripts > 0 {
-				fmt.Fprintf(out, "    Warning: contains %d %s. Skillparcel never runs scripts; review before use.\n", d.Scripts, pluralize(d.Scripts, "script", "scripts"))
-			}
+			printAddAudit(out, "    ", d)
 			for _, miss := range d.MissingDeps {
 				label := sanitizeLine(miss.Name)
 				if label == "" {
@@ -663,9 +670,7 @@ func printDepChoices(out io.Writer, home string, deps []cliAddEntry) {
 			line += " (needed by " + strings.Join(d.RequiredBy, ", ") + ")"
 		}
 		fmt.Fprintln(out, line)
-		if d.Scripts > 0 {
-			fmt.Fprintf(out, "    Warning: contains %d %s. Skillparcel never runs scripts; review before use.\n", d.Scripts, pluralize(d.Scripts, "script", "scripts"))
-		}
+		printAddAudit(out, "    ", d)
 		for _, t := range d.Targets {
 			label := "new"
 			switch t.Status {
@@ -693,8 +698,50 @@ func printDepChoices(out io.Writer, home string, deps []cliAddEntry) {
 		}
 	}
 	if !allDepsClean(deps) {
-		fmt.Fprintln(out, "  Some dependencies have scripts or conflicts, so the default installs only the requested skills.")
+		fmt.Fprintln(out, "  Some dependencies have scripts, conflicts, or high-risk warnings, so the default installs only the requested skills.")
 	}
+}
+
+const maxCLIRiskLines = 6
+
+func printAddAudit(out io.Writer, indent string, e cliAddEntry) {
+	if e.Scripts > 0 {
+		names := formatShortPathList(e.ScriptPaths, 4)
+		fmt.Fprintf(out, "%sWarning: contains %d %s (%s). Skillparcel never runs scripts; review before use.\n",
+			indent, e.Scripts, pluralize(e.Scripts, "script", "scripts"), names)
+	}
+	if len(e.BinaryPaths) > 0 {
+		names := formatShortPathList(e.BinaryPaths, 4)
+		fmt.Fprintf(out, "%sBinary files: %s\n", indent, names)
+	}
+	risks := skills.RiskFindings(e.Findings)
+	shown := min(len(risks), maxCLIRiskLines)
+	for _, f := range risks[:shown] {
+		loc := sanitizeLine(f.Path)
+		if f.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, f.Line)
+		}
+		fmt.Fprintf(out, "%sWarning [%s]: %s: %s\n", indent, f.Severity, loc, sanitizeLine(f.Message))
+	}
+	if extra := len(risks) - shown; extra > 0 {
+		fmt.Fprintf(out, "%s  (+%d more safety %s)\n", indent, extra, pluralize(extra, "warning", "warnings"))
+	}
+}
+
+func formatShortPathList(paths []string, limit int) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	shown := min(len(paths), limit)
+	clean := make([]string, shown)
+	for i := range shown {
+		clean[i] = sanitizeLine(paths[i])
+	}
+	res := strings.Join(clean, ", ")
+	if extra := len(paths) - shown; extra > 0 {
+		res += fmt.Sprintf(", +%d more", extra)
+	}
+	return res
 }
 
 func printPreviewTargets(out io.Writer, home string, targets []cliPreviewTarget) {

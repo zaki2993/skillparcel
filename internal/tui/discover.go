@@ -618,6 +618,8 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			m.setDiscoverStatus(fmt.Sprintf("Selected %d %s from %s.", len(repoItems), label, repo), statusToneOk)
 		}
+	case key.Matches(msg, m.keys.View):
+		return m, m.openDiscoverViewer()
 	case key.Matches(msg, m.keys.Save):
 		return m, m.startDiscoverInstall()
 	}

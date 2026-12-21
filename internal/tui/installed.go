@@ -501,6 +501,8 @@ func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.startRepairFocused()
 	case key.Matches(msg, m.keys.Delete):
 		m.startRemoveFocused()
+	case key.Matches(msg, m.keys.View):
+		m.openInstalledViewer()
 	case key.Matches(msg, m.keys.InstDeps):
 		return m.startInstallMissingDeps()
 	}

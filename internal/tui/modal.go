@@ -461,6 +461,9 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scrollModal(&m.modal.previewScroll, 1)
 		}
 		return m, nil
+	case key.Matches(km, m.keys.View):
+		m.openInstallPreviewViewer()
+		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.previewScroll, -5)
 		return m, nil
@@ -513,6 +516,9 @@ func (m Model) updateShareConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.Down):
 		m.scrollModal(&m.modal.shareScroll, 1)
 		return m, nil
+	case key.Matches(km, m.keys.View):
+		m.openInstallPreviewViewer()
+		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.shareScroll, -5)
 		return m, nil
@@ -552,6 +558,9 @@ func (m Model) updateRepairConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.Down):
 		m.scrollModal(&m.modal.repairScroll, 1)
 		return m, nil
+	case key.Matches(km, m.keys.View):
+		m.openInstallPreviewViewer()
+		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.repairScroll, -5)
 		return m, nil
@@ -590,6 +599,9 @@ func (m Model) updateRemoveConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case key.Matches(km, m.keys.Down):
 		m.scrollModal(&m.modal.removeScroll, 1)
+		return m, nil
+	case key.Matches(km, m.keys.View):
+		m.openInstallPreviewViewer()
 		return m, nil
 	case key.Matches(km, m.keys.PgUp):
 		m.scrollModal(&m.modal.removeScroll, -5)
@@ -1120,6 +1132,45 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		}
 	}
 
+	appendAuditLines := func(entry installPreviewEntry, indent string) {
+		if entry.Scripts > 0 {
+			for _, p := range entry.ScriptPaths[:min(len(entry.ScriptPaths), 3)] {
+				appendWrapped(indent, "  "+sanitizeOneLine(p), m.theme.muted)
+			}
+			if extra := len(entry.ScriptPaths) - 3; extra > 0 {
+				appendWrapped(indent, fmt.Sprintf("  +%d more script %s", extra, pluralize(extra, "file", "files")), m.theme.muted)
+			}
+		}
+		if len(entry.BinaryPaths) > 0 {
+			shown := min(len(entry.BinaryPaths), 3)
+			names := make([]string, shown)
+			for i := range shown {
+				names[i] = sanitizeOneLine(entry.BinaryPaths[i])
+			}
+			label := "Binary: " + strings.Join(names, ", ")
+			if extra := len(entry.BinaryPaths) - shown; extra > 0 {
+				label += fmt.Sprintf(" (+%d more)", extra)
+			}
+			appendWrapped(indent, label, m.theme.muted)
+		}
+		risks := skills.RiskFindings(entry.Findings)
+		shown := min(len(risks), 3)
+		for _, f := range risks[:shown] {
+			loc := sanitizeOneLine(f.Path)
+			if f.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", loc, f.Line)
+			}
+			style := m.theme.statusWarn
+			if f.Severity == skills.SeverityHigh {
+				style = m.theme.statusErr
+			}
+			appendWrapped(indent, fmt.Sprintf("! [%s] %s: %s", f.Severity, loc, sanitizeOneLine(f.Message)), style)
+		}
+		if extra := len(risks) - shown; extra > 0 {
+			appendWrapped(indent, fmt.Sprintf("! +%d more safety %s (press v to inspect)", extra, pluralize(extra, "warning", "warnings")), m.theme.statusWarn)
+		}
+	}
+
 	renderedPrimary := 0
 	for _, entry := range m.modal.installEntries {
 		if entry.Prepared.IsDep {
@@ -1149,6 +1200,7 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			warn := fmt.Sprintf("! Contains %d script %s (never executed by Skillparcel)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
 			appendWrapped("  ", warn, m.theme.statusWarn)
 		}
+		appendAuditLines(entry, "  ")
 		renderExceptions(entry, "  ")
 		for _, miss := range entry.Prepared.MissingDeps {
 			label := sanitizeOneLine(miss.Name)
@@ -1242,9 +1294,13 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 				warn := fmt.Sprintf("! %d %s — opt-in (never executed)", entry.Scripts, pluralize(entry.Scripts, "script", "scripts"))
 				appendWrapped("      ", warn, m.theme.statusWarn)
 			}
+			if entry.HighRisk {
+				appendWrapped("      ", "! high risk — opt-in", m.theme.statusErr)
+			}
 			if slicesHasBlocked(entry.Targets) {
 				appendWrapped("      ", "! conflict — opt-in", m.theme.statusWarn)
 			}
+			appendAuditLines(entry, "      ")
 			renderExceptions(entry, "      ")
 			for _, miss := range entry.Prepared.MissingDeps {
 				label := sanitizeOneLine(miss.Name)

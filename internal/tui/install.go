@@ -52,10 +52,14 @@ type installPreviewTarget struct {
 }
 
 type installPreviewEntry struct {
-	Prepared PreparedSkill
-	Scripts  int
-	Targets  []installPreviewTarget
-	Selected bool // Always true for requested skills; toggle for dependencies.
+	Prepared    PreparedSkill
+	Scripts     int
+	ScriptPaths []string
+	BinaryPaths []string
+	Findings    []skills.Finding
+	HighRisk    bool
+	Targets     []installPreviewTarget
+	Selected    bool // Always true for requested skills; toggle for dependencies.
 }
 
 func skillExistsFunc(name string) func(folder string) bool {
@@ -671,13 +675,19 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 		if p.IsDep && allPresent {
 			continue
 		}
-		scripts := countScripts(p.Skill)
+		findings := skills.Audit(p.Skill)
+		scriptPaths := skills.ScriptPaths(p.Skill)
+		highRisk := skills.HasHighRisk(findings)
 		entries = append(entries, installPreviewEntry{
-			Prepared: p,
-			Scripts:  scripts,
-			Targets:  previewTargets,
-			// Clean dependencies start checked; scripts or conflicts need an explicit opt-in.
-			Selected: !p.IsDep || (scripts == 0 && !slicesHasBlocked(previewTargets)),
+			Prepared:    p,
+			Scripts:     len(scriptPaths),
+			ScriptPaths: scriptPaths,
+			BinaryPaths: skills.BinaryPaths(p.Skill),
+			Findings:    findings,
+			HighRisk:    highRisk,
+			Targets:     previewTargets,
+			// Clean dependencies start checked; scripts, conflicts, or high-risk findings need an explicit opt-in.
+			Selected: !p.IsDep || (len(scriptPaths) == 0 && !slicesHasBlocked(previewTargets) && !highRisk),
 		})
 	}
 	uncheckOrphanDeps(entries)
@@ -737,7 +747,7 @@ func toggleHelpersOf(entries []installPreviewEntry, name string, selected bool) 
 				continue
 			}
 			if selected {
-				if e.Scripts > 0 || slicesHasBlocked(e.Targets) {
+				if e.Scripts > 0 || e.HighRisk || slicesHasBlocked(e.Targets) {
 					continue
 				}
 			} else if slices.ContainsFunc(e.Prepared.RequiredBy, func(r string) bool {
