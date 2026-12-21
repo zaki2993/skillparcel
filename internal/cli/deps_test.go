@@ -255,6 +255,7 @@ func TestAddInteractiveDepPrompt(t *testing.T) {
 		{"scripted explicit yes", true, "y\n", "[O]nly requested", true, true, false},
 		{"no cancels", false, "n\n", "[Y]es", false, false, true},
 		{"eof cancels", false, "", "[Y]es", false, false, true},
+		{"typo asks again", false, "yep\no\n", "Type y, o, or n.", true, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -271,7 +272,7 @@ func TestAddInteractiveDepPrompt(t *testing.T) {
 				t.Errorf("prompt missing %q:\n%s", tc.wantPrompt, got)
 			}
 			helperDest := filepath.Join(home, ".agents", "skills", "helper-skill")
-			if !strings.Contains(got, "new  ~/.agents/skills/helper-skill  (Codex)") {
+			if !strings.Contains(got, "new  ~/.agents/skills/helper-skill  (Codex; also read by") {
 				t.Errorf("dep destination not shown:\n%s", got)
 			}
 			if tc.scripted && !strings.Contains(got, "script") {
@@ -314,5 +315,44 @@ func TestAddDepPromptSkippedWithYesAndWithoutTTY(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "helper-skill")); err == nil {
 		t.Errorf("--yes without --with-deps must not install deps")
+	}
+}
+
+func TestAddInteractiveConflictDepDefaultsToOnlyRequested(t *testing.T) {
+	home := setupAgents(t, "codex")
+	mainDir := writeDepPack(t, false)
+	writeSkillDir(t, filepath.Join(home, ".agents", "skills"), "helper-skill", "Different local version.", nil, nil)
+	withTTY(t, "\n")
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"add", mainDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("add failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "[O]nly requested") || !strings.Contains(out.String(), "blocked  ~/.agents/skills/helper-skill") {
+		t.Errorf("conflict dep should default to only requested:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "main-skill", "SKILL.md")); err != nil {
+		t.Errorf("main-skill not installed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".agents", "skills", "helper-skill", "SKILL.md"))
+	if err != nil || !strings.Contains(string(got), "Different local version.") {
+		t.Errorf("personal helper-skill changed: %q %v", got, err)
+	}
+}
+
+func TestAddInteractiveWithDepsFlagKeepsYesNoPrompt(t *testing.T) {
+	home := setupAgents(t, "codex")
+	mainDir := writeDepPack(t, false)
+	withTTY(t, "\n")
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"add", "--with-deps", mainDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("add failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "[o]nly requested") || !strings.Contains(out.String(), "[Y/n]") {
+		t.Errorf("--with-deps should keep the yes/no prompt:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "helper-skill", "SKILL.md")); err != nil {
+		t.Errorf("helper-skill not installed: %v", err)
 	}
 }

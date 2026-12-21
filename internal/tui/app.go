@@ -799,6 +799,7 @@ func (m Model) renderFooter(width int) string {
 				{"↑↓", ""},
 				{"space", "toggle"},
 				{"a", "all"},
+				{"←→", ""},
 				{"enter", "confirm"},
 				{"esc", ""},
 			}
@@ -807,12 +808,14 @@ func (m Model) renderFooter(width int) string {
 				{"↑↓", ""},
 				{"space", ""},
 				{"a", ""},
+				{"←→", ""},
 				{"enter", ""},
 				{"esc", ""},
 			}
 		default:
 			hints = []hint{
 				{"space", ""},
+				{"a", ""},
 				{"enter", ""},
 				{"esc", ""},
 			}

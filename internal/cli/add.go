@@ -31,6 +31,8 @@ or a local skill folder.
 Flags:
   --skill <name>   Install only the named skill from a repository.
   --with-deps      Include missing same-repo or sibling dependencies.
+                   In a terminal without this flag, add asks whether to
+                   include them.
   -y, --yes        Confirm and install without prompting.
   -h, --help       Show this help.
 `
@@ -542,25 +544,31 @@ func promptDepChoice(in io.Reader, out io.Writer, defaultWithDeps bool) depChoic
 	if !defaultWithDeps {
 		prompt = "Install? [y]es (with deps) / [O]nly requested / [n]o: "
 	}
-	fmt.Fprint(out, prompt)
-	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil && line == "" {
-		fmt.Fprintln(out)
-		return depChoiceCancel
-	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "":
-		if defaultWithDeps {
-			return depChoiceWith
+	reader := bufio.NewReader(in)
+	// Re-ask on a typo; only "n", EOF, or a third bad answer cancels.
+	for attempt := 0; attempt < 3; attempt++ {
+		fmt.Fprint(out, prompt)
+		line, err := reader.ReadString('\n')
+		if err != nil && line == "" {
+			fmt.Fprintln(out)
+			return depChoiceCancel
 		}
-		return depChoiceOnly
-	case "y", "yes":
-		return depChoiceWith
-	case "o", "only":
-		return depChoiceOnly
-	default:
-		return depChoiceCancel
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "":
+			if defaultWithDeps {
+				return depChoiceWith
+			}
+			return depChoiceOnly
+		case "y", "yes":
+			return depChoiceWith
+		case "o", "only":
+			return depChoiceOnly
+		case "n", "no":
+			return depChoiceCancel
+		}
+		fmt.Fprintln(out, "Type y, o, or n.")
 	}
+	return depChoiceCancel
 }
 
 func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddEntry, askDeps bool) {
@@ -666,7 +674,11 @@ func printDepChoices(out io.Writer, home string, deps []cliAddEntry) {
 			case skills.Blocked:
 				label = "blocked"
 			}
-			tl := fmt.Sprintf("    %s  %s  (%s)", label, shortPath(home, t.Dest), joinAgentNames(t.Agents))
+			agentDesc := joinAgentNames(t.Agents)
+			if len(t.Others) > 0 {
+				agentDesc += "; also read by " + strings.Join(t.Others, ", ")
+			}
+			tl := fmt.Sprintf("    %s  %s  (%s)", label, shortPath(home, t.Dest), agentDesc)
 			if t.Status == skills.Blocked && t.Reason != "" {
 				tl += ": " + t.Reason
 			}

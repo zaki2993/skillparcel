@@ -450,6 +450,10 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.scrollModal(&m.modal.previewScroll, 5)
 		return m, nil
 	case km.Code == tea.KeyEnter:
+		if m.modal.installChoice == 0 && !m.installHasSelection() {
+			m.setStatus("Nothing selected. Press Space or a to select, or Esc to cancel.", statusToneWarn)
+			return m, nil
+		}
 		if m.modal.installChoice == 0 {
 			m.confirmInstall()
 		} else {
@@ -459,6 +463,15 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m Model) installHasSelection() bool {
+	for _, e := range m.modal.installEntries {
+		if e.Selected {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Model) updateShareConfirmModal(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -1217,7 +1230,8 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			}
 			depLines[idx] = len(content)
 			focused := idx == focusedEntryIdx
-			expanded := focused || entry.Selected
+			// Always expand dependencies so every destination path stays visible.
+			expanded := true
 			pointer := "  "
 			if focused {
 				pointer = "▸ "

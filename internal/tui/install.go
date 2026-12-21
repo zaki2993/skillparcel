@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -423,8 +424,11 @@ func findSkillInRepo(repoRoot, realRoot, skillID, name string) (targetDir, clean
 			}
 		}
 	}
-	return "", "", fmt.Errorf("no matching SKILL.md found")
+	return "", "", errSkillNotInRepo
 }
+
+// errSkillNotInRepo means the repository has no SKILL.md for the requested name.
+var errSkillNotInRepo = errors.New("no matching SKILL.md found")
 
 func (m Model) selectedDiscoverItemsForInstall() []DiscoverItem {
 	if len(m.discoverChecked) > 0 {
@@ -537,7 +541,7 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 	m.installFallbackQuery = ""
 	if msg.err != nil {
 		m.closeModal()
-		if fallback != "" {
+		if fallback != "" && errors.Is(msg.err, errSkillNotInRepo) {
 			return m.searchDiscoverFor(fallback, fmt.Sprintf("Cannot fetch %s from its source (%s). Pick a source in Discover.", fallback, sanitizeOneLine(msg.err.Error())))
 		}
 		m.setStatus(fmt.Sprintf("Install failed: %s", sanitizeOneLine(msg.err.Error())), statusToneErr)
@@ -550,6 +554,11 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 	}
 
 	entries := m.buildInstallPreview(msg.prepared)
+	if len(entries) == 0 {
+		m.closeModal()
+		m.setStatus("Everything is already installed for your agents.", statusToneOk)
+		return m, nil
+	}
 	m.openInstallPreviewModal(entries)
 	return m, nil
 }
@@ -626,7 +635,38 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 			Selected: !p.IsDep || (scripts == 0 && !slicesHasBlocked(previewTargets)),
 		})
 	}
+	uncheckOrphanDeps(entries)
 	return entries
+}
+
+// uncheckOrphanDeps clears a dependency when every skill that needs it is an
+// unchecked dependency in the same preview, so Enter never installs a helper
+// of a skill that will not be installed.
+func uncheckOrphanDeps(entries []installPreviewEntry) {
+	idxByName := make(map[string]int, len(entries))
+	for i, e := range entries {
+		idxByName[strings.ToLower(e.Prepared.Skill.Name)] = i
+	}
+	for changed := true; changed; {
+		changed = false
+		for i, e := range entries {
+			if !e.Prepared.IsDep || !e.Selected || len(e.Prepared.RequiredBy) == 0 {
+				continue
+			}
+			needed := false
+			for _, req := range e.Prepared.RequiredBy {
+				j, ok := idxByName[strings.ToLower(req)]
+				if !ok || entries[j].Selected {
+					needed = true
+					break
+				}
+			}
+			if !needed {
+				entries[i].Selected = false
+				changed = true
+			}
+		}
+	}
 }
 
 func (m *Model) confirmInstall() {

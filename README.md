@@ -36,7 +36,7 @@ Run `skillparcel` to open the three-tab terminal interface.
 | --- | --- |
 | Global | `1`, `2`, `3`, `Tab`, `Shift+Tab` switch tabs. `q` quits. `Ctrl+C` quits right away. |
 | Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `Space` selects. `Enter` installs. |
-| Install preview | `↑`/`↓` move between dependencies. `Space` toggles one. `a` selects all or none. `Enter` confirms. `Esc` cancels. |
+| Install preview | `↑`/`↓` move between dependencies. `Space` toggles one. `a` selects all or none, including dependencies with scripts. `Enter` confirms. `Esc` cancels. |
 | Installed | `↑`/`↓` or `j`/`k` move. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. |
 | Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
 
@@ -47,7 +47,7 @@ Run `skillparcel` to open the three-tab terminal interface.
 | `skillparcel` | Open the terminal interface. Opens Agents on first run and Discover after. |
 | `skillparcel agents` | Open the Agents tab in a terminal, or print detected agents and saved choices without one. |
 | `skillparcel list` | Print managed and personal skills with live disk status for your configured agents. |
-| `skillparcel add <source>` | Install from `owner/repo`, a GitHub URL, or a local folder. Accepts `--skill <name>`, `--with-deps`, and `-y` or `--yes`. |
+| `skillparcel add <source>` | Install from `owner/repo`, a GitHub URL, or a local folder. Asks whether to include missing dependencies. Accepts `--skill <name>`, `--with-deps`, and `-y` or `--yes`. |
 | `skillparcel remove <name>` | Remove unchanged managed copies of a skill. Defaults to Cancel. Accepts `-y` or `--yes`. |
 | `skillparcel sync` | Restore missing copies of managed skills from an approved local copy. Accepts `-y` or `--yes`. |
 | `skillparcel --help` | Print help text without writing any files. |
