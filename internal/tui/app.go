@@ -152,48 +152,49 @@ type Model struct {
 	modal      modalState
 
 	// Discover tab state.
-	catalog               catalog.Catalog
-	searchFn              func(ctx context.Context, query string, limit int) ([]registry.Result, error)
-	lookupFn              func(ctx context.Context, source, skillID string) (registry.Detail, error)
-	repoBrowseFn          func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
-	useLiveDefaults       bool
-	warmedUp              bool
-	searchDebounce        time.Duration
-	searchInput           textinput.Model
-	searchFocused         bool
-	discoverCatIdx        int
-	discoverSort          catalog.SortBy
-	discoverCursor        int
-	discoverChecked       map[string]bool
-	discoverCheckedItems  map[string]DiscoverItem
-	discoverSearchSeq     int
-	discoverLookupSeq     int
-	discoverSearchCancel  context.CancelFunc
-	discoverSearchPending *discoverSearchTickMsg
-	discoverFocusedKey    string
-	discoverSearching     bool
-	discoverSearchErr     string
-	discoverFallbackRepo  string
-	discoverFallbackErr   string
-	discoverStatusOwned   bool
-	discoverLiveRaw       []registry.Result
-	discoverLivePool      map[string]registry.Result
-	discoverRepoMode      bool
-	discoverRepoQuery     string
-	discoverRepoItems     []DiscoverItem
-	discoverItems         []DiscoverItem
-	discoverLiveCount     int
-	searchCache           map[string][]registry.Result
-	searchCacheAt         map[string]time.Time
-	repoBrowseCache       map[string][]DiscoverItem
-	repoBrowseCacheAt     map[string]time.Time
-	lookupCache           map[string]registry.Detail
-	lookupCacheAt         map[string]time.Time
-	lookupInFlight        map[string]bool
-	lookupFailed          map[string]string
-	installedSkills       map[string]bool
-	installedByAgent      map[string]map[string]bool
-	installedPaths        map[string]map[string]string
+	catalog                catalog.Catalog
+	searchFn               func(ctx context.Context, query string, limit int) ([]registry.Result, error)
+	lookupFn               func(ctx context.Context, source, skillID string) (registry.Detail, error)
+	repoBrowseFn           func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
+	useLiveDefaults        bool
+	warmedUp               bool
+	searchDebounce         time.Duration
+	searchInput            textinput.Model
+	searchFocused          bool
+	discoverCatIdx         int
+	discoverSort           catalog.SortBy
+	discoverCursor         int
+	discoverChecked        map[string]bool
+	discoverCheckedItems   map[string]DiscoverItem
+	discoverSearchSeq      int
+	discoverLookupSeq      int
+	discoverSearchCancel   context.CancelFunc
+	discoverPrefetchCancel context.CancelFunc
+	discoverSearchPending  *discoverSearchTickMsg
+	discoverFocusedKey     string
+	discoverSearching      bool
+	discoverSearchErr      string
+	discoverFallbackRepo   string
+	discoverFallbackErr    string
+	discoverStatusOwned    bool
+	discoverLiveRaw        []registry.Result
+	discoverLivePool       map[string]registry.Result
+	discoverRepoMode       bool
+	discoverRepoQuery      string
+	discoverRepoItems      []DiscoverItem
+	discoverItems          []DiscoverItem
+	discoverLiveCount      int
+	searchCache            map[string][]registry.Result
+	searchCacheAt          map[string]time.Time
+	repoBrowseCache        map[string][]DiscoverItem
+	repoBrowseCacheAt      map[string]time.Time
+	lookupCache            map[string]registry.Detail
+	lookupCacheAt          map[string]time.Time
+	lookupInFlight         map[string]bool
+	lookupFailed           map[string]string
+	installedSkills        map[string]bool
+	installedByAgent       map[string]map[string]bool
+	installedPaths         map[string]map[string]string
 
 	// Install flow state.
 	prepareInstallFn func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)
@@ -362,7 +363,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
-	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg, discoverLookupBatchMsg, discoverWarmUpDoneMsg:
+	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg, discoverWarmUpDoneMsg:
 		return m.updateDiscoverAsync(msg)
 	case installPreparedMsg:
 		return m.updateInstallAsync(msg)
@@ -381,6 +382,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if km, ok := msg.(tea.KeyPressMsg); ok {
 		if key.Matches(km, m.keys.ForceQ) {
+			m.cancelDiscoverSearch()
+			m.cancelDiscoverPrefetch()
 			return m, tea.Quit
 		}
 		if key.Matches(km, m.keys.Quit) {
@@ -389,6 +392,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.setStatus(m.quitGuardMsg(), statusToneWarn)
 				return m, nil
 			}
+			m.cancelDiscoverSearch()
+			m.cancelDiscoverPrefetch()
 			return m, tea.Quit
 		}
 		m.disarmQuit()

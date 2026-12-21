@@ -33,6 +33,8 @@ const (
 	frontmatterBatchSize = 12
 	maxFrontmatterScan   = 200
 	repoSnapshotTTL      = 5 * time.Minute
+	repoNegativeTTL      = 60 * time.Second
+	repoRateLimitTTL     = 60 * time.Second
 	repoSnapshotMaxSize  = 128
 	repoSnapshotTimeout  = 20 * time.Second
 )
@@ -106,7 +108,8 @@ func WarmUp(ctx context.Context) {
 }
 
 // HasCachedRepoSnapshot reports whether source has a fresh cached RepoSnapshot
-// in memory, meaning lookups for skills in that repo need zero GitHub API calls.
+// with a valid file tree in memory, meaning lookups for skills in that repo
+// need zero GitHub API calls.
 func HasCachedRepoSnapshot(source string) bool {
 	repo, ok := github.Parse(source)
 	if !ok {
@@ -116,7 +119,7 @@ func HasCachedRepoSnapshot(source string) bool {
 	repoCacheMu.Lock()
 	cached, exists := repoCache[key]
 	repoCacheMu.Unlock()
-	return exists && time.Now().Before(cached.expiresAt)
+	return exists && cached.err == nil && cached.snap.TreeErr == nil && time.Now().Before(cached.expiresAt)
 }
 
 // RepoSnapshot caches repository metadata and filtered SKILL.md paths for one
@@ -129,65 +132,110 @@ type RepoSnapshot struct {
 
 type cachedRepoSnapshot struct {
 	snap      RepoSnapshot
+	err       error
 	expiresAt time.Time
 }
 
 type repoSnapshotCall struct {
-	done chan struct{}
-	snap RepoSnapshot
-	err  error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	snap    RepoSnapshot
+	err     error
 }
 
 var (
-	repoCacheMu  sync.Mutex
-	repoCache    = make(map[string]cachedRepoSnapshot)
-	repoInFlight = make(map[string]*repoSnapshotCall)
+	repoCacheMu    sync.Mutex
+	repoCache      = make(map[string]cachedRepoSnapshot)
+	repoInFlight   = make(map[string]*repoSnapshotCall)
+	rateLimitUntil = make(map[string]time.Time)
 )
 
+func baseCacheKey() string {
+	return strings.ToLower(strings.TrimRight(github.BaseURL, "/"))
+}
+
 func repoCacheKey(repo github.Repo) string {
-	return strings.ToLower(strings.TrimRight(github.BaseURL, "/")) + "\x00" + strings.ToLower(repo.String())
+	return baseCacheKey() + "\x00" + strings.ToLower(repo.String())
+}
+
+func cloneRepoSnapshot(s RepoSnapshot) RepoSnapshot {
+	meta := s.Meta
+	meta.Topics = slices.Clone(s.Meta.Topics)
+	return RepoSnapshot{
+		Meta:    meta,
+		Files:   slices.Clone(s.Files),
+		TreeErr: s.TreeErr,
+	}
+}
+
+func evictRepoCacheLocked(now time.Time) {
+	for k, v := range repoCache {
+		if !now.Before(v.expiresAt) {
+			delete(repoCache, k)
+		}
+	}
+	for len(repoCache) >= repoSnapshotMaxSize {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range repoCache {
+			if oldestKey == "" || v.expiresAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(repoCache, oldestKey)
+	}
 }
 
 // FetchRepoSnapshot fetches repository metadata and SKILL.md paths in parallel
 // and caches successful results in memory for 5 minutes.
 func FetchRepoSnapshot(ctx context.Context, repo github.Repo) (RepoSnapshot, error) {
+	return fetchRepoSnapshot(ctx, repo, true)
+}
+
+// FetchRepoSnapshotSequential fetches repository metadata before the file tree
+// so nonexistent repositories spend only 1 GitHub API call instead of 2.
+func FetchRepoSnapshotSequential(ctx context.Context, repo github.Repo) (RepoSnapshot, error) {
+	return fetchRepoSnapshot(ctx, repo, false)
+}
+
+func fetchRepoSnapshot(ctx context.Context, repo github.Repo, parallel bool) (RepoSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return RepoSnapshot{}, err
 	}
 	key := repoCacheKey(repo)
+	baseKey := baseCacheKey()
 	now := time.Now()
 
 	repoCacheMu.Lock()
 	if cached, ok := repoCache[key]; ok && now.Before(cached.expiresAt) {
-		snap := RepoSnapshot{
-			Meta:  cached.snap.Meta,
-			Files: slices.Clone(cached.snap.Files),
-		}
+		snap, err := cloneRepoSnapshot(cached.snap), cached.err
 		repoCacheMu.Unlock()
-		return snap, nil
+		return snap, err
+	}
+	if until, ok := rateLimitUntil[baseKey]; ok && now.Before(until) {
+		repoCacheMu.Unlock()
+		return RepoSnapshot{}, github.ErrRateLimited
 	}
 	if call, ok := repoInFlight[key]; ok {
+		call.waiters++
 		repoCacheMu.Unlock()
-		select {
-		case <-call.done:
-			if call.err != nil {
-				return RepoSnapshot{}, call.err
-			}
-			return RepoSnapshot{
-				Meta:    call.snap.Meta,
-				Files:   slices.Clone(call.snap.Files),
-				TreeErr: call.snap.TreeErr,
-			}, nil
-		case <-ctx.Done():
-			return RepoSnapshot{}, ctx.Err()
-		}
+		return waitRepoSnapshotCall(ctx, key, call)
 	}
-	call := &repoSnapshotCall{done: make(chan struct{})}
+	fetchCtx, cancel := context.WithTimeout(context.Background(), repoSnapshotTimeout)
+	call := &repoSnapshotCall{
+		done:    make(chan struct{}),
+		cancel:  cancel,
+		waiters: 1,
+	}
 	repoInFlight[key] = call
 	repoCacheMu.Unlock()
 
 	go func() {
-		fetchCtx, cancel := context.WithTimeout(context.Background(), repoSnapshotTimeout)
 		defer cancel()
 
 		var (
@@ -195,26 +243,35 @@ func FetchRepoSnapshot(ctx context.Context, repo github.Repo) (RepoSnapshot, err
 			metaErr error
 			files   []string
 			treeErr error
-			wg      sync.WaitGroup
 		)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
+		if parallel {
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				meta, metaErr = github.FetchRepoMeta(fetchCtx, repo)
+			}()
+			go func() {
+				defer wg.Done()
+				files, _, treeErr = github.FindSkillFiles(fetchCtx, repo, "HEAD")
+			}()
+			wg.Wait()
+		} else {
 			meta, metaErr = github.FetchRepoMeta(fetchCtx, repo)
-		}()
-		go func() {
-			defer wg.Done()
-			files, _, treeErr = github.FindSkillFiles(fetchCtx, repo, "HEAD")
-		}()
-		wg.Wait()
+			if metaErr == nil {
+				canonical := github.Repo{Owner: meta.Owner, Name: meta.Name}
+				ref := cmp.Or(meta.DefaultBranch, "HEAD")
+				files, _, treeErr = github.FindSkillFiles(fetchCtx, canonical, ref)
+			}
+		}
 
 		if metaErr != nil {
 			call.err = metaErr
 		} else {
 			canonical := github.Repo{Owner: meta.Owner, Name: meta.Name}
-			// Fall back to the explicit default branch if HEAD fails (for example,
-			// on servers or repos where only the branch ref is served).
-			if treeErr != nil && !errors.Is(treeErr, github.ErrRateLimited) && meta.DefaultBranch != "" && meta.DefaultBranch != "HEAD" {
+			// Fall back to the explicit default branch only when HEAD itself is
+			// missing (HTTP 404), never on timeouts, rate limits, or server errors.
+			if parallel && errors.Is(treeErr, github.ErrNotFound) && meta.DefaultBranch != "" && meta.DefaultBranch != "HEAD" {
 				files, _, treeErr = github.FindSkillFiles(fetchCtx, canonical, meta.DefaultBranch)
 			}
 			var filtered []string
@@ -228,37 +285,56 @@ func FetchRepoSnapshot(ctx context.Context, repo github.Repo) (RepoSnapshot, err
 			}
 		}
 
+		doneAt := time.Now()
 		repoCacheMu.Lock()
 		delete(repoInFlight, key)
-		if call.err == nil && call.snap.TreeErr == nil {
-			if len(repoCache) >= repoSnapshotMaxSize {
-				clear(repoCache)
-			}
+		if errors.Is(call.err, github.ErrRateLimited) || errors.Is(call.snap.TreeErr, github.ErrRateLimited) {
+			rateLimitUntil[baseKey] = doneAt.Add(repoRateLimitTTL)
+		} else if call.err == nil && call.snap.TreeErr == nil {
+			evictRepoCacheLocked(doneAt)
 			entry := cachedRepoSnapshot{
 				snap:      call.snap,
-				expiresAt: time.Now().Add(repoSnapshotTTL),
+				expiresAt: doneAt.Add(repoSnapshotTTL),
 			}
 			repoCache[key] = entry
 			canonKey := repoCacheKey(github.Repo{Owner: call.snap.Meta.Owner, Name: call.snap.Meta.Name})
 			if canonKey != key {
 				repoCache[canonKey] = entry
 			}
+		} else if errors.Is(call.err, github.ErrNotFound) {
+			evictRepoCacheLocked(doneAt)
+			repoCache[key] = cachedRepoSnapshot{
+				err:       call.err,
+				expiresAt: doneAt.Add(repoNegativeTTL),
+			}
+		} else if call.err == nil && call.snap.TreeErr != nil && !errors.Is(call.snap.TreeErr, context.Canceled) && !errors.Is(call.snap.TreeErr, context.DeadlineExceeded) {
+			evictRepoCacheLocked(doneAt)
+			repoCache[key] = cachedRepoSnapshot{
+				snap:      call.snap,
+				expiresAt: doneAt.Add(repoNegativeTTL),
+			}
 		}
 		repoCacheMu.Unlock()
 		close(call.done)
 	}()
 
+	return waitRepoSnapshotCall(ctx, key, call)
+}
+
+func waitRepoSnapshotCall(ctx context.Context, key string, call *repoSnapshotCall) (RepoSnapshot, error) {
 	select {
 	case <-call.done:
 		if call.err != nil {
 			return RepoSnapshot{}, call.err
 		}
-		return RepoSnapshot{
-			Meta:    call.snap.Meta,
-			Files:   slices.Clone(call.snap.Files),
-			TreeErr: call.snap.TreeErr,
-		}, nil
+		return cloneRepoSnapshot(call.snap), nil
 	case <-ctx.Done():
+		repoCacheMu.Lock()
+		call.waiters--
+		if call.waiters <= 0 && repoInFlight[key] == call {
+			call.cancel()
+		}
+		repoCacheMu.Unlock()
 		return RepoSnapshot{}, ctx.Err()
 	}
 }
@@ -345,6 +421,53 @@ type Detail struct {
 	License     string
 	Categories  []string
 	Depends     []string
+	Partial     bool
+}
+
+// LookupCachedRepo enriches skillID using only an already-cached RepoSnapshot
+// and a single folder-name match on raw.githubusercontent.com. It makes zero
+// GitHub API calls and skips multi-file frontmatter scans.
+func LookupCachedRepo(ctx context.Context, source, skillID string) (Detail, bool) {
+	repo, ok := github.Parse(source)
+	if !ok {
+		return Detail{}, false
+	}
+	key := repoCacheKey(repo)
+	repoCacheMu.Lock()
+	cached, exists := repoCache[key]
+	repoCacheMu.Unlock()
+	if !exists || cached.err != nil || cached.snap.TreeErr != nil || !time.Now().Before(cached.expiresAt) {
+		return Detail{}, false
+	}
+	snap := cloneRepoSnapshot(cached.snap)
+	meta := snap.Meta
+	canonical := github.Repo{Owner: meta.Owner, Name: meta.Name}
+	want := strings.ToLower(strings.TrimSpace(skillID))
+	if want == "" || len(snap.Files) == 0 {
+		return Detail{}, false
+	}
+	matched := matchByBase(snap.Files, canonical.Name, want)
+	if matched == "" {
+		return Detail{}, false
+	}
+	rawMD, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched)
+	if err != nil {
+		return Detail{}, false
+	}
+	fmName, fmDesc := skills.ParseFrontmatter(rawMD)
+	detail := Detail{
+		Name:        cmp.Or(fmName, strings.TrimSpace(skillID), canonical.Name),
+		Repo:        canonical.String(),
+		Path:        path.Dir(matched),
+		GitHubURL:   canonical.Tree(meta.DefaultBranch, path.Dir(matched)),
+		Description: cmp.Or(catalog.CleanDescription(fmDesc), catalog.CleanDescription(meta.Description)),
+		Stars:       meta.Stars,
+		License:     meta.License,
+	}
+	siblings := siblingNamesFromPaths(snap.Files, canonical.Name, matched)
+	detail.Depends = skills.ResolveSkillDeps(detail.Name, rawMD, siblings)
+	detail.Categories = catalog.Classify(detail.Name, detail.Description, detail.Repo, meta.Topics)
+	return detail, true
 }
 
 // Lookup fetches GitHub metadata and, when present, the matching SKILL.md
@@ -371,8 +494,11 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 		specPath = "skills/" + trimmedID + "/SKILL.md"
 		var specCtx context.Context
 		specCtx, specCancel = context.WithCancel(ctx)
-		defer specCancel()
 		specDone = make(chan struct{})
+		defer func() {
+			specCancel()
+			<-specDone
+		}()
 		go func() {
 			defer close(specDone)
 			specRaw, specErr = github.FetchRawFile(specCtx, repo, "HEAD", specPath)
@@ -393,6 +519,7 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 		Description: catalog.CleanDescription(meta.Description),
 		Stars:       meta.Stars,
 		License:     meta.License,
+		Partial:     snap.TreeErr != nil,
 	}
 
 	if snap.TreeErr == nil && len(snap.Files) > 0 {

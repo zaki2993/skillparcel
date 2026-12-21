@@ -732,7 +732,7 @@ func TestDiscoverPrefetchSameRepoSiblings(t *testing.T) {
 	}
 	m.rebuildDiscoverItems()
 
-	// Lookup item 0 ("one") -> caches repo snapshot -> returns sibling prefetch cmd.
+	// Lookup item 0 ("one") -> caches repo snapshot -> returns per-item sibling prefetch cmds.
 	cmd := m.maybeLookupFocusedNow()
 	if cmd == nil {
 		t.Fatal("expected lookup cmd for item 0")
@@ -742,7 +742,16 @@ func TestDiscoverPrefetchSameRepoSiblings(t *testing.T) {
 	if prefetchCmd == nil {
 		t.Fatal("expected sibling prefetch cmd after repo snapshot cached")
 	}
-	m, _ = updateModel(m, prefetchCmd())
+	rawPrefetch := prefetchCmd()
+	if batch, ok := rawPrefetch.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c != nil {
+				m, _ = updateModel(m, c())
+			}
+		}
+	} else {
+		m, _ = updateModel(m, rawPrefetch)
+	}
 
 	for i, wantDesc := range []string{"Skill one.", "Skill two.", "Skill three."} {
 		if !m.discoverItems[i].Enriched || m.discoverItems[i].Description != wantDesc || m.discoverItems[i].Stars != 888 {
@@ -754,6 +763,58 @@ func TestDiscoverPrefetchSameRepoSiblings(t *testing.T) {
 	}
 	if rawCalls.Load() != 3 {
 		t.Fatalf("expected 3 raw fetches total (one per skill), got %d", rawCalls.Load())
+	}
+}
+
+func TestDiscoverDiskCacheSafety(t *testing.T) {
+	// Symlink cache file must be ignored.
+	symDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "real.json")
+	now := time.Now()
+	validJSON := `{"version":2,"registry_base_url":"https://skills.sh","github_base_url":"https://api.github.com","searches":{"go":{"results":[{"source":"a/b","skillId":"s","name":"s","installs":1}],"saved_at":"` + now.Format(time.RFC3339) + `"}}}`
+	if err := os.WriteFile(target, []byte(validJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(symDir, discoverDiskCacheFile)); err != nil {
+		t.Fatal(err)
+	}
+	mSym := NewModel(Options{InitialTab: TabDiscover, Catalog: &catalog.Catalog{}, CacheDir: symDir})
+	if len(mSym.searchCache) != 0 {
+		t.Fatalf("expected symlinked disk cache to be ignored, got %+v", mSym.searchCache)
+	}
+
+	// Future timestamps and expired entries must be rejected; valid fresh entries load.
+	tsDir := t.TempDir()
+	future := now.Add(2 * time.Hour).Format(time.RFC3339)
+	expired := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	fresh := now.Add(-1 * time.Minute).Format(time.RFC3339)
+	tsJSON := `{"version":2,"registry_base_url":"https://skills.sh","github_base_url":"https://api.github.com","searches":{` +
+		`"future":{"results":[{"source":"a/b","skillId":"f","name":"f","installs":1}],"saved_at":"` + future + `"},` +
+		`"expired":{"results":[{"source":"a/b","skillId":"e","name":"e","installs":1}],"saved_at":"` + expired + `"},` +
+		`"fresh":{"results":[{"source":"a/b","skillId":"ok","name":"ok","installs":1}],"saved_at":"` + fresh + `"}` +
+		`}}`
+	if err := os.WriteFile(filepath.Join(tsDir, discoverDiskCacheFile), []byte(tsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mTS := NewModel(Options{InitialTab: TabDiscover, Catalog: &catalog.Catalog{}, CacheDir: tsDir})
+	if _, ok := mTS.searchCache["future"]; ok {
+		t.Error("future SavedAt entry should not load")
+	}
+	if _, ok := mTS.searchCache["expired"]; ok {
+		t.Error("expired entry should not load")
+	}
+	if _, ok := mTS.searchCache["fresh"]; !ok {
+		t.Error("fresh entry should load")
+	}
+
+	// Corrupt JSON must be ignored without panicking.
+	badDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badDir, discoverDiskCacheFile), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mBad := NewModel(Options{InitialTab: TabDiscover, Catalog: &catalog.Catalog{}, CacheDir: badDir})
+	if len(mBad.searchCache) != 0 {
+		t.Fatalf("expected corrupt cache ignored, got %+v", mBad.searchCache)
 	}
 }
 

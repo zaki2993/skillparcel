@@ -393,3 +393,81 @@ func TestLookupSpeculativeRawFetchInParallel(t *testing.T) {
 		t.Fatalf("headRawCalls=%d branchRawCalls=%d, want 1 and 0", headRawCalls.Load(), branchRawCalls.Load())
 	}
 }
+
+func TestFetchRepoSnapshotCancelNegativeCacheAndNoRetryOn500(t *testing.T) {
+	var missingCalls, err500TreeCalls atomic.Int32
+	canceledSeen := make(chan struct{}, 1)
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/slow", "/repos/acme/slow/git/trees/HEAD":
+			select {
+			case <-r.Context().Done():
+				select {
+				case canceledSeen <- struct{}{}:
+				default:
+				}
+			case <-time.After(3 * time.Second):
+			}
+			w.WriteHeader(http.StatusRequestTimeout)
+		case "/repos/acme/gone":
+			missingCalls.Add(1)
+			http.NotFound(w, r)
+		case "/repos/acme/gone/git/trees/HEAD":
+			http.NotFound(w, r)
+		case "/repos/acme/broken-tree":
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"broken-tree","default_branch":"main","stargazers_count":5,"description":"Broken tree"}`))
+		case "/repos/acme/broken-tree/git/trees/HEAD", "/repos/acme/broken-tree/git/trees/main":
+			err500TreeCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	oldBase := github.BaseURL
+	github.BaseURL = ghSrv.URL
+	t.Cleanup(func() { github.BaseURL = oldBase })
+
+	// Canceling the sole waiter cancels the in-flight snapshot HTTP requests.
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := FetchRepoSnapshot(ctx, github.Repo{Owner: "acme", Name: "slow"}); err == nil {
+		t.Fatal("expected canceled snapshot error")
+	}
+	select {
+	case <-canceledSeen:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected server request context to cancel when sole waiter canceled")
+	}
+
+	// Sequential 404 is negative-cached so a second lookup spends 0 API calls.
+	if _, err := FetchRepoSnapshotSequential(context.Background(), github.Repo{Owner: "acme", Name: "gone"}); err == nil {
+		t.Fatal("expected 404 error")
+	}
+	if _, err := FetchRepoSnapshotSequential(context.Background(), github.Repo{Owner: "acme", Name: "gone"}); err == nil {
+		t.Fatal("expected cached 404 error")
+	}
+	if missingCalls.Load() != 1 {
+		t.Fatalf("expected 1 API call for negative-cached 404, got %d", missingCalls.Load())
+	}
+
+	// Non-404 tree error (500) must NOT retry default_branch and must mark Detail.Partial.
+	d, err := Lookup(context.Background(), "acme/broken-tree", "foo")
+	if err != nil {
+		t.Fatalf("unexpected Lookup error on tree 500: %v", err)
+	}
+	if !d.Partial {
+		t.Errorf("expected Partial=true when tree fetch failed: %+v", d)
+	}
+	if err500TreeCalls.Load() != 1 {
+		t.Fatalf("expected 1 tree call (no retry on 500), got %d", err500TreeCalls.Load())
+	}
+	if _, ok := LookupCachedRepo(context.Background(), "acme/broken-tree", "foo"); ok {
+		t.Fatal("LookupCachedRepo must return false when cached snapshot has TreeErr")
+	}
+	if _, ok := LookupCachedRepo(context.Background(), "acme/never-seen", "foo"); ok {
+		t.Fatal("LookupCachedRepo must return false for uncached repo")
+	}
+}

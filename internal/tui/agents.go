@@ -58,6 +58,9 @@ func (m *Model) setStatus(text string, tone statusTone) {
 }
 
 func (m Model) switchTab(target Tab) (tea.Model, tea.Cmd) {
+	if m.tab == TabDiscover && target != TabDiscover {
+		m.cancelDiscoverPrefetch()
+	}
 	leavingAgentsDirty := m.tab == TabAgents && target != TabAgents && m.agentsDirty()
 	m.tab = target
 	if target == TabAgents {
