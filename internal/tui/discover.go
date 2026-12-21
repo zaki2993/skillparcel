@@ -29,13 +29,18 @@ import (
 
 const (
 	// DefaultSearchDebounce is the default delay before firing live skills.sh
-	// or direct GitHub repository lookups after typing in Discover.
-	DefaultSearchDebounce = 250 * time.Millisecond
+	// lookups after typing in Discover. Direct owner/repo lookups use at least
+	// repoBrowseMinDebounce to protect GitHub API quota while typing.
+	DefaultSearchDebounce = 80 * time.Millisecond
+	repoBrowseMinDebounce = 250 * time.Millisecond
 
 	discoverSearchTimeout = 15 * time.Second
 	discoverSearchLimit   = 20
 	maxRepoBrowseSkills   = 50
-	repoBrowseBatchSize   = 6
+	repoBrowseWorkers     = 16
+	siblingPrefetchMax    = 6
+	maxSearchCacheEntries = 64
+	maxRepoCacheEntries   = 32
 )
 
 var discoverCategories = append([]string{"All"}, catalog.Categories...)
@@ -90,10 +95,14 @@ type discoverLookupTickMsg struct {
 }
 
 type discoverLookupResultMsg struct {
-	key    string
-	detail registry.Detail
-	err    error
+	key      string
+	source   string
+	detail   registry.Detail
+	err      error
+	prefetch bool
 }
+
+type discoverWarmUpDoneMsg struct{}
 
 func newSearchInput(catalogCount int, isDark bool) textinput.Model {
 	in := textinput.New()
@@ -186,22 +195,16 @@ func applyLookupDetail(item *DiscoverItem, d registry.Detail) {
 }
 
 func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, error) {
-	meta, err := github.FetchRepoMeta(ctx, repo)
+	snap, err := registry.FetchRepoSnapshotSequential(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
+	if snap.TreeErr != nil {
+		return nil, snap.TreeErr
+	}
+	meta := snap.Meta
 	canonical := github.Repo{Owner: meta.Owner, Name: meta.Name}
-	files, _, err := github.FindSkillFiles(ctx, canonical, meta.DefaultBranch)
-	if err != nil {
-		return nil, err
-	}
-
-	filtered := make([]string, 0, len(files))
-	for _, f := range files {
-		if !catalog.IgnoredSkillPath(f) {
-			filtered = append(filtered, f)
-		}
-	}
+	filtered := snap.Files
 	if len(filtered) == 0 {
 		return nil, nil
 	}
@@ -215,19 +218,23 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 	raws := make([][]byte, len(filtered))
 	bases := make([]string, len(filtered))
 
-	for start := 0; start < len(filtered); start += repoBrowseBatchSize {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		end := min(start+repoBrowseBatchSize, len(filtered))
-		batch := filtered[start:end]
-		var wg sync.WaitGroup
-		for i, f := range batch {
-			idx := start + i
-			filePath := f
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+	workers := min(repoBrowseWorkers, len(filtered))
+	jobs := make(chan int, len(filtered))
+	for i := range filtered {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				filePath := filtered[idx]
 				dir := path.Dir(filePath)
 				fallbackName := path.Base(dir)
 				if dir == "." {
@@ -261,9 +268,12 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 					Origin:      "github",
 					Enriched:    true,
 				}
-			}()
-		}
-		wg.Wait()
+			}
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	// Extract sibling dependencies from already-fetched SKILL.md bodies with zero extra requests.
@@ -314,26 +324,42 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq != m.discoverSearchSeq {
 			return m, nil
 		}
+		m.discoverSearchPending = nil
 		if msg.repoMode {
-			return m, m.runRepoBrowse(msg.seq, msg.repo, msg.query, msg.explicitURL)
+			cmd := m.runRepoBrowse(msg.seq, msg.repo, msg.query, msg.explicitURL)
+			return m, cmd
 		}
-		return m, m.runLiveSearch(msg.seq, msg.query)
+		cmd := m.runLiveSearch(msg.seq, msg.query)
+		return m, cmd
 
 	case discoverSearchResultMsg:
 		if msg.seq != m.discoverSearchSeq {
 			return m, nil
 		}
 		m.discoverSearching = false
+		m.discoverSearchCancel = nil
 		fallbackRepo, fallbackErr := m.discoverFallbackRepo, m.discoverFallbackErr
 		m.discoverFallbackRepo = ""
 		m.discoverFallbackErr = ""
 		if msg.err != nil {
 			m.discoverSearchErr = sanitizeOneLine(msg.err.Error())
+			m.discoverLiveRaw = nil
+			m.rebuildDiscoverItemsKeepCursor()
 			m.setDiscoverStatus(fmt.Sprintf("Live search failed: %s", m.discoverSearchErr), statusToneWarn)
 			return m, nil
 		}
 		m.discoverSearchErr = ""
 		m.discoverLiveRaw = msg.results
+		m.addToLivePool(msg.results)
+		if m.searchCache != nil {
+			evictOldestCache(m.searchCache, m.searchCacheAt, searchCacheTTL, maxSearchCacheEntries)
+			cacheKey := strings.ToLower(strings.TrimSpace(msg.query))
+			m.searchCache[cacheKey] = slices.Clone(msg.results)
+			if m.searchCacheAt != nil {
+				m.searchCacheAt[cacheKey] = time.Now()
+			}
+			m.saveDiscoverDiskCache()
+		}
 		m.rebuildDiscoverItemsKeepCursor()
 		if fallbackErr != "" && len(m.discoverItems) == 0 {
 			m.discoverSearchErr = fallbackErr
@@ -341,13 +367,21 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.clearDiscoverStatus()
 		}
-		cmd := m.maybeLookupFocused()
+		// Keep a short debounce while the user is still typing in the search box
+		// so rapid typing does not fire unnecessary GitHub lookups.
+		var cmd tea.Cmd
+		if m.searchFocused {
+			cmd = m.maybeLookupFocused()
+		} else {
+			cmd = m.maybeLookupFocusedNow()
+		}
 		return m, cmd
 
 	case discoverRepoResultMsg:
 		if msg.seq != m.discoverSearchSeq {
 			return m, nil
 		}
+		m.discoverSearchCancel = nil
 		if msg.err != nil {
 			// Short slash text like "ui/ux" or "ci/cd" may not be a GitHub repo.
 			// Fall back to live search only on 404, unless the user pasted an explicit GitHub URL.
@@ -360,7 +394,8 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.discoverFallbackErr = sanitizeOneLine(msg.err.Error())
 				m.discoverSearching = true
 				m.rebuildDiscoverItemsKeepCursor()
-				return m, m.runLiveSearch(msg.seq, msg.rawQuery)
+				cmd := m.runLiveSearch(msg.seq, msg.rawQuery)
+				return m, cmd
 			}
 			m.discoverSearching = false
 			m.discoverSearchErr = sanitizeOneLine(msg.err.Error())
@@ -374,15 +409,23 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discoverFallbackRepo = ""
 		m.discoverFallbackErr = ""
 		m.discoverRepoItems = msg.items
-		if len(msg.items) == 0 {
-			m.setDiscoverStatus(fmt.Sprintf("No SKILL.md files found in %s.", msg.repo), statusToneWarn)
-		} else if len(msg.items) == maxRepoBrowseSkills {
-			m.setDiscoverStatus(fmt.Sprintf("Showing first %d skills from %s.", maxRepoBrowseSkills, msg.repo), statusToneMuted)
-		} else {
-			m.clearDiscoverStatus()
+		if m.repoBrowseCache != nil {
+			evictOldestCache(m.repoBrowseCache, m.repoBrowseCacheAt, repoBrowseCacheTTL, maxRepoCacheEntries)
+			repoKeyStr := strings.ToLower(msg.repo)
+			m.repoBrowseCache[repoKeyStr] = slices.Clone(msg.items)
+			if m.repoBrowseCacheAt != nil {
+				m.repoBrowseCacheAt[repoKeyStr] = time.Now()
+			}
+			m.saveDiscoverDiskCache()
 		}
+		m.applyRepoBrowseStatus(msg.repo, msg.items)
 		m.rebuildDiscoverItemsKeepCursor()
-		cmd := m.maybeLookupFocused()
+		var cmd tea.Cmd
+		if m.searchFocused {
+			cmd = m.maybeLookupFocused()
+		} else {
+			cmd = m.maybeLookupFocusedNow()
+		}
 		return m, cmd
 
 	case discoverLookupTickMsg:
@@ -392,23 +435,43 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.tab != TabDiscover || m.focusedDiscoverKey() != msg.key {
 			return m, nil
 		}
-		return m, m.runLookup(msg.key)
+		cmd := m.runLookup(msg.key)
+		return m, cmd
 
 	case discoverLookupResultMsg:
 		delete(m.lookupInFlight, msg.key)
 		if msg.err != nil {
+			if msg.prefetch {
+				if m.tab == TabDiscover && m.focusedDiscoverKey() == msg.key {
+					cmd := m.maybeLookupFocusedNow()
+					return m, cmd
+				}
+				return m, nil
+			}
 			if m.focusedDiscoverKey() == msg.key {
 				m.lookupFailed[msg.key] = sanitizeOneLine(msg.err.Error())
 			}
 			return m, nil
 		}
 		delete(m.lookupFailed, msg.key)
-		m.lookupCache[msg.key] = msg.detail
+		if !msg.detail.Partial {
+			m.storeLookupCache(msg.key, msg.detail)
+		}
 		for i := range m.discoverItems {
 			if m.discoverItems[i].Key == msg.key {
 				applyLookupDetail(&m.discoverItems[i], msg.detail)
 			}
 		}
+		if !msg.detail.Partial && (!msg.prefetch || len(m.lookupInFlight) == 0) {
+			m.saveDiscoverDiskCache()
+		}
+		if m.tab != TabDiscover || msg.prefetch || msg.detail.Partial {
+			return m, nil
+		}
+		prefetchCmd := m.prefetchSameRepoSiblings(msg.source, msg.detail.Repo)
+		return m, prefetchCmd
+
+	case discoverWarmUpDoneMsg:
 		return m, nil
 	}
 	return m, nil
@@ -418,8 +481,16 @@ func (m Model) updateDiscoverSearch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if km, ok := msg.(tea.KeyPressMsg); ok {
 		switch {
 		case key.Matches(km, m.keys.ForceQ):
+			m.cancelDiscoverSearch()
+			m.cancelDiscoverPrefetch()
 			return m, tea.Quit
-		case km.Code == tea.KeyEnter, km.Code == tea.KeyEsc, km.Code == tea.KeyDown:
+		case km.Code == tea.KeyEnter, km.Code == tea.KeyDown:
+			m.searchFocused = false
+			m.searchInput.Blur()
+			flushCmd := m.flushPendingDiscoverSearch()
+			lookupCmd := m.maybeLookupFocusedNow()
+			return m, tea.Batch(flushCmd, lookupCmd)
+		case km.Code == tea.KeyEsc:
 			m.searchFocused = false
 			m.searchInput.Blur()
 			cmd := m.maybeLookupFocused()
@@ -441,7 +512,9 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Search):
 		m.searchFocused = true
-		return m, m.searchInput.Focus()
+		focusCmd := m.searchInput.Focus()
+		warmCmd := m.maybeWarmUp()
+		return m, tea.Batch(focusCmd, warmCmd)
 	case key.Matches(msg, m.keys.Cancel):
 		if strings.TrimSpace(m.searchInput.Value()) != "" {
 			m.searchInput.SetValue("")
@@ -565,8 +638,283 @@ func (m *Model) clearDiscoverStatus() {
 	}
 }
 
+func (m *Model) applyRepoBrowseStatus(repo string, items []DiscoverItem) {
+	if len(items) == 0 {
+		m.setDiscoverStatus(fmt.Sprintf("No SKILL.md files found in %s.", repo), statusToneWarn)
+	} else if len(items) == maxRepoBrowseSkills {
+		m.setDiscoverStatus(fmt.Sprintf("Showing first %d skills from %s.", maxRepoBrowseSkills, repo), statusToneMuted)
+	} else {
+		m.clearDiscoverStatus()
+	}
+}
+
+func (m *Model) cancelDiscoverSearch() {
+	if m.discoverSearchCancel != nil {
+		m.discoverSearchCancel()
+		m.discoverSearchCancel = nil
+	}
+	m.discoverSearchPending = nil
+}
+
+func (m *Model) cancelDiscoverPrefetch() {
+	if m.discoverPrefetchCancel != nil {
+		m.discoverPrefetchCancel()
+		m.discoverPrefetchCancel = nil
+	}
+}
+
+func (m *Model) flushPendingDiscoverSearch() tea.Cmd {
+	pending := m.discoverSearchPending
+	if pending == nil {
+		return nil
+	}
+	m.discoverSearchPending = nil
+	m.discoverSearchSeq++
+	seq := m.discoverSearchSeq
+	if pending.repoMode {
+		return m.runRepoBrowse(seq, pending.repo, pending.query, pending.explicitURL)
+	}
+	return m.runLiveSearch(seq, pending.query)
+}
+
+func (m *Model) maybeWarmUp() tea.Cmd {
+	if m.warmedUp || !m.useLiveDefaults {
+		return nil
+	}
+	m.warmedUp = true
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		registry.WarmUp(ctx)
+		return discoverWarmUpDoneMsg{}
+	}
+}
+
+func evictOldestCache[V any](entries map[string]V, timestamps map[string]time.Time, ttl time.Duration, maxEntries int) {
+	now := time.Now()
+	for k := range entries {
+		if at := timestamps[k]; !at.IsZero() && !isFreshTimestamp(now, at, ttl) {
+			delete(entries, k)
+			delete(timestamps, k)
+		}
+	}
+	for len(entries) >= maxEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k := range entries {
+			at := timestamps[k]
+			if oldestKey == "" || at.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = at
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(entries, oldestKey)
+		delete(timestamps, oldestKey)
+	}
+}
+
+func (m *Model) addToLivePool(results []registry.Result) {
+	if m.discoverLivePool == nil || len(results) == 0 {
+		return
+	}
+	for _, r := range results {
+		source := sanitizeOneLine(r.Source)
+		name := sanitizeOneLine(r.Name)
+		skillID := sanitizeOneLine(r.SkillID)
+		if source == "" || (name == "" && skillID == "") {
+			continue
+		}
+		k := liveKey(source, cmp.Or(skillID, name))
+		if existing, ok := m.discoverLivePool[k]; !ok {
+			if len(m.discoverLivePool) >= maxLivePoolSize {
+				var minKey string
+				minInstalls := 0
+				for pk, pv := range m.discoverLivePool {
+					if minKey == "" || pv.Installs < minInstalls {
+						minKey = pk
+						minInstalls = pv.Installs
+					}
+				}
+				if minKey != "" {
+					delete(m.discoverLivePool, minKey)
+				}
+			}
+			m.discoverLivePool[k] = r
+		} else if r.Installs > existing.Installs {
+			m.discoverLivePool[k] = r
+		}
+	}
+}
+
+func filterLivePool(pool map[string]registry.Result, query string, limit int) []registry.Result {
+	if len(pool) == 0 {
+		return nil
+	}
+	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+	if len(tokens) == 0 {
+		return nil
+	}
+	var out []registry.Result
+	for _, r := range pool {
+		haystack := strings.ToLower(r.Name + " " + r.SkillID + " " + r.Source)
+		matched := true
+		for _, tok := range tokens {
+			if !strings.Contains(haystack, tok) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.SortFunc(out, func(a, b registry.Result) int {
+		if n := cmp.Compare(b.Installs, a.Installs); n != 0 {
+			return n
+		}
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func (m *Model) cachedSearch(q string) ([]registry.Result, bool) {
+	if m.searchCache == nil {
+		return nil, false
+	}
+	key := strings.ToLower(strings.TrimSpace(q))
+	results, ok := m.searchCache[key]
+	if !ok {
+		return nil, false
+	}
+	if at := m.searchCacheAt[key]; !at.IsZero() && !isFreshTimestamp(time.Now(), at, searchCacheTTL) {
+		delete(m.searchCache, key)
+		delete(m.searchCacheAt, key)
+		return nil, false
+	}
+	return results, true
+}
+
+func (m *Model) cachedRepoBrowse(repo string) ([]DiscoverItem, bool) {
+	if m.repoBrowseCache == nil {
+		return nil, false
+	}
+	key := strings.ToLower(strings.TrimSpace(repo))
+	items, ok := m.repoBrowseCache[key]
+	if !ok {
+		return nil, false
+	}
+	if at := m.repoBrowseCacheAt[key]; !at.IsZero() && !isFreshTimestamp(time.Now(), at, repoBrowseCacheTTL) {
+		delete(m.repoBrowseCache, key)
+		delete(m.repoBrowseCacheAt, key)
+		return nil, false
+	}
+	return items, true
+}
+
+func (m *Model) cachedLookup(key string) (registry.Detail, bool) {
+	if m.lookupCache == nil {
+		return registry.Detail{}, false
+	}
+	detail, ok := m.lookupCache[key]
+	if !ok {
+		return registry.Detail{}, false
+	}
+	if at := m.lookupCacheAt[key]; !at.IsZero() && !isFreshTimestamp(time.Now(), at, lookupCacheTTL) {
+		delete(m.lookupCache, key)
+		delete(m.lookupCacheAt, key)
+		return registry.Detail{}, false
+	}
+	return detail, true
+}
+
+func (m *Model) storeLookupCache(key string, detail registry.Detail) {
+	if m.lookupCache == nil {
+		return
+	}
+	evictOldestCache(m.lookupCache, m.lookupCacheAt, lookupCacheTTL, maxLookupCacheSize)
+	m.lookupCache[key] = detail
+	if m.lookupCacheAt != nil {
+		m.lookupCacheAt[key] = time.Now()
+	}
+}
+
+// prefetchSameRepoSiblings enriches other visible live items from the same
+// repository over raw.githubusercontent.com using only the cached RepoSnapshot
+// (zero GitHub API calls, no frontmatter scans), emitting each item as soon as
+// it finishes.
+func (m *Model) prefetchSameRepoSiblings(origRepo, canonRepo string) tea.Cmd {
+	if m.lookupFn == nil {
+		return nil
+	}
+	cacheRepo := canonRepo
+	if !registry.HasCachedRepoSnapshot(cacheRepo) {
+		cacheRepo = origRepo
+	}
+	if strings.TrimSpace(cacheRepo) == "" || !registry.HasCachedRepoSnapshot(cacheRepo) {
+		return nil
+	}
+	type target struct {
+		key     string
+		source  string
+		skillID string
+	}
+	var targets []target
+	for _, item := range m.discoverItems {
+		if item.Origin != "live" || item.Enriched {
+			continue
+		}
+		if !strings.EqualFold(item.Repo, origRepo) && !strings.EqualFold(item.Repo, canonRepo) {
+			continue
+		}
+		if _, cached := m.cachedLookup(item.Key); cached {
+			continue
+		}
+		if m.lookupInFlight[item.Key] {
+			continue
+		}
+		if _, failed := m.lookupFailed[item.Key]; failed {
+			continue
+		}
+		m.lookupInFlight[item.Key] = true
+		targets = append(targets, target{key: item.Key, source: item.Repo, skillID: item.SkillID})
+		if len(targets) >= siblingPrefetchMax {
+			break
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	m.cancelDiscoverPrefetch()
+	ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
+	m.discoverPrefetchCancel = cancel
+
+	cmds := make([]tea.Cmd, 0, len(targets))
+	for _, t := range targets {
+		tgt := t
+		cmds = append(cmds, func() tea.Msg {
+			detail, ok := registry.LookupCachedRepo(ctx, cacheRepo, tgt.skillID)
+			if !ok {
+				return discoverLookupResultMsg{key: tgt.key, source: tgt.source, err: errors.New("not prefetched"), prefetch: true}
+			}
+			return discoverLookupResultMsg{key: tgt.key, source: tgt.source, detail: detail, prefetch: true}
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
 func (m *Model) onDiscoverQueryChanged() tea.Cmd {
 	q := strings.TrimSpace(m.searchInput.Value())
+	m.cancelDiscoverSearch()
+	m.cancelDiscoverPrefetch()
 	m.discoverSearchSeq++
 	seq := m.discoverSearchSeq
 	m.discoverLookupSeq++
@@ -581,20 +929,39 @@ func (m *Model) onDiscoverQueryChanged() tea.Cmd {
 	m.discoverRepoQuery = ""
 	m.discoverCursor = 0
 	m.clearDiscoverStatus()
-	m.rebuildDiscoverItems()
-	m.discoverFocusedKey = m.focusedDiscoverKey()
 
 	if repo, ok := github.Parse(q); ok {
 		explicitURL := strings.HasPrefix(q, "https://github.com/")
 		m.discoverRepoMode = true
 		m.discoverRepoQuery = repo.String()
+		if cached, hit := m.cachedRepoBrowse(repo.String()); hit {
+			m.discoverRepoItems = slices.Clone(cached)
+			m.applyRepoBrowseStatus(repo.String(), cached)
+			m.rebuildDiscoverItems()
+			m.discoverFocusedKey = m.focusedDiscoverKey()
+			return m.maybeLookupFocusedNow()
+		}
+		m.rebuildDiscoverItems()
+		m.discoverFocusedKey = m.focusedDiscoverKey()
 		m.discoverSearching = true
 		return m.scheduleRepoBrowse(seq, repo, q, explicitURL)
 	}
 	if utf8.RuneCountInString(q) >= 2 {
+		if cached, hit := m.cachedSearch(q); hit {
+			m.discoverLiveRaw = slices.Clone(cached)
+			m.rebuildDiscoverItems()
+			m.discoverFocusedKey = m.focusedDiscoverKey()
+			return m.maybeLookupFocusedNow()
+		}
+		// Keep matching live skills from earlier searches visible while skills.sh loads.
+		m.discoverLiveRaw = filterLivePool(m.discoverLivePool, q, discoverSearchLimit)
+		m.rebuildDiscoverItems()
+		m.discoverFocusedKey = m.focusedDiscoverKey()
 		m.discoverSearching = true
 		return m.scheduleLiveSearch(seq, q)
 	}
+	m.rebuildDiscoverItems()
+	m.discoverFocusedKey = m.focusedDiscoverKey()
 	return m.maybeLookupFocused()
 }
 
@@ -602,8 +969,10 @@ func (m *Model) scheduleLiveSearch(seq int, query string) tea.Cmd {
 	if m.searchDebounce <= 0 {
 		return m.runLiveSearch(seq, query)
 	}
+	tick := discoverSearchTickMsg{seq: seq, query: query}
+	m.discoverSearchPending = &tick
 	return tea.Tick(m.searchDebounce, func(time.Time) tea.Msg {
-		return discoverSearchTickMsg{seq: seq, query: query}
+		return tick
 	})
 }
 
@@ -611,8 +980,11 @@ func (m *Model) scheduleRepoBrowse(seq int, repo github.Repo, rawQuery string, e
 	if m.searchDebounce <= 0 {
 		return m.runRepoBrowse(seq, repo, rawQuery, explicitURL)
 	}
-	return tea.Tick(m.searchDebounce, func(time.Time) tea.Msg {
-		return discoverSearchTickMsg{seq: seq, query: rawQuery, repoMode: true, repo: repo, explicitURL: explicitURL}
+	tick := discoverSearchTickMsg{seq: seq, query: rawQuery, repoMode: true, repo: repo, explicitURL: explicitURL}
+	m.discoverSearchPending = &tick
+	delay := max(m.searchDebounce, repoBrowseMinDebounce)
+	return tea.Tick(delay, func(time.Time) tea.Msg {
+		return tick
 	})
 }
 
@@ -621,8 +993,10 @@ func (m *Model) runLiveSearch(seq int, query string) tea.Cmd {
 	if fn == nil {
 		return nil
 	}
+	m.cancelDiscoverSearch()
+	ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
+	m.discoverSearchCancel = cancel
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
 		defer cancel()
 		results, err := fn(ctx, query, discoverSearchLimit)
 		return discoverSearchResultMsg{seq: seq, query: query, results: results, err: err}
@@ -634,9 +1008,11 @@ func (m *Model) runRepoBrowse(seq int, repo github.Repo, rawQuery string, explic
 	if fn == nil {
 		return nil
 	}
+	m.cancelDiscoverSearch()
+	ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
+	m.discoverSearchCancel = cancel
 	repoStr := repo.String()
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
 		defer cancel()
 		items, err := fn(ctx, repo)
 		return discoverRepoResultMsg{seq: seq, repo: repoStr, rawQuery: rawQuery, explicitURL: explicitURL, items: items, err: err}
@@ -660,6 +1036,14 @@ func (m *Model) syncDiscoverFocus() {
 }
 
 func (m *Model) maybeLookupFocused() tea.Cmd {
+	return m.maybeLookupFocusedMode(false)
+}
+
+func (m *Model) maybeLookupFocusedNow() tea.Cmd {
+	return m.maybeLookupFocusedMode(true)
+}
+
+func (m *Model) maybeLookupFocusedMode(immediate bool) tea.Cmd {
 	m.syncDiscoverFocus()
 	if m.tab != TabDiscover || len(m.discoverItems) == 0 {
 		return nil
@@ -671,7 +1055,7 @@ func (m *Model) maybeLookupFocused() tea.Cmd {
 	if item.Origin != "live" || item.Enriched {
 		return nil
 	}
-	if detail, ok := m.lookupCache[item.Key]; ok {
+	if detail, ok := m.cachedLookup(item.Key); ok {
 		applyLookupDetail(item, detail)
 		return nil
 	}
@@ -684,13 +1068,14 @@ func (m *Model) maybeLookupFocused() tea.Cmd {
 	if m.lookupFn == nil {
 		return nil
 	}
-	if m.searchDebounce <= 0 {
+	if immediate || m.searchDebounce <= 0 {
 		return m.runLookup(item.Key)
 	}
 	m.discoverLookupSeq++
 	seq := m.discoverLookupSeq
 	keyStr := item.Key
-	return tea.Tick(m.searchDebounce, func(time.Time) tea.Msg {
+	delay := min(m.searchDebounce, 80*time.Millisecond)
+	return tea.Tick(delay, func(time.Time) tea.Msg {
 		return discoverLookupTickMsg{seq: seq, key: keyStr}
 	})
 }
@@ -712,7 +1097,7 @@ func (m *Model) runLookup(keyStr string) tea.Cmd {
 		if m.discoverItems[i].Origin != "live" || m.discoverItems[i].Enriched {
 			return nil
 		}
-		if detail, ok := m.lookupCache[keyStr]; ok {
+		if detail, ok := m.cachedLookup(keyStr); ok {
 			applyLookupDetail(&m.discoverItems[i], detail)
 			return nil
 		}
@@ -729,7 +1114,7 @@ func (m *Model) runLookup(keyStr string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), discoverSearchTimeout)
 		defer cancel()
 		detail, err := fn(ctx, source, skillID)
-		return discoverLookupResultMsg{key: keyStr, detail: detail, err: err}
+		return discoverLookupResultMsg{key: keyStr, source: source, detail: detail, err: err}
 	}
 }
 
@@ -845,7 +1230,7 @@ func (m *Model) rebuildDiscoverItems() {
 				Origin:   "live",
 				Enriched: false,
 			}
-			if detail, ok := m.lookupCache[keyStr]; ok {
+			if detail, ok := m.cachedLookup(keyStr); ok {
 				applyLookupDetail(&item, detail)
 			}
 			items = append(items, item)

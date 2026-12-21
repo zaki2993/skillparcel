@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,7 +39,87 @@ var (
 	maxEntries         = 20000
 )
 
-var client = &http.Client{Timeout: 2 * time.Minute}
+func newHTTPClient(timeout time.Duration) *http.Client {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	if ok {
+		cloned := tr.Clone()
+		cloned.MaxIdleConns = 64
+		cloned.MaxIdleConnsPerHost = 16
+		cloned.IdleConnTimeout = 90 * time.Second
+		cloned.ForceAttemptHTTP2 = true
+		return &http.Client{Timeout: timeout, Transport: cloned}
+	}
+	return &http.Client{Timeout: timeout}
+}
+
+var client = newHTTPClient(2 * time.Minute)
+
+var (
+	warmMu   sync.Mutex
+	lastWarm time.Time
+)
+
+const warmCooldown = 60 * time.Second
+
+// WarmUp pre-dials TLS and HTTP/2 connections to api.github.com (/rate_limit,
+// which uses zero API quota) and raw.githubusercontent.com. It runs only
+// against the default public GitHub hosts and at most once per minute.
+func WarmUp(ctx context.Context) {
+	if BaseURL != "https://api.github.com" || RawBaseURL != "https://raw.githubusercontent.com" {
+		return
+	}
+	warmMu.Lock()
+	if time.Since(lastWarm) < warmCooldown {
+		warmMu.Unlock()
+		return
+	}
+	lastWarm = time.Now()
+	warmMu.Unlock()
+
+	warmClient := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: client.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, BaseURL+"/rate_limit", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("User-Agent", "skillparcel")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := warmClient.Do(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))
+		resp.Body.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, RawBaseURL+"/", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("User-Agent", "skillparcel")
+		resp, err := warmClient.Do(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		resp.Body.Close()
+	}()
+	wg.Wait()
+}
 
 var (
 	ownerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)

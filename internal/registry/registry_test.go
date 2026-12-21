@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zaki2993/skillparcel/internal/github"
 )
@@ -254,5 +256,218 @@ func TestLookupFrontmatterBeyond25(t *testing.T) {
 	}
 	if ignored.Path != "." || ignored.Description != "Ignored only" {
 		t.Errorf("Lookup ignored-only repo = %+v, want repo fallback", ignored)
+	}
+}
+
+func TestLookupParallelAndCachedRepoSnapshot(t *testing.T) {
+	var metaCalls, headTreeCalls atomic.Int32
+	metaArrived := make(chan struct{})
+	treeArrived := make(chan struct{})
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/shared":
+			if metaCalls.Add(1) == 1 {
+				close(metaArrived)
+				select {
+				case <-treeArrived:
+				case <-time.After(2 * time.Second):
+					t.Error("FindSkillFiles(HEAD) did not run in parallel with FetchRepoMeta")
+				}
+			}
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"shared","default_branch":"main","stargazers_count":321,"description":"Shared repo"}`))
+		case "/repos/acme/shared/git/trees/HEAD":
+			if headTreeCalls.Add(1) == 1 {
+				close(treeArrived)
+				select {
+				case <-metaArrived:
+				case <-time.After(2 * time.Second):
+					t.Error("FetchRepoMeta did not run in parallel with FindSkillFiles(HEAD)")
+				}
+			}
+			w.Write([]byte(`{"tree":[
+				{"path":"skills/alpha/SKILL.md","type":"blob"},
+				{"path":"skills/beta/SKILL.md","type":"blob"}
+			]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/acme/shared/main/skills/alpha/SKILL.md":
+			w.Write([]byte("---\nname: alpha\ndescription: Alpha skill.\n---\n"))
+		case "/acme/shared/main/skills/beta/SKILL.md":
+			w.Write([]byte("---\nname: beta\ndescription: Beta skill.\n---\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer rawSrv.Close()
+
+	oldBase, oldRaw := github.BaseURL, github.RawBaseURL
+	github.BaseURL, github.RawBaseURL = ghSrv.URL, rawSrv.URL
+	t.Cleanup(func() {
+		github.BaseURL, github.RawBaseURL = oldBase, oldRaw
+	})
+
+	a, err := Lookup(context.Background(), "acme/shared", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Lookup(context.Background(), "acme/shared", "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Description != "Alpha skill." || b.Description != "Beta skill." || b.Stars != 321 {
+		t.Fatalf("unexpected lookup results: a=%+v b=%+v", a, b)
+	}
+	if metaCalls.Load() != 1 || headTreeCalls.Load() != 1 {
+		t.Fatalf("expected 1 meta and 1 tree call across 2 skills in same repo, got meta=%d tree=%d", metaCalls.Load(), headTreeCalls.Load())
+	}
+	if !HasCachedRepoSnapshot("acme/shared") {
+		t.Fatal("expected HasCachedRepoSnapshot to report true for acme/shared")
+	}
+}
+
+func TestLookupSpeculativeRawFetchInParallel(t *testing.T) {
+	var headRawCalls, branchRawCalls atomic.Int32
+	metaStarted := make(chan struct{})
+	specRawStarted := make(chan struct{})
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/spec":
+			close(metaStarted)
+			select {
+			case <-specRawStarted:
+			case <-time.After(2 * time.Second):
+				t.Error("speculative raw SKILL.md fetch did not run in parallel with FetchRepoMeta")
+			}
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"spec","default_branch":"main","stargazers_count":77,"description":"Spec repo"}`))
+		case "/repos/acme/spec/git/trees/HEAD":
+			w.Write([]byte(`{"tree":[{"path":"skills/fast/SKILL.md","type":"blob"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/acme/spec/HEAD/skills/fast/SKILL.md":
+			if headRawCalls.Add(1) == 1 {
+				close(specRawStarted)
+				select {
+				case <-metaStarted:
+				case <-time.After(2 * time.Second):
+					t.Error("FetchRepoMeta did not run in parallel with speculative raw fetch")
+				}
+			}
+			w.Write([]byte("---\nname: fast\ndescription: Loaded in one round trip.\n---\n"))
+		case "/acme/spec/main/skills/fast/SKILL.md":
+			branchRawCalls.Add(1)
+			w.Write([]byte("---\nname: fast\ndescription: Branch fallback.\n---\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer rawSrv.Close()
+
+	oldBase, oldRaw := github.BaseURL, github.RawBaseURL
+	github.BaseURL, github.RawBaseURL = ghSrv.URL, rawSrv.URL
+	t.Cleanup(func() {
+		github.BaseURL, github.RawBaseURL = oldBase, oldRaw
+	})
+
+	d, err := Lookup(context.Background(), "acme/spec", "fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Description != "Loaded in one round trip." || d.Stars != 77 || d.Path != "skills/fast" {
+		t.Fatalf("unexpected speculative Lookup result: %+v", d)
+	}
+	if headRawCalls.Load() != 1 || branchRawCalls.Load() != 0 {
+		t.Fatalf("headRawCalls=%d branchRawCalls=%d, want 1 and 0", headRawCalls.Load(), branchRawCalls.Load())
+	}
+}
+
+func TestFetchRepoSnapshotCancelNegativeCacheAndNoRetryOn500(t *testing.T) {
+	var missingCalls, err500TreeCalls atomic.Int32
+	canceledSeen := make(chan struct{}, 1)
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/slow", "/repos/acme/slow/git/trees/HEAD":
+			select {
+			case <-r.Context().Done():
+				select {
+				case canceledSeen <- struct{}{}:
+				default:
+				}
+			case <-time.After(3 * time.Second):
+			}
+			w.WriteHeader(http.StatusRequestTimeout)
+		case "/repos/acme/gone":
+			missingCalls.Add(1)
+			http.NotFound(w, r)
+		case "/repos/acme/gone/git/trees/HEAD":
+			http.NotFound(w, r)
+		case "/repos/acme/broken-tree":
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"broken-tree","default_branch":"main","stargazers_count":5,"description":"Broken tree"}`))
+		case "/repos/acme/broken-tree/git/trees/HEAD", "/repos/acme/broken-tree/git/trees/main":
+			err500TreeCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	oldBase := github.BaseURL
+	github.BaseURL = ghSrv.URL
+	t.Cleanup(func() { github.BaseURL = oldBase })
+
+	// Canceling the sole waiter cancels the in-flight snapshot HTTP requests.
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := FetchRepoSnapshot(ctx, github.Repo{Owner: "acme", Name: "slow"}); err == nil {
+		t.Fatal("expected canceled snapshot error")
+	}
+	select {
+	case <-canceledSeen:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected server request context to cancel when sole waiter canceled")
+	}
+
+	// Sequential 404 is negative-cached so a second lookup spends 0 API calls.
+	if _, err := FetchRepoSnapshotSequential(context.Background(), github.Repo{Owner: "acme", Name: "gone"}); err == nil {
+		t.Fatal("expected 404 error")
+	}
+	if _, err := FetchRepoSnapshotSequential(context.Background(), github.Repo{Owner: "acme", Name: "gone"}); err == nil {
+		t.Fatal("expected cached 404 error")
+	}
+	if missingCalls.Load() != 1 {
+		t.Fatalf("expected 1 API call for negative-cached 404, got %d", missingCalls.Load())
+	}
+
+	// Non-404 tree error (500) must NOT retry default_branch and must mark Detail.Partial.
+	d, err := Lookup(context.Background(), "acme/broken-tree", "foo")
+	if err != nil {
+		t.Fatalf("unexpected Lookup error on tree 500: %v", err)
+	}
+	if !d.Partial {
+		t.Errorf("expected Partial=true when tree fetch failed: %+v", d)
+	}
+	if err500TreeCalls.Load() != 1 {
+		t.Fatalf("expected 1 tree call (no retry on 500), got %d", err500TreeCalls.Load())
+	}
+	if _, ok := LookupCachedRepo(context.Background(), "acme/broken-tree", "foo"); ok {
+		t.Fatal("LookupCachedRepo must return false when cached snapshot has TreeErr")
+	}
+	if _, ok := LookupCachedRepo(context.Background(), "acme/never-seen", "foo"); ok {
+		t.Fatal("LookupCachedRepo must return false for uncached repo")
 	}
 }
