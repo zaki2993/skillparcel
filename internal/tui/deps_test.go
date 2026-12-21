@@ -84,19 +84,18 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	entries := m.buildInstallPreview(prepared)
 	m.openInstallPreviewModal(entries)
 
-	rendered := m.renderInstallPreviewModal(96, 40)
+	rendered := stripStyles(m.renderInstallPreviewModal(96, 40))
 	for _, want := range []string{
 		"phase-loop",
 		"Unresolved dependency: ext/missing-repo",
 		"Unresolved dependency: ext/transitive-other",
-		"Dependencies (",
-		"PgUp/PgDn scroll",
-		"[ ] full-stop",
+		"Dependencies (2 of 3 selected)",
+		"[x] full-stop",
 		"[ ] full-send",
-		"[ ] shared-tool",
+		"[x] shared-tool",
 		"needed by phase-loop",
 		"needed by full-stop",
-		"! 1 script",
+		"! 1 script — opt-in",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("preview modal missing %q:\n%s", want, rendered)
@@ -106,15 +105,27 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 		t.Errorf("preview modal should omit already-installed dep already-here:\n%s", rendered)
 	}
 
-	// Default is unchecked: toggle ONLY the first dep (full-stop), leave full-send unchecked.
-	next, _ := m.updateInstallPreviewModal(tea.KeyPressMsg{Code: tea.KeySpace})
+	// "a" selects every dep when one is unchecked, then clears them all.
+	next, _ := m.updateInstallPreviewModal(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m = next.(Model)
-	afterToggle := m.renderInstallPreviewModal(96, 28)
-	if !strings.Contains(afterToggle, "[x] full-stop") || !strings.Contains(afterToggle, "[ ] full-send") {
-		t.Fatalf("after Space toggle expected full-stop checked and full-send unchecked:\n%s", afterToggle)
+	if v := stripStyles(m.renderInstallPreviewModal(96, 40)); !strings.Contains(v, "Dependencies (3 of 3 selected)") || !strings.Contains(v, "[x] full-send") {
+		t.Fatalf("after a expected all deps selected:\n%s", v)
 	}
-	if !strings.Contains(afterToggle, "Install 1 skill + 1 dep?") {
-		t.Errorf("expected updated modal title with + 1 dep:\n%s", afterToggle)
+	next, _ = m.updateInstallPreviewModal(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m = next.(Model)
+	if v := stripStyles(m.renderInstallPreviewModal(96, 40)); !strings.Contains(v, "Dependencies (0 of 3 selected)") || !strings.Contains(v, "[ ] full-stop") {
+		t.Fatalf("after second a expected no deps selected:\n%s", v)
+	}
+
+	// Check full-stop: its clean helper shared-tool follows; scripted full-send stays unchecked.
+	next, _ = m.updateInstallPreviewModal(tea.KeyPressMsg{Code: tea.KeySpace})
+	m = next.(Model)
+	afterToggle := stripStyles(m.renderInstallPreviewModal(96, 28))
+	if !strings.Contains(afterToggle, "[x] full-stop") || !strings.Contains(afterToggle, "[ ] full-send") || !strings.Contains(afterToggle, "[x] shared-tool") {
+		t.Fatalf("after Space toggle expected full-stop and shared-tool checked, full-send unchecked:\n%s", afterToggle)
+	}
+	if !strings.Contains(afterToggle, "Install 1 skill + 2 deps?") {
+		t.Errorf("expected updated modal title with + 2 deps:\n%s", afterToggle)
 	}
 
 	// Confirm install with Enter.

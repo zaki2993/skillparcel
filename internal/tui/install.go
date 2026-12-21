@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -36,7 +37,9 @@ type PreparedSkill struct {
 type installPreparedMsg struct {
 	seq      int
 	prepared []PreparedSkill
-	err      error
+	// unfound lists requested dependency names that the source does not have.
+	unfound []string
+	err     error
 }
 
 type installPreviewTarget struct {
@@ -52,7 +55,7 @@ type installPreviewEntry struct {
 	Prepared PreparedSkill
 	Scripts  int
 	Targets  []installPreviewTarget
-	Selected bool // Always true for requested skills; opt-in toggle for dependencies.
+	Selected bool // Always true for requested skills; toggle for dependencies.
 }
 
 func skillExistsFunc(name string) func(folder string) bool {
@@ -423,8 +426,11 @@ func findSkillInRepo(repoRoot, realRoot, skillID, name string) (targetDir, clean
 			}
 		}
 	}
-	return "", "", fmt.Errorf("no matching SKILL.md found")
+	return "", "", errSkillNotInRepo
 }
+
+// errSkillNotInRepo means the repository has no SKILL.md for the requested name.
+var errSkillNotInRepo = errors.New("no matching SKILL.md found")
 
 func (m Model) selectedDiscoverItemsForInstall() []DiscoverItem {
 	if len(m.discoverChecked) > 0 {
@@ -481,6 +487,24 @@ func (m *Model) startDiscoverInstall() tea.Cmd {
 		return nil
 	}
 
+	names := make([]string, len(items))
+	for i, it := range items {
+		names[i] = it.Name
+	}
+	fn := m.prepareInstallFn
+	if fn == nil {
+		fn = prepareInstall
+	}
+	return m.startPrepare(names, "", func(ctx context.Context) ([]PreparedSkill, []string, error) {
+		prepared, err := fn(ctx, items)
+		return prepared, nil, err
+	})
+}
+
+// startPrepare opens the loading modal and runs prep in the background. When
+// prep fails and fallbackQuery is set, the result opens Discover with that
+// search instead of only showing the error.
+func (m *Model) startPrepare(names []string, fallbackQuery string, prep func(ctx context.Context) ([]PreparedSkill, []string, error)) tea.Cmd {
 	if m.installCancel != nil {
 		m.installCancel()
 		m.installCancel = nil
@@ -489,20 +513,12 @@ func (m *Model) startDiscoverInstall() tea.Cmd {
 	seq := m.installSeq
 	ctx, cancel := context.WithTimeout(context.Background(), installPrepareTimeout)
 	m.installCancel = cancel
-
-	names := make([]string, len(items))
-	for i, it := range items {
-		names[i] = it.Name
-	}
+	m.installFallbackQuery = fallbackQuery
 	m.openInstallLoadingModal(seq, names)
 
-	fn := m.prepareInstallFn
-	if fn == nil {
-		fn = prepareInstall
-	}
 	return func() tea.Msg {
-		prepared, err := fn(ctx, items)
-		return installPreparedMsg{seq: seq, prepared: prepared, err: err}
+		prepared, unfound, err := prep(ctx)
+		return installPreparedMsg{seq: seq, prepared: prepared, unfound: unfound, err: err}
 	}
 }
 
@@ -524,10 +540,16 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 		m.installCancel()
 		m.installCancel = nil
 	}
+	fallback := m.installFallbackQuery
+	m.installFallbackQuery = ""
 	if msg.err != nil {
 		m.closeModal()
 		m.setStatus(fmt.Sprintf("Install failed: %s", sanitizeOneLine(msg.err.Error())), statusToneErr)
 		return m, nil
+	}
+	if fallback != "" {
+		m.closeModal()
+		return m.openDepPreview(msg.prepared, msg.unfound, nil, "Not found in the source repo")
 	}
 	if len(msg.prepared) == 0 {
 		m.closeModal()
@@ -536,7 +558,53 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 	}
 
 	entries := m.buildInstallPreview(msg.prepared)
+	if len(entries) == 0 {
+		m.closeModal()
+		m.setStatus("Everything is already installed for your agents.", statusToneOk)
+		return m, nil
+	}
 	m.openInstallPreviewModal(entries)
+	return m, nil
+}
+
+// openDepPreview opens the install preview for fetched missing dependencies.
+// unfound names the source does not have; problems are other notes, such as
+// unreadable skills. Both show in the preview and the status line. When
+// nothing is left to install, it opens Discover for the first unfound name.
+func (m Model) openDepPreview(prepared []PreparedSkill, unfound, problems []string, notFoundLabel string) (tea.Model, tea.Cmd) {
+	entries := m.buildInstallPreview(prepared)
+	var parts []string
+	if len(unfound) > 0 {
+		parts = append(parts, fmt.Sprintf("%s: %s.", notFoundLabel, strings.Join(unfound, ", ")))
+	}
+	parts = append(parts, problems...)
+	unfoundNote := strings.Join(parts, " ")
+	if len(entries) == 0 {
+		if len(unfound) > 0 {
+			return m.searchDiscoverFor(unfound[0], unfoundNote+" Pick a source in Discover.")
+		}
+		if unfoundNote != "" {
+			m.setStatus(unfoundNote, statusToneWarn)
+			return m, nil
+		}
+		m.setStatus("Everything is already installed for your agents.", statusToneOk)
+		return m, nil
+	}
+	if len(unfound) > 0 {
+		unfoundNote += " Search Discover for them."
+	}
+	var notes []string
+	if unfoundNote != "" {
+		notes = append(notes, "! "+unfoundNote)
+	}
+	if slices.ContainsFunc(prepared, func(p PreparedSkill) bool { return p.DepCapped }) {
+		notes = append(notes, fmt.Sprintf("! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps))
+	}
+	m.openInstallPreviewModal(entries)
+	m.modal.installNotes = notes
+	if unfoundNote != "" {
+		m.setStatus(unfoundNote, statusToneWarn)
+	}
 	return m, nil
 }
 
@@ -603,14 +671,86 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 		if p.IsDep && allPresent {
 			continue
 		}
+		scripts := countScripts(p.Skill)
 		entries = append(entries, installPreviewEntry{
 			Prepared: p,
-			Scripts:  countScripts(p.Skill),
+			Scripts:  scripts,
 			Targets:  previewTargets,
-			Selected: !p.IsDep,
+			// Clean dependencies start checked; scripts or conflicts need an explicit opt-in.
+			Selected: !p.IsDep || (scripts == 0 && !slicesHasBlocked(previewTargets)),
 		})
 	}
+	uncheckOrphanDeps(entries)
 	return entries
+}
+
+// uncheckOrphanDeps clears a dependency when every skill that needs it is an
+// unchecked dependency in the same preview, so Enter never installs a helper
+// of a skill that will not be installed.
+func uncheckOrphanDeps(entries []installPreviewEntry) {
+	idxByName := make(map[string]int, len(entries))
+	for i, e := range entries {
+		idxByName[strings.ToLower(e.Prepared.Skill.Name)] = i
+	}
+	for changed := true; changed; {
+		changed = false
+		for i, e := range entries {
+			if !e.Prepared.IsDep || !e.Selected || len(e.Prepared.RequiredBy) == 0 {
+				continue
+			}
+			needed := false
+			for _, req := range e.Prepared.RequiredBy {
+				j, ok := idxByName[strings.ToLower(req)]
+				if !ok || entries[j].Selected {
+					needed = true
+					break
+				}
+			}
+			if !needed {
+				entries[i].Selected = false
+				changed = true
+			}
+		}
+	}
+}
+
+// toggleHelpersOf checks or unchecks the dependencies that only name needs,
+// and their own helpers. Unchecking skips a helper that another checked skill
+// still needs. Checking skips helpers with scripts or conflicts.
+func toggleHelpersOf(entries []installPreviewEntry, name string, selected bool) {
+	idxByName := make(map[string]int, len(entries))
+	for i, e := range entries {
+		idxByName[strings.ToLower(e.Prepared.Skill.Name)] = i
+	}
+	queue := []string{strings.ToLower(name)}
+	seen := map[string]bool{strings.ToLower(name): true}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for i := range entries {
+			e := &entries[i]
+			key := strings.ToLower(e.Prepared.Skill.Name)
+			if !e.Prepared.IsDep || seen[key] || e.Selected == selected {
+				continue
+			}
+			if !slices.ContainsFunc(e.Prepared.RequiredBy, func(r string) bool { return strings.EqualFold(r, cur) }) {
+				continue
+			}
+			if selected {
+				if e.Scripts > 0 || slicesHasBlocked(e.Targets) {
+					continue
+				}
+			} else if slices.ContainsFunc(e.Prepared.RequiredBy, func(r string) bool {
+				j, ok := idxByName[strings.ToLower(r)]
+				return !ok || entries[j].Selected
+			}) {
+				continue
+			}
+			e.Selected = selected
+			seen[key] = true
+			queue = append(queue, key)
+		}
+	}
 }
 
 func (m *Model) confirmInstall() {

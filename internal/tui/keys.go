@@ -20,6 +20,7 @@ type keyMap struct {
 	Delete    key.Binding
 	Share     key.Binding
 	Repair    key.Binding
+	InstDeps  key.Binding
 	Search    key.Binding
 	Sort      key.Binding
 	PrevCat   key.Binding
@@ -100,6 +101,10 @@ func newKeyMap() keyMap {
 		Repair: key.NewBinding(
 			key.WithKeys("r"),
 			key.WithHelp("r", "repair"),
+		),
+		InstDeps: key.NewBinding(
+			key.WithKeys("i"),
+			key.WithHelp("i", "install deps"),
 		),
 		Search: key.NewBinding(
 			key.WithKeys("/"),

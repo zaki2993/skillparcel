@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -498,8 +501,270 @@ func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.startRepairFocused()
 	case key.Matches(msg, m.keys.Delete):
 		m.startRemoveFocused()
+	case key.Matches(msg, m.keys.InstDeps):
+		return m.startInstallMissingDeps()
 	}
 	return m, nil
+}
+
+func (m Model) focusedHasMissingDeps() bool {
+	if m.installedCursor < 0 || m.installedCursor >= len(m.installedItems) {
+		return false
+	}
+	return len(missingDepNames(m.installedItems[m.installedCursor])) > 0
+}
+
+func missingDepNames(item installedSkillItem) []string {
+	var out []string
+	for _, d := range item.Deps {
+		if !d.Present {
+			out = append(out, d.Name)
+		}
+	}
+	return out
+}
+
+// repoFromSource returns the repository of a GitHub source URL such as
+// https://github.com/owner/repo/tree/<sha>/<path>.
+func repoFromSource(src string) (github.Repo, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(src), "https://github.com/")
+	if !ok {
+		return github.Repo{}, false
+	}
+	parts := strings.SplitN(rest, "/", 3)
+	if len(parts) < 2 {
+		return github.Repo{}, false
+	}
+	return github.Parse(parts[0] + "/" + parts[1])
+}
+
+// startInstallMissingDeps opens the install preview for the focused skill's
+// missing dependencies. It fetches them from the skill's own GitHub repo or
+// local parent folder. Otherwise it opens Discover with the first name searched.
+func (m Model) startInstallMissingDeps() (tea.Model, tea.Cmd) {
+	if len(m.installedItems) == 0 {
+		m.setStatus("No skills installed yet.", statusToneWarn)
+		return m, nil
+	}
+	if m.installedCursor < 0 || m.installedCursor >= len(m.installedItems) {
+		return m, nil
+	}
+	item := m.installedItems[m.installedCursor]
+	missing := missingDepNames(item)
+	if len(missing) == 0 {
+		m.setStatus(fmt.Sprintf("%s has no missing dependencies.", item.Name), statusToneMuted)
+		return m, nil
+	}
+
+	if item.Managed {
+		if repo, ok := repoFromSource(item.Source); ok {
+			if len(m.savedAgents) == 0 {
+				m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
+				return m, nil
+			}
+			fn := m.prepareInstallFn
+			if fn == nil {
+				fn = prepareInstall
+			}
+			parent := item.Name
+			cmd := m.startPrepare(missing, missing[0], func(ctx context.Context) ([]PreparedSkill, []string, error) {
+				return fetchRepoDeps(ctx, fn, repo, parent, missing)
+			})
+			return m, cmd
+		}
+		if filepath.IsAbs(item.Source) {
+			prepared, unfound, problems := prepareLocalMissingDeps(item.Source, m.home, item.Name, missing)
+			if len(prepared) > 0 && len(m.savedAgents) == 0 {
+				m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
+				return m, nil
+			}
+			return m.openDepPreview(prepared, unfound, problems, fmt.Sprintf("Not found next to %s", item.Name))
+		}
+	}
+	return m.searchDiscoverFor(missing[0], fmt.Sprintf("No known source for %s. Pick one in Discover.", missing[0]))
+}
+
+// fetchRepoDeps fetches the missing dependencies from repo in one download.
+// If a name is not in the repo, it fetches each name on its own so the others
+// still install. unfound lists the names the repo does not have.
+func fetchRepoDeps(ctx context.Context, fn func(context.Context, []DiscoverItem) ([]PreparedSkill, error), repo github.Repo, parent string, missing []string) ([]PreparedSkill, []string, error) {
+	itemFor := func(name string) DiscoverItem {
+		return DiscoverItem{
+			Key:     "deps:" + repo.String() + "/" + name,
+			Name:    name,
+			Repo:    repo.String(),
+			SkillID: name,
+		}
+	}
+	var out []PreparedSkill
+	var unfound []string
+	pos := make(map[string]int)
+	add := func(prepared []PreparedSkill) {
+		for _, p := range prepared {
+			if p.Skill == nil || strings.EqualFold(p.Skill.Name, parent) {
+				continue
+			}
+			// Treat fetched skills as dependencies so scripts and conflicts stay opt-in.
+			if !p.IsDep {
+				p.IsDep = true
+				p.RequiredBy = []string{parent}
+			}
+			key := strings.ToLower(p.Skill.Name)
+			i, ok := pos[key]
+			if !ok {
+				pos[key] = len(out)
+				out = append(out, p)
+				continue
+			}
+			for _, r := range p.RequiredBy {
+				if !slices.ContainsFunc(out[i].RequiredBy, func(x string) bool { return strings.EqualFold(x, r) }) {
+					out[i].RequiredBy = append(out[i].RequiredBy, r)
+				}
+			}
+			for _, miss := range p.MissingDeps {
+				if !slices.ContainsFunc(out[i].MissingDeps, func(x skills.MissingDep) bool {
+					return strings.EqualFold(x.Name, miss.Name) && x.Raw == miss.Raw && strings.EqualFold(x.RequiredBy, miss.RequiredBy)
+				}) {
+					out[i].MissingDeps = append(out[i].MissingDeps, miss)
+				}
+			}
+			out[i].DepCapped = out[i].DepCapped || p.DepCapped
+		}
+	}
+
+	items := make([]DiscoverItem, 0, len(missing))
+	for _, name := range missing {
+		items = append(items, itemFor(name))
+	}
+	prepared, err := fn(ctx, items)
+	switch {
+	case err == nil:
+		add(prepared)
+	case ctx.Err() != nil:
+		return nil, nil, ctx.Err()
+	case !errors.Is(err, errSkillNotInRepo):
+		return nil, nil, err
+	case len(missing) == 1:
+		unfound = missing
+	default:
+		for _, name := range missing {
+			prepared, err := fn(ctx, []DiscoverItem{itemFor(name)})
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			if errors.Is(err, errSkillNotInRepo) {
+				unfound = append(unfound, name)
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			add(prepared)
+		}
+	}
+	return out, unfound, nil
+}
+
+// prepareLocalMissingDeps reads the missing dependencies of a local skill, and
+// their own dependencies, from the skill's parent folder. unfound lists the
+// missing names that are not there. problems describes skills it cannot read
+// and the helpers it skips because of them.
+func prepareLocalMissingDeps(skillDir, home, parent string, missing []string) (prepared []PreparedSkill, unfound, problems []string) {
+	if info, err := os.Stat(skillDir); err != nil || !info.IsDir() {
+		return nil, missing, nil
+	}
+	graph := skills.ResolveLocalSiblingDeps(skillDir, filepath.Dir(skillDir), home)
+	resolved := make(map[string]skills.ResolvedDep, len(graph.Resolved))
+	for _, dep := range graph.Resolved {
+		resolved[strings.ToLower(dep.Name)] = dep
+	}
+
+	// Walk from the missing names through their own dependencies.
+	var order []string
+	seen := map[string]bool{strings.ToLower(parent): true}
+	queue := slices.Clone(missing)
+	for len(queue) > 0 {
+		name := strings.ToLower(queue[0])
+		queue = queue[1:]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if _, ok := resolved[name]; !ok {
+			continue
+		}
+		order = append(order, name)
+		queue = append(queue, graph.DepsBySkill[name]...)
+	}
+	for _, n := range missing {
+		if _, ok := resolved[strings.ToLower(n)]; !ok {
+			unfound = append(unfound, n)
+		}
+	}
+
+	failed := make(map[string]bool)
+	var invalid []string
+	for _, name := range order {
+		dep := resolved[name]
+		ds, err := skills.ReadSource(dep.Dir)
+		if err != nil {
+			failed[name] = true
+			invalid = append(invalid, dep.Name)
+			continue
+		}
+		ds.Depends = slices.Clone(graph.DepsBySkill[name])
+		var notes []skills.MissingDep
+		for _, miss := range graph.Missing {
+			if strings.EqualFold(miss.RequiredBy, ds.Name) {
+				notes = append(notes, miss)
+			}
+		}
+		prepared = append(prepared, PreparedSkill{
+			Item:        DiscoverItem{Key: "local:" + dep.Dir, Name: ds.Name, Description: ds.Description},
+			Skill:       ds,
+			IsDep:       true,
+			RequiredBy:  slices.Clone(dep.RequiredBy),
+			MissingDeps: notes,
+		})
+	}
+	// Drop helpers that only unreadable skills need, until nothing changes.
+	var skipped []string
+	for changed := len(failed) > 0; changed; {
+		changed = false
+		kept := prepared[:0]
+		for _, p := range prepared {
+			if len(p.RequiredBy) > 0 && !slices.ContainsFunc(p.RequiredBy, func(r string) bool { return !failed[strings.ToLower(r)] }) {
+				failed[strings.ToLower(p.Skill.Name)] = true
+				skipped = append(skipped, p.Skill.Name)
+				changed = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		prepared = kept
+	}
+	if len(invalid) > 0 {
+		problems = append(problems, fmt.Sprintf("Invalid SKILL.md: %s.", strings.Join(invalid, ", ")))
+	}
+	if len(skipped) > 0 {
+		problems = append(problems, fmt.Sprintf("Skipped because only an invalid skill needs them: %s.", strings.Join(skipped, ", ")))
+	}
+	if len(prepared) > 0 && graph.Capped {
+		prepared[0].DepCapped = true
+	}
+	return prepared, unfound, problems
+}
+
+// searchDiscoverFor opens Discover with query in the search box.
+func (m Model) searchDiscoverFor(query, status string) (tea.Model, tea.Cmd) {
+	m.discoverCatIdx = 0
+	m.searchInput.SetValue(query)
+	searchCmd := m.onDiscoverQueryChanged()
+	next, tabCmd := m.switchTab(TabDiscover)
+	nm := next.(Model)
+	// A plain status survives the live search result, which clears Discover-owned status.
+	nm.setStatus(status, statusToneWarn)
+	return nm, tea.Batch(searchCmd, tabCmd)
 }
 
 func (m *Model) startShareFocused() {
@@ -1517,6 +1782,9 @@ func (m Model) renderInstalledInspector(width, height int) string {
 				line := fmt.Sprintf("%s ✗ missing", d.Name)
 				lines = append(lines, m.theme.statusWarn.Render(truncateWidth(line, innerW)))
 			}
+		}
+		if len(missingDepNames(item)) > 0 && len(lines) < innerH {
+			lines = append(lines, m.theme.muted.Render(truncateWidth("Press i to install missing dependencies.", innerW)))
 		}
 	}
 
