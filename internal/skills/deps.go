@@ -22,7 +22,7 @@ const MaxResolvedDeps = 20
 type DepRef struct {
 	Name   string // Normalized skill name when valid, empty for external refs.
 	Raw    string // Original frontmatter value, link target, or mentioned slug.
-	Source string // "frontmatter", "link", or "mention".
+	Source string // "frontmatter", "frontmatter-alias", "link", "folder-link", or "mention".
 }
 
 // ResolvedDep is a dependency found inside the same repository or parent folder.
@@ -57,7 +57,12 @@ type DepStatus struct {
 	Path    string // First matching copy on disk, if present.
 }
 
-var markdownLinkPattern = regexp.MustCompile(`!?\[[^\]]*\]\(([^)]+)\)`)
+var (
+	markdownLinkPattern = regexp.MustCompile(`!?\[[^\]]*\]\(([^)]+)\)`)
+	urlPattern          = regexp.MustCompile(`https?://[^\s<>()]+`)
+	linkTargetPattern   = regexp.MustCompile(`\]\([^)]+\)`)
+	htmlAttrURLPattern  = regexp.MustCompile(`(?i)\b(?:href|src)\s*=\s*(?:"[^"]*"|'[^']*')`)
+)
 
 // ParseDeps extracts optional dependency references from SKILL.md YAML
 // frontmatter ("depends") and relative markdown links to SKILL.md files.
@@ -95,6 +100,9 @@ func DeclaredDepNames(selfName string, data []byte) []string {
 	var names []string
 	seen := make(map[string]bool)
 	for _, ref := range ParseDeps(data) {
+		if ref.Source == "frontmatter-alias" || ref.Source == "folder-link" {
+			continue
+		}
 		if ref.Name == "" || strings.EqualFold(ref.Name, selfName) {
 			continue
 		}
@@ -161,12 +169,40 @@ func MergeDepNames(a, b []string) []string {
 	return out
 }
 
+// AliasDepNames returns normalized candidate names from frontmatter aliases
+// (requires / dependencies). Callers should keep only names that match a real
+// sibling skill so package lists like [git, node] never become false deps.
+func AliasDepNames(selfName string, data []byte) []string {
+	yamlBlock, _ := splitFrontmatterAndBody(data)
+	if yamlBlock == "" {
+		return nil
+	}
+	var names []string
+	seen := make(map[string]bool)
+	for _, ref := range parseFrontmatterDepends(yamlBlock) {
+		if ref.Source != "frontmatter-alias" || ref.Name == "" || strings.EqualFold(ref.Name, selfName) {
+			continue
+		}
+		low := strings.ToLower(ref.Name)
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		names = append(names, ref.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 // SiblingMentions finds sibling skill names from siblings that appear in
-// SKILL.md's body outside fenced code blocks. To avoid false positives with
-// common English words (like "plan" or "test"), a sibling matches only when:
-//   - it is the exact trimmed token inside backticks (e.g. `babysit-pr` or `/council`),
-//   - it appears as a slash command on word boundaries (e.g. /council), or
-//   - it is a hyphenated slug appearing on slug boundaries (e.g. babysit-pr).
+// SKILL.md's body outside fenced code blocks, URLs, and link targets.
+// To avoid false positives with common English words (like "plan" or "test"),
+// a sibling matches only when:
+//   - it is a backticked hyphenated slug or /command (including with arguments,
+//     e.g. `babysit-pr`, `/council`, or `/babysit-pr 123`),
+//   - it appears as a slash command on word/emphasis boundaries (e.g. /council
+//     or **/council**), or
+//   - it is a hyphenated slug appearing on strict slug boundaries in prose.
 //
 // Results are sorted, deduplicated, and exclude selfName.
 func SiblingMentions(selfName string, data []byte, siblings []string) []string {
@@ -212,27 +248,48 @@ func SiblingMentions(selfName string, data []byte, siblings []string) []string {
 		}
 	}
 
-	// Pass 1: exact trimmed inline backtick tokens (e.g. `babysit-pr` or `/council`).
+	// Pass 1: inline backtick tokens. Require a hyphen or leading '/' to avoid
+	// matching plain words like `plan`, `test`, or `docs`. Support arguments
+	// after the command token (e.g. `/babysit-pr 123` or `babysit-pr <url>`).
 	for _, span := range extractInlineCodeSpans(stripped) {
-		tok := strings.TrimSpace(span)
-		tok = strings.TrimPrefix(tok, "/")
-		tok = strings.ToLower(tok)
-		if tok != "" {
+		trimmed := strings.TrimSpace(span)
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			continue
+		}
+		first := fields[0]
+		hasSlash := strings.HasPrefix(first, "/")
+		tok := strings.ToLower(strings.TrimPrefix(first, "/"))
+		if tok == "" {
+			continue
+		}
+		if hasSlash || strings.ContainsRune(tok, '-') {
+			// Skip bare paths like foo/bar or filenames like full-send.md.
+			if strings.ContainsRune(tok, '/') || strings.ContainsRune(tok, '.') {
+				continue
+			}
 			record(tok)
 		}
 	}
 
-	// Pass 2: prose outside inline code spans.
+	// Pass 2: prose outside inline code spans, URLs, markdown link targets, and HTML URL attrs.
 	noCode := stripInlineCodeLines(stripped)
-	// Match slash commands /slug on word/punctuation boundaries (not URLs or paths).
-	for _, low := range append(slices.Clone(hyphenated), singleWord...) {
-		if hasSlashCommandMention(noCode, low) {
+	noCode = htmlAttrURLPattern.ReplaceAllString(noCode, " ")
+	noCode = linkTargetPattern.ReplaceAllString(noCode, "] ")
+	noCode = urlPattern.ReplaceAllString(noCode, " ")
+	// Lowercase ONCE and reuse across all siblings (avoids O(siblings * body) allocations).
+	lower := strings.ToLower(noCode)
+
+	for _, low := range hyphenated {
+		if hasSlashCommandMention(lower, low) || hasHyphenatedSlugMention(lower, low) {
 			record(low)
 		}
 	}
-	// Match hyphenated slugs in plain prose on strict slug boundaries.
-	for _, low := range hyphenated {
-		if hasHyphenatedSlugMention(noCode, low) {
+	for _, low := range singleWord {
+		if hasSlashCommandMention(lower, low) {
 			record(low)
 		}
 	}
@@ -296,9 +353,8 @@ func stripInlineCodeLines(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-func hasSlashCommandMention(text, slug string) bool {
+func hasSlashCommandMention(lower, slug string) bool {
 	needle := "/" + slug
-	lower := strings.ToLower(text)
 	offset := 0
 	for {
 		idx := strings.Index(lower[offset:], needle)
@@ -316,8 +372,7 @@ func hasSlashCommandMention(text, slug string) bool {
 	}
 }
 
-func hasHyphenatedSlugMention(text, slug string) bool {
-	lower := strings.ToLower(text)
+func hasHyphenatedSlugMention(lower, slug string) bool {
 	offset := 0
 	for {
 		idx := strings.Index(lower[offset:], slug)
@@ -337,14 +392,18 @@ func hasHyphenatedSlugMention(text, slug string) bool {
 
 func isSlashPrefixBoundary(b byte) bool {
 	switch b {
-	case ' ', '\t', '\n', '\r', '(', '[', '{', '\'', '"', '<':
+	case ' ', '\t', '\n', '\r', '(', '[', '{', '\'', '"', '<', '*', '_', ':':
 		return true
 	}
 	return false
 }
 
 func isSlugStartBoundary(b byte) bool {
-	if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '/' || b == '.' {
+	switch b {
+	case '-', '_', '/', '.', '=', '#', '?', '&', '%':
+		return false
+	}
+	if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
 		return false
 	}
 	return true
@@ -374,48 +433,46 @@ func parseFrontmatterDepends(yamlBlock string) []DepRef {
 		return nil
 	}
 
-	var values []string
-	collect := func(field any) {
+	var out []DepRef
+	collect := func(field any, source string) {
+		var values []string
 		switch v := field.(type) {
 		case string:
-			values = append(values, v)
+			values = []string{v}
 		case []any:
 			for _, item := range v {
 				if s, ok := item.(string); ok {
 					values = append(values, s)
 				}
 			}
+		default:
+			return
+		}
+		for _, s := range values {
+			trimmed := strings.TrimSpace(s)
+			if trimmed == "" || len(trimmed) > 256 || hasControlChars(trimmed) {
+				continue
+			}
+			if len(trimmed) <= 64 && namePattern.MatchString(trimmed) {
+				out = append(out, DepRef{
+					Name:   trimmed,
+					Raw:    trimmed,
+					Source: source,
+				})
+				continue
+			}
+			// Keep repo/URL-like entries on explicit depends as unresolved external refs.
+			if source == "frontmatter" && (strings.Contains(trimmed, "/") || strings.Contains(trimmed, "://")) {
+				out = append(out, DepRef{
+					Raw:    trimmed,
+					Source: source,
+				})
+			}
 		}
 	}
-	collect(raw.Depends)
-	collect(raw.Requires)
-	collect(raw.Dependencies)
-	if len(values) == 0 {
-		return nil
-	}
-
-	var out []DepRef
-	for _, s := range values {
-		trimmed := strings.TrimSpace(s)
-		if trimmed == "" || len(trimmed) > 256 || hasControlChars(trimmed) {
-			continue
-		}
-		if len(trimmed) <= 64 && namePattern.MatchString(trimmed) {
-			out = append(out, DepRef{
-				Name:   trimmed,
-				Raw:    trimmed,
-				Source: "frontmatter",
-			})
-			continue
-		}
-		// Keep repo/URL-like entries as unresolved external refs so the user gets a warning.
-		if strings.Contains(trimmed, "/") || strings.Contains(trimmed, "://") {
-			out = append(out, DepRef{
-				Raw:    trimmed,
-				Source: "frontmatter",
-			})
-		}
-	}
+	collect(raw.Depends, "frontmatter")
+	collect(raw.Requires, "frontmatter-alias")
+	collect(raw.Dependencies, "frontmatter-alias")
 	return out
 }
 
@@ -445,6 +502,7 @@ func parseBodySkillLinks(body string) []DepRef {
 				continue
 			}
 			var name string
+			source := "link"
 			switch {
 			case path.Base(cleaned) == "SKILL.md":
 				dirBase := path.Base(path.Dir(cleaned))
@@ -453,12 +511,14 @@ func parseBodySkillLinks(body string) []DepRef {
 				}
 			case strings.HasPrefix(cleaned, "../"):
 				// Support relative sibling folder links like ../babysit-pr or ../babysit-pr/.
+				// Tag as folder-link so non-skill folders (e.g. ../docs) never become fake deps.
 				rest := strings.TrimPrefix(cleaned, "../")
 				if strings.ContainsRune(rest, '/') || strings.ContainsRune(rest, '.') {
 					continue
 				}
 				if len(rest) <= 64 && namePattern.MatchString(rest) {
 					name = rest
+					source = "folder-link"
 				} else {
 					continue
 				}
@@ -468,7 +528,7 @@ func parseBodySkillLinks(body string) []DepRef {
 			out = append(out, DepRef{
 				Name:   name,
 				Raw:    target,
-				Source: "link",
+				Source: source,
 			})
 		}
 	}
@@ -835,9 +895,9 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 			var target depCandidate
 			found := false
 			escaped := false
-			if ref.Source == "link" {
+			if ref.Source == "link" || ref.Source == "folder-link" {
 				target, found, escaped = resolveLinkCandidate(realRoot, cur.realDir, ref.Raw, byReal)
-				if !found && !escaped && ref.Name != "" {
+				if !found && !escaped && ref.Name != "" && ref.Source == "link" {
 					target, found = matchDepCandidate(cands, ref.Name)
 				}
 			} else if ref.Name != "" {
@@ -845,7 +905,10 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 			}
 
 			if !found {
-				if ref.Source == "mention" {
+				// Only explicit depends: and SKILL.md links create missing-dep entries.
+				// Mentions, folder-links (../docs), and frontmatter aliases (requires: [git])
+				// resolve only when they match a real sibling skill.
+				if ref.Source == "mention" || ref.Source == "folder-link" || ref.Source == "frontmatter-alias" {
 					continue
 				}
 				addMissing(MissingDep{

@@ -160,10 +160,20 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 					detail.Description = cleaned
 				}
 				if len(rawMD) > 0 {
-					siblings := siblingNamesFromPaths(filtered, canonical.Name)
+					siblings := siblingNamesFromPaths(filtered, canonical.Name, matched)
+					sibSet := make(map[string]bool, len(siblings))
+					for _, s := range siblings {
+						sibSet[strings.ToLower(s)] = true
+					}
+					var aliasMatched []string
+					for _, a := range skills.AliasDepNames(detail.Name, rawMD) {
+						if sibSet[strings.ToLower(a)] {
+							aliasMatched = append(aliasMatched, a)
+						}
+					}
 					detail.Depends = skills.MergeDepNames(
 						skills.DeclaredDepNames(detail.Name, rawMD),
-						skills.SiblingMentions(detail.Name, rawMD, siblings),
+						skills.MergeDepNames(aliasMatched, skills.SiblingMentions(detail.Name, rawMD, siblings)),
 					)
 				}
 				dir := path.Dir(matched)
@@ -177,10 +187,13 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 	return detail, nil
 }
 
-func siblingNamesFromPaths(files []string, repoName string) []string {
+func siblingNamesFromPaths(files []string, repoName, excludePath string) []string {
 	out := make([]string, 0, len(files))
 	seen := make(map[string]bool, len(files))
 	for _, f := range files {
+		if f == excludePath {
+			continue
+		}
 		dir := path.Dir(f)
 		base := path.Base(dir)
 		if dir == "." {

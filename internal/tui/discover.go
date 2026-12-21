@@ -179,7 +179,9 @@ func applyLookupDetail(item *DiscoverItem, d registry.Detail) {
 	item.Stars = d.Stars
 	item.License = sanitizeOneLine(d.License)
 	item.Categories = slices.Clone(d.Categories)
-	item.Depends = slices.Clone(d.Depends)
+	if len(d.Depends) > 0 || len(item.Depends) == 0 {
+		item.Depends = slices.Clone(d.Depends)
+	}
 	item.Enriched = true
 }
 
@@ -287,9 +289,15 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 		if len(raws[i]) == 0 {
 			continue
 		}
+		var aliasMatched []string
+		for _, a := range skills.AliasDepNames(items[i].Name, raws[i]) {
+			if seenSib[strings.ToLower(a)] {
+				aliasMatched = append(aliasMatched, a)
+			}
+		}
 		rawDeps := skills.MergeDepNames(
 			skills.DeclaredDepNames(items[i].Name, raws[i]),
-			skills.SiblingMentions(items[i].Name, raws[i], siblings),
+			skills.MergeDepNames(aliasMatched, skills.SiblingMentions(items[i].Name, raws[i], siblings)),
 		)
 		var resolved []string
 		for _, d := range rawDeps {
@@ -970,12 +978,22 @@ func (m *Model) refreshInstalledCache() {
 	installedByAgent := make(map[string]map[string]bool)
 	installedPaths := make(map[string]map[string]string)
 
+	configured := m.configuredAgents()
+	selectedSet := make(map[string]bool, len(configured))
+	for _, a := range configured {
+		selectedSet[a.Command] = true
+	}
+
 	mark := func(agentID, skillName, skillPath string) {
 		key := strings.ToLower(strings.TrimSpace(skillName))
 		if key == "" {
 			return
 		}
-		installedSkills[key] = true
+		// Scope installedSkills to configured agents when agents are set so
+		// Discover dependency checkmarks match Status, Installed, and list.
+		if len(selectedSet) == 0 || selectedSet[agentID] {
+			installedSkills[key] = true
+		}
 		if agentID != "" {
 			if installedByAgent[agentID] == nil {
 				installedByAgent[agentID] = make(map[string]bool)

@@ -30,7 +30,7 @@ func TestProcessRepoPopulatesCatalogDepends(t *testing.T) {
 				},
 			})
 		case "/owner/pack/main/skills/full-stop/SKILL.md":
-			_, _ = w.Write([]byte("---\nname: full-stop\ndescription: Stop at PR gate.\nrequires: [extra-one]\n---\nUse `babysit-pr`.\n"))
+			_, _ = w.Write([]byte("---\nname: full-stop\ndescription: Stop at PR gate.\nrequires: [git, babysit-pr]\n---\nUse `babysit-pr`.\n"))
 		case "/owner/pack/main/skills/babysit-pr/SKILL.md":
 			_, _ = w.Write([]byte("---\nname: babysit-pr\ndescription: Monitor PR.\n---\nWatch CI.\n"))
 		default:
@@ -62,7 +62,7 @@ func TestProcessRepoPopulatesCatalogDepends(t *testing.T) {
 			got = e.Depends
 		}
 	}
-	want := []string{"babysit-pr", "extra-one"}
+	want := []string{"babysit-pr"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("full-stop catalog Depends = %v, want %v", got, want)
 	}

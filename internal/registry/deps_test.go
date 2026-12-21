@@ -26,14 +26,14 @@ func TestLookupExtractsSiblingDepsWithoutExtraRequests(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"truncated": false,
 				"tree": []map[string]any{
-					{"path": "skills/full-stop/SKILL.md", "type": "blob"},
+					{"path": "skills/full-stop-dir/SKILL.md", "type": "blob"},
 					{"path": "skills/babysit-pr/SKILL.md", "type": "blob"},
 					{"path": "skills/leaving-pr-comments/SKILL.md", "type": "blob"},
 				},
 			})
-		case "/t3dotgg/tstack/main/skills/full-stop/SKILL.md":
+		case "/t3dotgg/tstack/main/skills/full-stop-dir/SKILL.md":
 			rawRequests++
-			_, _ = w.Write([]byte("---\nname: full-stop\ndescription: Stop at PR gate.\n---\nOnce open, use `babysit-pr`.\n"))
+			_, _ = w.Write([]byte("---\nname: full-stop\ndescription: Stop at PR gate.\n---\nOnce open, use `babysit-pr` (not `full-stop-dir`).\n"))
 		default:
 			http.NotFound(w, r)
 		}

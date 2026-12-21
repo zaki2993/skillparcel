@@ -130,3 +130,52 @@ func TestBrowseGitHubRepoExtractsSiblingDeps(t *testing.T) {
 		t.Errorf("full-stop Depends = %v, want [babysit-pr]", got)
 	}
 }
+
+func TestDiscoverDepStatusRespectsConfiguredAgents(t *testing.T) {
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"claude"})
+	// Record babysit-pr as installed ONLY for unselected Codex.
+	codexDir := filepath.Join(home, ".agents", "skills", "babysit-pr")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "SKILL.md"), []byte("---\nname: babysit-pr\ndescription: PR.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := store.State{Skills: []store.SkillRecord{{
+		Name:    "babysit-pr",
+		Source:  "t3dotgg/tstack",
+		Hash:    "abc",
+		Agents:  []string{"codex"},
+		Owned:   []string{codexDir},
+		Results: map[string]store.Result{"codex": {Path: codexDir, Installed: true}},
+	}}}
+	cat := &catalog.Catalog{
+		Entries: []catalog.Entry{{
+			Name:        "full-stop",
+			Repo:        "t3dotgg/tstack",
+			Path:        "skills/full-stop",
+			Description: "Stop at gate.",
+			Categories:  []string{"General"},
+			Depends:     []string{"babysit-pr"},
+		}},
+	}
+	m := NewModel(Options{
+		Home:         home,
+		ConfigPath:   cfgPath,
+		StatePath:    statePath,
+		CacheDir:     cacheDir,
+		Config:       store.Config{Agents: []string{"claude"}},
+		ConfigFound:  true,
+		State:        st,
+		AllAgents:    all,
+		Detections:   dets,
+		LookPath:     lookPath,
+		ActiveAgents: []string{"Claude Code"},
+		Catalog:      cat,
+	})
+	m.width, m.height = 120, 30
+	view := m.renderDiscoverInspector(52, 22)
+	if !strings.Contains(view, "babysit-pr ○") {
+		t.Errorf("expected babysit-pr ○ when installed only in unselected Codex:\n%s", view)
+	}
+}

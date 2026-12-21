@@ -414,10 +414,12 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 
 	repoDesc := catalog.CleanDescription(meta.Description)
 	repoName := canonical.String()
-	// Build repo-wide sibling names and folder->frontmatter map for dependency extraction.
+	// Build deterministic repo-wide sibling names and folder->frontmatter map.
+	sortedSkillFiles := slices.Clone(skillFiles)
+	slices.Sort(sortedSkillFiles)
 	var siblingNames []string
-	baseToName := make(map[string]string, len(skillFiles))
-	seenSib := make(map[string]bool, len(skillFiles)*2)
+	baseToName := make(map[string]string, len(sortedSkillFiles))
+	seenSib := make(map[string]bool, len(sortedSkillFiles)*2)
 	addSib := func(s string) {
 		low := strings.ToLower(strings.TrimSpace(s))
 		if low == "" || seenSib[low] {
@@ -426,7 +428,7 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 		seenSib[low] = true
 		siblingNames = append(siblingNames, s)
 	}
-	for _, f := range skillFiles {
+	for _, f := range sortedSkillFiles {
 		dir := path.Dir(f)
 		base := path.Base(dir)
 		if dir == "." {
@@ -435,7 +437,10 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 		if ps, ok := parsed[f]; ok && ps.fmName != "" {
 			addSib(ps.fmName)
 			if base != "" {
-				baseToName[strings.ToLower(base)] = ps.fmName
+				lowBase := strings.ToLower(base)
+				if _, exists := baseToName[lowBase]; !exists {
+					baseToName[lowBase] = ps.fmName
+				}
 				addSib(base)
 			}
 		} else if base != "" {
@@ -469,9 +474,15 @@ func processRepo(ctx context.Context, job repoJob) repoResult {
 			continue
 		}
 
+		aliasMatched := make([]string, 0)
+		for _, a := range skills.AliasDepNames(name, ps.raw) {
+			if seenSib[strings.ToLower(a)] {
+				aliasMatched = append(aliasMatched, a)
+			}
+		}
 		rawDeps := skills.MergeDepNames(
 			skills.DeclaredDepNames(name, ps.raw),
-			skills.SiblingMentions(name, ps.raw, siblingNames),
+			skills.MergeDepNames(aliasMatched, skills.SiblingMentions(name, ps.raw, siblingNames)),
 		)
 		var deps []string
 		for _, d := range rawDeps {
