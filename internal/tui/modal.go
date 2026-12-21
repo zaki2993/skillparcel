@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -353,7 +354,7 @@ func (m *Model) keepInstallDepVisible() {
 	}
 	targetIdx := deps[m.modal.depCursor]
 	contentW, contentH := m.panelContentSize()
-	lay := computeChoiceModalLayout(contentW, contentH, 76)
+	lay := computeChoiceModalLayout(contentW, contentH, 84)
 	_, depLines := m.installPreviewLinesWithOffsets(lay.innerW)
 	lineIdx, ok := depLines[targetIdx]
 	if !ok {
@@ -1009,7 +1010,7 @@ func (m Model) currentModalMaxScroll() int {
 	contentW, contentH := m.panelContentSize()
 	switch m.modal.kind {
 	case modalInstallPreview:
-		lay := computeChoiceModalLayout(contentW, contentH, 76)
+		lay := computeChoiceModalLayout(contentW, contentH, 84)
 		content := m.installPreviewLines(lay.innerW)
 		btnLines := m.choiceButtonLines(lay.innerW, "Install", "Cancel", m.modal.installChoice)
 		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
@@ -1053,37 +1054,69 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		focusedEntryIdx = depIndices[m.modal.depCursor]
 	}
 
-	renderTargets := func(entry installPreviewEntry) {
+	renderTargets := func(entry installPreviewEntry, indent string) {
+		maxAgentW := 0
 		for _, t := range entry.Targets {
+			names := make([]string, len(t.Agents))
+			for i, a := range t.Agents {
+				names[i] = a.Name
+			}
+			if w := lipgloss.Width(strings.Join(names, ", ")); w > maxAgentW {
+				maxAgentW = w
+			}
+		}
+		if maxAgentW > 20 {
+			maxAgentW = 20
+		}
+		var sharedOthers []string
+		for _, t := range entry.Targets {
+			for _, o := range t.Others {
+				if o != "" && !slices.Contains(sharedOthers, o) {
+					sharedOthers = append(sharedOthers, o)
+				}
+			}
 			agentNames := make([]string, len(t.Agents))
 			for i, a := range t.Agents {
 				agentNames[i] = a.Name
 			}
-			var statusLabel string
-			var style lipgloss.Style
+			agentLabel := strings.Join(agentNames, ", ")
+			sym := "+"
+			tag := "(new)"
+			style := m.theme.statusInstalled
 			switch t.Status {
-			case skills.New:
-				statusLabel = "new"
-				style = m.theme.statusInstalled
 			case skills.Present:
-				statusLabel = "already installed"
+				sym = "✓"
+				tag = "(already installed)"
 				style = m.theme.muted
-			default:
-				statusLabel = "blocked"
+			case skills.Blocked:
+				sym = "!"
+				tag = "(blocked)"
 				style = m.theme.statusWarn
 			}
-			line := fmt.Sprintf("  %s: %s", strings.Join(agentNames, ", "), statusLabel)
-			content = append(content, style.Render(truncateWidth(line, innerW)))
-			content = append(content, m.theme.body.Render(truncateWidth("    "+shortPath(m.home, t.Dest), innerW)))
-			if len(t.Others) > 0 {
-				shared := "    also read by " + strings.Join(t.Others, ", ")
-				content = append(content, m.theme.muted.Render(truncateWidth(shared, innerW)))
+			pathStr := shortPath(m.home, t.Dest)
+			pad := max(1, maxAgentW-lipgloss.Width(agentLabel)+2)
+			oneLine := fmt.Sprintf("%s%s %s%s%s  %s", indent, sym, agentLabel, strings.Repeat(" ", pad), pathStr, tag)
+			if lipgloss.Width(oneLine) <= innerW {
+				content = append(content,
+					style.Render(fmt.Sprintf("%s%s %s", indent, sym, agentLabel))+
+						strings.Repeat(" ", pad)+
+						m.theme.body.Render(pathStr)+
+						"  "+
+						style.Render(tag))
+			} else {
+				head := fmt.Sprintf("%s%s %s  %s", indent, sym, agentLabel, tag)
+				content = append(content, style.Render(truncateWidth(head, innerW)))
+				content = append(content, m.theme.muted.Render(truncateWidth(indent+"  "+pathStr, innerW)))
 			}
 			if t.Status == skills.Blocked && t.Reason != "" {
-				for _, w := range wrapWords(t.Reason, max(1, innerW-4)) {
-					content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
+				for _, w := range wrapWords(t.Reason, max(1, innerW-len(indent)-2)) {
+					content = append(content, m.theme.statusWarn.Render(truncateWidth(indent+"  "+w, innerW)))
 				}
 			}
+		}
+		if len(sharedOthers) > 0 {
+			shared := indent + "also read by " + strings.Join(sharedOthers, ", ")
+			content = append(content, m.theme.muted.Render(truncateWidth(shared, innerW)))
 		}
 	}
 
@@ -1100,16 +1133,17 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			content = append(content, "")
 		}
 		renderedPrimary++
-		head := s.Name
-		meta := fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files"))
-		content = append(content, m.theme.bodyBold.Render(truncateWidth(head+"  "+meta, innerW)))
-
-		srcLine := entry.Prepared.Item.Repo
+		parts := []string{s.Name, fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files"))}
+		src := entry.Prepared.Item.Repo
 		if entry.Prepared.ShortSHA != "" {
-			srcLine += " @ " + entry.Prepared.ShortSHA
+			src += " @ " + entry.Prepared.ShortSHA
 		}
-		if srcLine != "" {
-			content = append(content, m.theme.muted.Render(truncateWidth(srcLine, innerW)))
+		if strings.TrimSpace(src) != "" {
+			parts = append(parts, src)
+		}
+		content = append(content, m.theme.bodyBold.Render(truncateWidth(parts[0], innerW)))
+		if len(parts) > 1 {
+			content = append(content, m.theme.muted.Render(truncateWidth(strings.Join(parts[1:], " · "), innerW)))
 		}
 		if entry.Scripts > 0 {
 			warn := fmt.Sprintf("! Contains %d script %s (never executed by Skillparcel)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
@@ -1117,19 +1151,19 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
 			}
 		}
-		renderTargets(entry)
+		renderTargets(entry, "  ")
 		for _, miss := range entry.Prepared.MissingDeps {
 			label := sanitizeOneLine(miss.Name)
 			if label == "" {
 				label = sanitizeOneLine(miss.Raw)
 			}
-			note := fmt.Sprintf("! Unresolved dependency: %s (not fetched automatically)", label)
+			note := fmt.Sprintf("  ! Unresolved dependency: %s (not fetched automatically)", label)
 			for _, w := range wrapWords(note, innerW) {
 				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
 			}
 		}
 		if entry.Prepared.DepCapped {
-			note := fmt.Sprintf("! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps)
+			note := fmt.Sprintf("  ! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps)
 			for _, w := range wrapWords(note, innerW) {
 				content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
 			}
@@ -1140,7 +1174,31 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		if len(content) > 0 {
 			content = append(content, "")
 		}
-		content = append(content, m.theme.sectionLabel.Render(truncateWidth("Dependencies (optional — Space toggles, PgUp/PgDn scroll)", innerW)))
+		selectedDeps := 0
+		for _, idx := range depIndices {
+			if m.modal.installEntries[idx].Selected {
+				selectedDeps++
+			}
+		}
+		heading := fmt.Sprintf("Dependencies (%d optional)", len(depIndices))
+		if selectedDeps > 0 {
+			heading = fmt.Sprintf("Dependencies (%d of %d selected)", selectedDeps, len(depIndices))
+		}
+		content = append(content, m.theme.sectionLabel.Render(truncateWidth(heading, innerW)))
+		content = append(content, m.theme.muted.Render(truncateWidth("↑/↓ move · Space toggle · PgUp/PgDn scroll", innerW)))
+
+		maxDepNameW := 0
+		for _, idx := range depIndices {
+			if s := m.modal.installEntries[idx].Prepared.Skill; s != nil {
+				if w := lipgloss.Width(s.Name); w > maxDepNameW {
+					maxDepNameW = w
+				}
+			}
+		}
+		if maxDepNameW > 22 {
+			maxDepNameW = 22
+		}
+
 		for _, idx := range depIndices {
 			entry := m.modal.installEntries[idx]
 			s := entry.Prepared.Skill
@@ -1148,49 +1206,90 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 				continue
 			}
 			depLines[idx] = len(content)
+			focused := idx == focusedEntryIdx
+			expanded := focused || entry.Selected
 			pointer := "  "
-			if idx == focusedEntryIdx {
+			if focused {
 				pointer = "▸ "
 			}
 			box := "[ ]"
 			if entry.Selected {
 				box = "[x]"
 			}
-			meta := fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files"))
-			row := fmt.Sprintf("%s%s %s  %s", pointer, box, s.Name, meta)
-			rowStyle := m.theme.bodyBold
-			if idx == focusedEntryIdx {
-				rowStyle = m.theme.accent
-			}
-			content = append(content, rowStyle.Render(truncateWidth(row, innerW)))
+			pad := max(2, maxDepNameW-lipgloss.Width(s.Name)+2)
+			var metaParts []string
 			if len(entry.Prepared.RequiredBy) > 0 {
-				why := "    needed by " + strings.Join(entry.Prepared.RequiredBy, ", ")
-				content = append(content, m.theme.muted.Render(truncateWidth(why, innerW)))
+				metaParts = append(metaParts, "needed by "+strings.Join(entry.Prepared.RequiredBy, ", "))
 			}
+			metaParts = append(metaParts, fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files")))
 			if entry.Scripts > 0 {
-				warn := fmt.Sprintf("    ! Contains %d script %s (never executed)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
-				for _, w := range wrapWords(warn, innerW) {
-					content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
-				}
+				metaParts = append(metaParts, fmt.Sprintf("! %d script", entry.Scripts))
 			}
-			renderTargets(entry)
-			for _, miss := range entry.Prepared.MissingDeps {
-				label := sanitizeOneLine(miss.Name)
-				if label == "" {
-					label = sanitizeOneLine(miss.Raw)
+			if slicesHasBlocked(entry.Targets) {
+				metaParts = append(metaParts, "! conflict")
+			}
+
+			left := fmt.Sprintf("%s%s %s", pointer, box, s.Name)
+			meta := strings.Join(metaParts, " · ")
+			rowStyle := m.theme.bodyBold
+			if focused {
+				rowStyle = m.theme.accent
+			} else if !entry.Selected {
+				rowStyle = m.theme.body
+			}
+			if lipgloss.Width(left)+pad+lipgloss.Width(meta) <= innerW {
+				content = append(content, rowStyle.Render(left)+strings.Repeat(" ", pad)+m.theme.muted.Render(meta))
+			} else {
+				content = append(content, rowStyle.Render(truncateWidth(left, innerW)))
+				content = append(content, m.theme.muted.Render(truncateWidth("      "+meta, innerW)))
+			}
+
+			if expanded {
+				if entry.Scripts > 0 {
+					warn := fmt.Sprintf("      ! Contains %d script %s (never executed)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
+					for _, w := range wrapWords(warn, innerW) {
+						content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+					}
 				}
-				note := fmt.Sprintf("    ! Unresolved dependency: %s (not fetched automatically)", label)
-				for _, w := range wrapWords(note, innerW) {
-					content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+				renderTargets(entry, "      ")
+				for _, miss := range entry.Prepared.MissingDeps {
+					label := sanitizeOneLine(miss.Name)
+					if label == "" {
+						label = sanitizeOneLine(miss.Raw)
+					}
+					note := fmt.Sprintf("      ! Unresolved dependency: %s (not fetched automatically)", label)
+					for _, w := range wrapWords(note, innerW) {
+						content = append(content, m.theme.statusWarn.Render(truncateWidth(w, innerW)))
+					}
 				}
+			} else if len(entry.Prepared.MissingDeps) > 0 {
+				var labels []string
+				for _, miss := range entry.Prepared.MissingDeps {
+					label := sanitizeOneLine(miss.Name)
+					if label == "" {
+						label = sanitizeOneLine(miss.Raw)
+					}
+					labels = append(labels, label)
+				}
+				note := "      ! Unresolved dependency: " + strings.Join(labels, ", ")
+				content = append(content, m.theme.statusWarn.Render(truncateWidth(note, innerW)))
 			}
 		}
 	}
 	return content, depLines
 }
 
+func slicesHasBlocked(targets []installPreviewTarget) bool {
+	for _, t := range targets {
+		if t.Status == skills.Blocked {
+			return true
+		}
+	}
+	return false
+}
+
 func (m Model) renderInstallPreviewModal(width, height int) string {
-	lay := computeChoiceModalLayout(width, height, 76)
+	lay := computeChoiceModalLayout(width, height, 84)
 	content := m.installPreviewLines(lay.innerW)
 	primary := 0
 	selectedDeps := 0

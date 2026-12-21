@@ -89,14 +89,14 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 		"phase-loop",
 		"Unresolved dependency: ext/missing-repo",
 		"Unresolved dependency: ext/transitive-other",
-		"Dependencies (optional",
+		"Dependencies (",
 		"PgUp/PgDn scroll",
 		"[ ] full-stop",
 		"[ ] full-send",
 		"[ ] shared-tool",
 		"needed by phase-loop",
 		"needed by full-stop",
-		"Contains 1 script file",
+		"! 1 script",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("preview modal missing %q:\n%s", want, rendered)
