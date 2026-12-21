@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -177,6 +179,9 @@ func TestInstalledInstallMissingDepsFallsBackToDiscover(t *testing.T) {
 	m = next.(Model)
 	if m.tab != TabDiscover || m.searchInput.Value() != "external-helper" || m.modal.kind != modalNone {
 		t.Fatalf("expected Discover search for external-helper, got tab=%d query=%q modal=%d", m.tab, m.searchInput.Value(), m.modal.kind)
+	}
+	if m.status != "Not found in the source repo: external-helper. Pick a source in Discover." {
+		t.Errorf("status should be a plain sentence: %q", m.status)
 	}
 
 	// A personal skill has no known source: go straight to Discover.
@@ -515,7 +520,7 @@ func TestDepOnlyPreviewShowsDependencyLimit(t *testing.T) {
 	helperDir := writeDepSkill(t, t.TempDir(), "helper", "Helper.\n")
 	next, _ := m.openDepPreview([]PreparedSkill{
 		{Item: DiscoverItem{Name: "helper"}, Skill: readDepSkill(t, helperDir), IsDep: true, RequiredBy: []string{"main"}, DepCapped: true},
-	}, nil, "Not found")
+	}, nil, nil, "Not found")
 	m = next.(Model)
 	view := stripStyles(m.renderInstallPreviewModal(100, 40))
 	if !strings.Contains(view, "Dependency limit") {
@@ -523,31 +528,32 @@ func TestDepOnlyPreviewShowsDependencyLimit(t *testing.T) {
 	}
 }
 
-func TestInstalledInstallMissingDepsLocalFolderAliasAndBadSibling(t *testing.T) {
-	m := newDepsTestModel(t, nil)
-	pack := filepath.Join(t.TempDir(), "pack")
-	mainDir := writeDepSkill(t, pack, "main-skill", "Read [helper](../helper-dir/SKILL.md) and [bad](../bad/SKILL.md).\n")
-	aliasDir := filepath.Join(pack, "helper-dir")
-	if err := os.MkdirAll(aliasDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(aliasDir, "SKILL.md"), []byte("---\nname: helper\ndescription: Helper.\n---\nHelp.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	badDir := writeDepSkill(t, pack, "bad", "Bad.\n")
+func writeBadSkill(t *testing.T, pack, name, body string) {
+	t.Helper()
+	dir := writeDepSkill(t, pack, name, body)
+	// A symlink in the folder makes ReadSource fail.
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(badDir, "link.txt")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(dir, "link.txt")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestInstalledInstallMissingDepsLocalBadSibling(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	pack := filepath.Join(t.TempDir(), "pack")
+	mainDir := writeDepSkill(t, pack, "main-skill", "Read [helper](../helper/SKILL.md) and [bad](../bad/SKILL.md).\n")
+	writeDepSkill(t, pack, "helper", "Helper.\n")
+	writeBadSkill(t, pack, "bad", "Read [deep](../deep/SKILL.md).\n")
+	writeDepSkill(t, pack, "deep", "Deep.\n")
 	m.tab = TabInstalled
 	m.installedItems = []installedSkillItem{{
 		Name:    "main-skill",
 		Managed: true,
 		Source:  mainDir,
-		Deps:    []skills.DepStatus{{Name: "helper-dir"}, {Name: "bad"}},
+		Deps:    []skills.DepStatus{{Name: "helper"}, {Name: "bad"}},
 	}}
 
 	m, _ = pressKey(t, m, 'i')
@@ -555,10 +561,123 @@ func TestInstalledInstallMissingDepsLocalFolderAliasAndBadSibling(t *testing.T) 
 		t.Fatalf("expected preview, got kind=%d status=%q", m.modal.kind, m.status)
 	}
 	view := stripStyles(m.renderInstallPreviewModal(100, 40))
-	for _, want := range []string{"[x] helper", "bad (invalid SKILL.md)"} {
-		if !strings.Contains(view, want) {
-			t.Errorf("preview missing %q:\n%s", want, view)
+	if !strings.Contains(view, "[x] helper") || !strings.Contains(view, "! Invalid SKILL.md: bad.") {
+		t.Errorf("preview missing helper or invalid note:\n%s", view)
+	}
+	if !strings.Contains(m.status, "Skipped because only an invalid skill needs them: deep.") {
+		t.Errorf("status should name the skipped helper: %q", m.status)
+	}
+	if strings.Contains(view, "] deep") {
+		t.Errorf("deep should not be offered:\n%s", view)
+	}
+
+	// With only the bad sibling missing, the status names the real cause.
+	m = newDepsTestModel(t, nil)
+	m.tab = TabInstalled
+	m.installedItems = []installedSkillItem{{
+		Name:    "main-skill",
+		Managed: true,
+		Source:  mainDir,
+		Deps:    []skills.DepStatus{{Name: "bad"}},
+	}}
+	m, _ = pressKey(t, m, 'i')
+	if m.modal.kind != modalNone || m.tab != TabInstalled || !strings.Contains(m.status, "Invalid SKILL.md: bad.") {
+		t.Errorf("bad only: kind=%d tab=%d status=%q", m.modal.kind, m.tab, m.status)
+	}
+}
+
+func TestPreviewToggleOnlyMovesHelpersOfThatDep(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	src := t.TempDir()
+	read := func(name string) *skills.Skill { return readDepSkill(t, writeDepSkill(t, src, name, name+".\n")) }
+	entries := m.buildInstallPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "d"}, Skill: read("d"), IsDep: true, RequiredBy: []string{"main"}},
+		{Item: DiscoverItem{Name: "h"}, Skill: read("h"), IsDep: true, RequiredBy: []string{"d"}},
+		{Item: DiscoverItem{Name: "x"}, Skill: read("x"), IsDep: true, RequiredBy: []string{"main"}},
+	})
+	m.openInstallPreviewModal(entries)
+	box := func(name string) string {
+		for _, e := range m.modal.installEntries {
+			if e.Prepared.Skill.Name == name {
+				if e.Selected {
+					return "x"
+				}
+				return " "
+			}
 		}
+		return "?"
+	}
+
+	m, _ = pressKey(t, m, ' ') // uncheck d -> h follows
+	if box("d") != " " || box("h") != " " || box("x") != "x" {
+		t.Fatalf("after uncheck d: d=%q h=%q x=%q", box("d"), box("h"), box("x"))
+	}
+	m, _ = pressKey(t, m, ' ') // check d again -> h follows
+	if box("d") != "x" || box("h") != "x" {
+		t.Fatalf("after re-check d: d=%q h=%q", box("d"), box("h"))
+	}
+	m, _ = pressKey(t, m, ' ') // uncheck d
+	m.modal.depCursor = 1
+	m, _ = pressKey(t, m, ' ') // check h alone
+	m.modal.depCursor = 2
+	m, _ = pressKey(t, m, ' ') // uncheck unrelated x
+	if box("h") != "x" || box("x") != " " {
+		t.Errorf("unchecking x must not touch h: h=%q x=%q", box("h"), box("x"))
+	}
+}
+
+func TestPreviewBlockedDepAndItsHelper(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	src := t.TempDir()
+	conflictDir := writeDepSkill(t, src, "conflict-dep", "Repo copy.\n")
+	childDir := writeDepSkill(t, src, "child", "Child.\n")
+	writeDepSkill(t, filepath.Join(m.home, ".agents", "skills"), "conflict-dep", "Different local copy.\n")
+	entries := m.buildInstallPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "conflict-dep"}, Skill: readDepSkill(t, conflictDir), IsDep: true, RequiredBy: []string{"main"}},
+		{Item: DiscoverItem{Name: "child"}, Skill: readDepSkill(t, childDir), IsDep: true, RequiredBy: []string{"conflict-dep"}},
+	})
+	m.openInstallPreviewModal(entries)
+
+	m, _ = pressKey(t, m, 'a')
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	if !strings.Contains(view, "[ ] conflict-dep") || !strings.Contains(view, "[ ] child") {
+		t.Errorf("a must not select a helper of a blocked dep:\n%s", view)
+	}
+	m.modal.depCursor = 0
+	m, _ = pressKey(t, m, ' ')
+	if m.modal.installEntries[0].Selected || !strings.Contains(m.status, "cannot install") {
+		t.Errorf("Space on a blocked dep: selected=%v status=%q", m.modal.installEntries[0].Selected, m.status)
+	}
+	if title := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(title, "Choose dependencies to install") {
+		t.Errorf("title with nothing selected:\n%s", title)
+	}
+}
+
+func TestFetchRepoDepsTimeoutAndMerge(t *testing.T) {
+	repo, _ := github.Parse("owner/repo")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := fetchRepoDeps(ctx, func(context.Context, []DiscoverItem) ([]PreparedSkill, error) {
+		return nil, fmt.Errorf("wrap: %w", errSkillNotInRepo)
+	}, repo, "parent", []string{"a", "b"})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("timeout should return the context error, got %v", err)
+	}
+
+	src := t.TempDir()
+	shared := readDepSkill(t, writeDepSkill(t, src, "shared", "Shared.\n"))
+	out, unfound, err := fetchRepoDeps(context.Background(), func(context.Context, []DiscoverItem) ([]PreparedSkill, error) {
+		return []PreparedSkill{
+			{Skill: shared, IsDep: true, RequiredBy: []string{"A"}, MissingDeps: []skills.MissingDep{{Raw: "x.md", RequiredBy: "shared"}}},
+			{Skill: shared, IsDep: true, RequiredBy: []string{"a", "B"}, MissingDeps: []skills.MissingDep{{Raw: "y.md", RequiredBy: "shared"}}, DepCapped: true},
+		}, nil
+	}, repo, "parent", []string{"shared"})
+	if err != nil || len(unfound) != 0 || len(out) != 1 {
+		t.Fatalf("merge: out=%d unfound=%v err=%v", len(out), unfound, err)
+	}
+	got := out[0]
+	if strings.Join(got.RequiredBy, ",") != "A,B" || len(got.MissingDeps) != 2 || !got.DepCapped {
+		t.Errorf("merge: requiredBy=%v missing=%v capped=%v", got.RequiredBy, got.MissingDeps, got.DepCapped)
 	}
 }
 

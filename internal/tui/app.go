@@ -969,6 +969,7 @@ func (m Model) renderFooter(width int) string {
 				{"s", "share"},
 				{"r", "repair"},
 				{"d", "del"},
+				{"1-3", "tabs"},
 				{"q", "quit"},
 			}
 		case width >= 46:

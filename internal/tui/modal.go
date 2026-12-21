@@ -408,11 +408,14 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case key.Matches(km, m.keys.Toggle):
 		if len(depIndices) > 0 && m.modal.depCursor >= 0 && m.modal.depCursor < len(depIndices) {
 			idx := depIndices[m.modal.depCursor]
-			m.modal.installEntries[idx].Selected = !m.modal.installEntries[idx].Selected
-			if !m.modal.installEntries[idx].Selected {
-				// Also uncheck helpers that only this dependency needed.
-				uncheckOrphanDeps(m.modal.installEntries)
+			e := &m.modal.installEntries[idx]
+			if allTargetsBlocked(e.Targets) {
+				m.setStatus(fmt.Sprintf("%s conflicts with an existing copy for every agent, so it cannot install.", e.Prepared.Skill.Name), statusToneWarn)
+				return m, nil
 			}
+			e.Selected = !e.Selected
+			// Helpers follow the dependency that needs them.
+			toggleHelpersOf(m.modal.installEntries, e.Prepared.Skill.Name, e.Selected)
 		}
 		return m, nil
 	case key.Matches(km, m.keys.SelectAll):
@@ -430,6 +433,8 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 			e := &m.modal.installEntries[idx]
 			e.Selected = selectAll && !allTargetsBlocked(e.Targets)
 		}
+		// Helpers of a blocked dependency stay unchecked too.
+		uncheckOrphanDeps(m.modal.installEntries)
 		return m, nil
 	case key.Matches(km, m.keys.Up):
 		if len(depIndices) > 0 {
@@ -1352,7 +1357,9 @@ func (m Model) renderInstallPreviewModal(width, height int) string {
 		}
 	}
 	title := fmt.Sprintf("Install %d %s?", primary, pluralize(primary, "skill", "skills"))
-	if primary == 0 {
+	if primary == 0 && selectedDeps == 0 {
+		title = "Choose dependencies to install"
+	} else if primary == 0 {
 		title = fmt.Sprintf("Install %d %s?", selectedDeps, pluralize(selectedDeps, "dependency", "dependencies"))
 	} else if selectedDeps > 0 {
 		title = fmt.Sprintf("Install %d %s + %d %s?", primary, pluralize(primary, "skill", "skills"), selectedDeps, pluralize(selectedDeps, "dep", "deps"))

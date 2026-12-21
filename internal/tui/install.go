@@ -544,15 +544,12 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 	m.installFallbackQuery = ""
 	if msg.err != nil {
 		m.closeModal()
-		if fallback != "" && errors.Is(msg.err, errSkillNotInRepo) {
-			return m.searchDiscoverFor(fallback, fmt.Sprintf("Cannot fetch %s from its source (%s). Pick a source in Discover.", fallback, sanitizeOneLine(msg.err.Error())))
-		}
 		m.setStatus(fmt.Sprintf("Install failed: %s", sanitizeOneLine(msg.err.Error())), statusToneErr)
 		return m, nil
 	}
 	if fallback != "" {
 		m.closeModal()
-		return m.openDepPreview(msg.prepared, msg.unfound, "Not found in the source repo")
+		return m.openDepPreview(msg.prepared, msg.unfound, nil, "Not found in the source repo")
 	}
 	if len(msg.prepared) == 0 {
 		m.closeModal()
@@ -571,24 +568,34 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 }
 
 // openDepPreview opens the install preview for fetched missing dependencies.
-// Names the source does not have show as a note in the preview and in the
-// status line. When nothing is left to install, it opens Discover for them.
-func (m Model) openDepPreview(prepared []PreparedSkill, unfound []string, notFoundLabel string) (tea.Model, tea.Cmd) {
+// unfound names the source does not have; problems are other notes, such as
+// unreadable skills. Both show in the preview and the status line. When
+// nothing is left to install, it opens Discover for the first unfound name.
+func (m Model) openDepPreview(prepared []PreparedSkill, unfound, problems []string, notFoundLabel string) (tea.Model, tea.Cmd) {
 	entries := m.buildInstallPreview(prepared)
-	unfoundNote := ""
+	var parts []string
 	if len(unfound) > 0 {
-		unfoundNote = fmt.Sprintf("%s: %s.", notFoundLabel, strings.Join(unfound, ", "))
+		parts = append(parts, fmt.Sprintf("%s: %s.", notFoundLabel, strings.Join(unfound, ", ")))
 	}
+	parts = append(parts, problems...)
+	unfoundNote := strings.Join(parts, " ")
 	if len(entries) == 0 {
 		if len(unfound) > 0 {
 			return m.searchDiscoverFor(unfound[0], unfoundNote+" Pick a source in Discover.")
 		}
+		if unfoundNote != "" {
+			m.setStatus(unfoundNote, statusToneWarn)
+			return m, nil
+		}
 		m.setStatus("Everything is already installed for your agents.", statusToneOk)
 		return m, nil
 	}
+	if len(unfound) > 0 {
+		unfoundNote += " Search Discover for them."
+	}
 	var notes []string
 	if unfoundNote != "" {
-		notes = append(notes, "! "+unfoundNote+" Search Discover for them.")
+		notes = append(notes, "! "+unfoundNote)
 	}
 	if slices.ContainsFunc(prepared, func(p PreparedSkill) bool { return p.DepCapped }) {
 		notes = append(notes, fmt.Sprintf("! Dependency limit (%d) reached; extra dependencies skipped.", skills.MaxResolvedDeps))
@@ -596,7 +603,7 @@ func (m Model) openDepPreview(prepared []PreparedSkill, unfound []string, notFou
 	m.openInstallPreviewModal(entries)
 	m.modal.installNotes = notes
 	if unfoundNote != "" {
-		m.setStatus(unfoundNote+" Search Discover for them.", statusToneWarn)
+		m.setStatus(unfoundNote, statusToneWarn)
 	}
 	return m, nil
 }
@@ -703,6 +710,45 @@ func uncheckOrphanDeps(entries []installPreviewEntry) {
 				entries[i].Selected = false
 				changed = true
 			}
+		}
+	}
+}
+
+// toggleHelpersOf checks or unchecks the dependencies that only name needs,
+// and their own helpers. Unchecking skips a helper that another checked skill
+// still needs. Checking skips helpers with scripts or conflicts.
+func toggleHelpersOf(entries []installPreviewEntry, name string, selected bool) {
+	idxByName := make(map[string]int, len(entries))
+	for i, e := range entries {
+		idxByName[strings.ToLower(e.Prepared.Skill.Name)] = i
+	}
+	queue := []string{strings.ToLower(name)}
+	seen := map[string]bool{strings.ToLower(name): true}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for i := range entries {
+			e := &entries[i]
+			key := strings.ToLower(e.Prepared.Skill.Name)
+			if !e.Prepared.IsDep || seen[key] || e.Selected == selected {
+				continue
+			}
+			if !slices.ContainsFunc(e.Prepared.RequiredBy, func(r string) bool { return strings.EqualFold(r, cur) }) {
+				continue
+			}
+			if selected {
+				if e.Scripts > 0 || slicesHasBlocked(e.Targets) {
+					continue
+				}
+			} else if slices.ContainsFunc(e.Prepared.RequiredBy, func(r string) bool {
+				j, ok := idxByName[strings.ToLower(r)]
+				return !ok || entries[j].Selected
+			}) {
+				continue
+			}
+			e.Selected = selected
+			seen[key] = true
+			queue = append(queue, key)
 		}
 	}
 }

@@ -573,16 +573,12 @@ func (m Model) startInstallMissingDeps() (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if filepath.IsAbs(item.Source) {
-			prepared, unfound := prepareLocalMissingDeps(item.Source, m.home, item.Name, missing)
-			label := fmt.Sprintf("Not found next to %s", item.Name)
-			if len(prepared) == 0 {
-				return m.searchDiscoverFor(missing[0], fmt.Sprintf("%s: %s. Pick a source in Discover.", label, strings.Join(missing, ", ")))
-			}
-			if len(m.savedAgents) == 0 {
+			prepared, unfound, problems := prepareLocalMissingDeps(item.Source, m.home, item.Name, missing)
+			if len(prepared) > 0 && len(m.savedAgents) == 0 {
 				m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
 				return m, nil
 			}
-			return m.openDepPreview(prepared, unfound, label)
+			return m.openDepPreview(prepared, unfound, problems, fmt.Sprintf("Not found next to %s", item.Name))
 		}
 	}
 	return m.searchDiscoverFor(missing[0], fmt.Sprintf("No known source for %s. Pick one in Discover.", missing[0]))
@@ -626,7 +622,9 @@ func fetchRepoDeps(ctx context.Context, fn func(context.Context, []DiscoverItem)
 				}
 			}
 			for _, miss := range p.MissingDeps {
-				if !slices.ContainsFunc(out[i].MissingDeps, func(x skills.MissingDep) bool { return strings.EqualFold(x.Name, miss.Name) }) {
+				if !slices.ContainsFunc(out[i].MissingDeps, func(x skills.MissingDep) bool {
+					return strings.EqualFold(x.Name, miss.Name) && x.Raw == miss.Raw && strings.EqualFold(x.RequiredBy, miss.RequiredBy)
+				}) {
 					out[i].MissingDeps = append(out[i].MissingDeps, miss)
 				}
 			}
@@ -644,8 +642,10 @@ func fetchRepoDeps(ctx context.Context, fn func(context.Context, []DiscoverItem)
 		add(prepared)
 	case ctx.Err() != nil:
 		return nil, nil, ctx.Err()
-	case !errors.Is(err, errSkillNotInRepo) || len(missing) == 1:
+	case !errors.Is(err, errSkillNotInRepo):
 		return nil, nil, err
+	case len(missing) == 1:
+		unfound = missing
 	default:
 		for _, name := range missing {
 			prepared, err := fn(ctx, []DiscoverItem{itemFor(name)})
@@ -662,31 +662,21 @@ func fetchRepoDeps(ctx context.Context, fn func(context.Context, []DiscoverItem)
 			add(prepared)
 		}
 	}
-	if len(out) == 0 && len(unfound) > 0 {
-		return nil, nil, fmt.Errorf("%w: %s", errSkillNotInRepo, strings.Join(unfound, ", "))
-	}
 	return out, unfound, nil
 }
 
 // prepareLocalMissingDeps reads the missing dependencies of a local skill, and
 // their own dependencies, from the skill's parent folder. unfound lists the
-// missing names that are not there or cannot be read.
-func prepareLocalMissingDeps(skillDir, home, parent string, missing []string) (prepared []PreparedSkill, unfound []string) {
+// missing names that are not there. problems describes skills it cannot read
+// and the helpers it skips because of them.
+func prepareLocalMissingDeps(skillDir, home, parent string, missing []string) (prepared []PreparedSkill, unfound, problems []string) {
 	if info, err := os.Stat(skillDir); err != nil || !info.IsDir() {
-		return nil, missing
+		return nil, missing, nil
 	}
 	graph := skills.ResolveLocalSiblingDeps(skillDir, filepath.Dir(skillDir), home)
 	resolved := make(map[string]skills.ResolvedDep, len(graph.Resolved))
 	for _, dep := range graph.Resolved {
 		resolved[strings.ToLower(dep.Name)] = dep
-	}
-	// Older records can name a dependency by its folder name.
-	for _, dep := range graph.Resolved {
-		if base := strings.ToLower(filepath.Base(dep.Dir)); base != "" {
-			if _, ok := resolved[base]; !ok {
-				resolved[base] = dep
-			}
-		}
 	}
 
 	// Walk from the missing names through their own dependencies.
@@ -694,16 +684,15 @@ func prepareLocalMissingDeps(skillDir, home, parent string, missing []string) (p
 	seen := map[string]bool{strings.ToLower(parent): true}
 	queue := slices.Clone(missing)
 	for len(queue) > 0 {
-		dep, ok := resolved[strings.ToLower(queue[0])]
+		name := strings.ToLower(queue[0])
 		queue = queue[1:]
-		if !ok {
-			continue
-		}
-		name := strings.ToLower(dep.Name)
 		if seen[name] {
 			continue
 		}
 		seen[name] = true
+		if _, ok := resolved[name]; !ok {
+			continue
+		}
 		order = append(order, name)
 		queue = append(queue, graph.DepsBySkill[name]...)
 	}
@@ -714,17 +703,13 @@ func prepareLocalMissingDeps(skillDir, home, parent string, missing []string) (p
 	}
 
 	failed := make(map[string]bool)
+	var invalid []string
 	for _, name := range order {
 		dep := resolved[name]
-		// Skip helpers whose every requirer failed to read.
-		if len(dep.RequiredBy) > 0 && !slices.ContainsFunc(dep.RequiredBy, func(r string) bool { return !failed[strings.ToLower(r)] }) {
-			failed[name] = true
-			continue
-		}
 		ds, err := skills.ReadSource(dep.Dir)
 		if err != nil {
 			failed[name] = true
-			unfound = append(unfound, dep.Name+" (invalid SKILL.md)")
+			invalid = append(invalid, dep.Name)
 			continue
 		}
 		ds.Depends = slices.Clone(graph.DepsBySkill[name])
@@ -742,10 +727,32 @@ func prepareLocalMissingDeps(skillDir, home, parent string, missing []string) (p
 			MissingDeps: notes,
 		})
 	}
+	// Drop helpers that only unreadable skills need, until nothing changes.
+	var skipped []string
+	for changed := len(failed) > 0; changed; {
+		changed = false
+		kept := prepared[:0]
+		for _, p := range prepared {
+			if len(p.RequiredBy) > 0 && !slices.ContainsFunc(p.RequiredBy, func(r string) bool { return !failed[strings.ToLower(r)] }) {
+				failed[strings.ToLower(p.Skill.Name)] = true
+				skipped = append(skipped, p.Skill.Name)
+				changed = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		prepared = kept
+	}
+	if len(invalid) > 0 {
+		problems = append(problems, fmt.Sprintf("Invalid SKILL.md: %s.", strings.Join(invalid, ", ")))
+	}
+	if len(skipped) > 0 {
+		problems = append(problems, fmt.Sprintf("Skipped because only an invalid skill needs them: %s.", strings.Join(skipped, ", ")))
+	}
 	if len(prepared) > 0 && graph.Capped {
 		prepared[0].DepCapped = true
 	}
-	return prepared, unfound
+	return prepared, unfound, problems
 }
 
 // searchDiscoverFor opens Discover with query in the search box.

@@ -36,7 +36,7 @@ Run `skillparcel` to open the three-tab terminal interface.
 | --- | --- |
 | Global | `1`, `2`, `3`, `Tab`, `Shift+Tab` switch tabs. `q` quits. `Ctrl+C` quits right away. |
 | Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `Space` selects. `Enter` installs. |
-| Install preview | `↑`/`↓` move between dependencies. `Space` toggles one. `a` selects all or none, including dependencies with scripts. `Enter` confirms. `Esc` cancels. |
+| Install preview | `↑`/`↓` move between dependencies. `Space` toggles one and the helpers only it needs. `a` selects all or none, including dependencies with scripts, but not ones that conflict for every agent. `Enter` confirms. `Esc` cancels. |
 | Installed | `↑`/`↓` or `j`/`k` move. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. |
 | Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
 
