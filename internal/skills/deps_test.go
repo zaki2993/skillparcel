@@ -286,3 +286,133 @@ func TestPresentSkillPathsCheckDepsAndDependents(t *testing.T) {
 		t.Errorf("Dependents(full-stop) = %v, want [phase-loop]", got)
 	}
 }
+
+func TestParseDepsAliasesFolderLinksAndSiblingMentions(t *testing.T) {
+	raw := []byte(`---
+name: runner
+description: Uses multiple dep styles.
+requires:
+  - git
+  - node
+dependencies:
+  - pandas
+depends:
+  - alpha-one
+---
+
+See [gamma](../gamma-three) and [docs](../docs/) and [explicit](../beta-two/SKILL.md).
+Ignore [file](../notes.md) and [bad](../bad.dir).
+`)
+	// DeclaredDepNames includes only explicit depends: and SKILL.md links (never tool lists or bare folder links).
+	got := DeclaredDepNames("runner", raw)
+	want := []string{"alpha-one", "beta-two"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DeclaredDepNames = %v, want %v", got, want)
+	}
+
+	// AliasDepNames exposes candidate names so resolvers match only real siblings.
+	aliasGot := AliasDepNames("runner", raw)
+	wantAlias := []string{"git", "node", "pandas"}
+	if !reflect.DeepEqual(aliasGot, wantAlias) {
+		t.Errorf("AliasDepNames = %v, want %v", aliasGot, wantAlias)
+	}
+
+	// SiblingMentions: tstack-style backticks, args, bold/colon slash commands, and hyphenated prose slugs.
+	body := []byte(`---
+name: full-stop
+description: Stop at PR gate.
+---
+
+Use ` + "`babysit-pr,`" + ` and ` + "`/babysit-pr 123`" + ` and ` + "`deploy-check <env>`" + ` and ` + "`/council:`" + `.
+Run **/council** now or Run:/review-tool.
+In prose, leaving-pr-comments handles feedback.
+Do not match plain English word test or plan, or backticked single word ` + "`plan`" + ` / ` + "`test`" + ` / ` + "`docs`" + `.
+Do not match shell ` + "`go test ./...`" + ` or filename full-send.md.
+Do not match URL https://example.com/?q=url-skill or https://example.com/#frag-skill or https://github.com/o/r/tree/main/skills/file-pr.
+Do not match link target [see](/link-only) or [guide](https://example.com/a_(b)/nested-only) or html href="/html-only".
+Do not match self full-stop or ` + "`full-stop`" + `.
+
+` + "```sh\n/modernize\nbabysit-other\n```" + `
+`)
+	siblings := []string{
+		"full-stop", "babysit-pr", "deploy-check", "council", "review-tool", "leaving-pr-comments",
+		"test", "plan", "docs", "full-send", "url-skill", "frag-skill", "file-pr", "link-only", "nested-only", "html-only",
+		"modernize", "babysit-other",
+	}
+	mentions := SiblingMentions("full-stop", body, siblings)
+	wantMentions := []string{"babysit-pr", "council", "deploy-check", "leaving-pr-comments", "review-tool"}
+	if !reflect.DeepEqual(mentions, wantMentions) {
+		t.Errorf("SiblingMentions = %v, want %v", mentions, wantMentions)
+	}
+
+	// ResolveSkillDeps keeps folder links and aliases only when matching real siblings.
+	combo := []byte("---\nname: runner\ndescription: Combo.\nrequires: [git, real-alias]\ndepends: [explicit-dep]\n---\nSee [c](../council) and [d](../docs).\n")
+	comboGot := ResolveSkillDeps("runner", combo, []string{"real-alias", "council"})
+	comboWant := []string{"council", "explicit-dep", "real-alias"}
+	if !reflect.DeepEqual(comboGot, comboWant) {
+		t.Errorf("ResolveSkillDeps = %v, want %v", comboGot, comboWant)
+	}
+}
+
+func TestResolveRepoDepsHandlesAliasesAndIgnoresNonSkillFolders(t *testing.T) {
+	root := t.TempDir()
+	seed := writeTestSkill(t, filepath.Join(root, "skills", "runner"), "runner",
+		"See [docs](../docs) and [real](../real-folder/).")
+	// Add requires: [git, real-alias] onto runner.
+	md := "---\nname: runner\ndescription: Runner.\nrequires:\n  - git\n  - real-alias\n---\n\nSee [docs](../docs) and [real](../real-folder/).\n"
+	if err := os.WriteFile(filepath.Join(seed, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Non-skill docs folder (no SKILL.md).
+	if err := os.MkdirAll(filepath.Join(root, "skills", "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestSkill(t, filepath.Join(root, "skills", "real-folder"), "real-folder", "Folder linked.")
+	writeTestSkill(t, filepath.Join(root, "skills", "real-alias"), "real-alias", "Alias linked.")
+
+	graph := ResolveRepoDeps(root, []string{seed}, nil)
+	if len(graph.Missing) != 0 {
+		t.Errorf("unexpected Missing deps (git or docs leaked): %+v", graph.Missing)
+	}
+	names := make([]string, 0, len(graph.Resolved))
+	for _, r := range graph.Resolved {
+		names = append(names, r.Name)
+	}
+	slices.Sort(names)
+	want := []string{"real-alias", "real-folder"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("ResolveRepoDeps names = %v, want %v", names, want)
+	}
+}
+
+func TestResolveRepoDepsDetectsTstackStyleMentions(t *testing.T) {
+	root := t.TempDir()
+	seed := writeTestSkill(t, filepath.Join(root, "skills", "full-stop"), "full-stop",
+		"Once the PR is filed, use `babysit-pr`.")
+	writeTestSkill(t, filepath.Join(root, "skills", "babysit-pr"), "babysit-pr",
+		"Delegate replies to leaving-pr-comments.")
+	writeTestSkill(t, filepath.Join(root, "skills", "leaving-pr-comments"), "leaving-pr-comments",
+		"Write short comments.")
+	writeTestSkill(t, filepath.Join(root, "skills", "unrelated"), "unrelated",
+		"Nothing here.")
+
+	graph := ResolveRepoDeps(root, []string{seed}, nil)
+	if len(graph.Missing) != 0 {
+		t.Errorf("unexpected Missing deps: %+v", graph.Missing)
+	}
+	names := make([]string, 0, len(graph.Resolved))
+	for _, r := range graph.Resolved {
+		names = append(names, r.Name)
+	}
+	slices.Sort(names)
+	want := []string{"babysit-pr", "leaving-pr-comments"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("ResolveRepoDeps names = %v, want %v", names, want)
+	}
+	if !slices.Equal(graph.DepsBySkill["full-stop"], []string{"babysit-pr"}) {
+		t.Errorf("DepsBySkill[full-stop] = %v, want [babysit-pr]", graph.DepsBySkill["full-stop"])
+	}
+	if !slices.Equal(graph.DepsBySkill["babysit-pr"], []string{"leaving-pr-comments"}) {
+		t.Errorf("DepsBySkill[babysit-pr] = %v, want [leaving-pr-comments]", graph.DepsBySkill["babysit-pr"])
+	}
+}

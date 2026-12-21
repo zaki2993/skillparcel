@@ -55,6 +55,7 @@ type DiscoverItem struct {
 	Installs    int
 	Official    bool
 	Categories  []string
+	Depends     []string
 	Origin      string // "catalog", "live", "github"
 	Enriched    bool
 }
@@ -155,6 +156,7 @@ func entryToDiscoverItem(e catalog.Entry) DiscoverItem {
 		Installs:    e.Installs,
 		Official:    e.Official,
 		Categories:  slices.Clone(e.Categories),
+		Depends:     slices.Clone(e.Depends),
 		Origin:      "catalog",
 		Enriched:    true,
 	}
@@ -177,6 +179,9 @@ func applyLookupDetail(item *DiscoverItem, d registry.Detail) {
 	item.Stars = d.Stars
 	item.License = sanitizeOneLine(d.License)
 	item.Categories = slices.Clone(d.Categories)
+	if len(d.Depends) > 0 || len(item.Depends) == 0 {
+		item.Depends = slices.Clone(d.Depends)
+	}
 	item.Enriched = true
 }
 
@@ -207,6 +212,8 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 	repoDesc := catalog.CleanDescription(meta.Description)
 	repoStr := canonical.String()
 	items := make([]DiscoverItem, len(filtered))
+	raws := make([][]byte, len(filtered))
+	bases := make([]string, len(filtered))
 
 	for start := 0; start < len(filtered); start += repoBrowseBatchSize {
 		if ctx.Err() != nil {
@@ -229,6 +236,7 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 				name := fallbackName
 				desc := repoDesc
 				if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, filePath); err == nil {
+					raws[idx] = raw
 					fmName, fmDesc := skills.ParseFrontmatter(raw)
 					if clean := sanitizeOneLine(fmName); clean != "" {
 						name = clean
@@ -238,6 +246,7 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 					}
 				}
 				name = sanitizeOneLine(name)
+				bases[idx] = fallbackName
 				items[idx] = DiscoverItem{
 					Key:         repoKey(repoStr, dir),
 					Name:        name,
@@ -255,6 +264,46 @@ func browseGitHubRepo(ctx context.Context, repo github.Repo) ([]DiscoverItem, er
 			}()
 		}
 		wg.Wait()
+	}
+
+	// Extract sibling dependencies from already-fetched SKILL.md bodies with zero extra requests.
+	var siblings []string
+	baseToName := make(map[string]string, len(items))
+	seenSib := make(map[string]bool, len(items)*2)
+	addSib := func(s string) {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "" || seenSib[low] {
+			return
+		}
+		seenSib[low] = true
+		siblings = append(siblings, s)
+	}
+	for i, it := range items {
+		addSib(it.Name)
+		if bases[i] != "" {
+			lowBase := strings.ToLower(bases[i])
+			if _, exists := baseToName[lowBase]; !exists {
+				baseToName[lowBase] = it.Name
+			}
+			addSib(bases[i])
+		}
+	}
+	for i := range items {
+		if len(raws[i]) == 0 {
+			continue
+		}
+		rawDeps := skills.ResolveSkillDeps(items[i].Name, raws[i], siblings)
+		var resolved []string
+		for _, d := range rawDeps {
+			if canon, ok := baseToName[strings.ToLower(d)]; ok {
+				d = canon
+			}
+			if strings.EqualFold(d, items[i].Name) {
+				continue
+			}
+			resolved = skills.MergeDepNames(resolved, []string{d})
+		}
+		items[i].Depends = resolved
 	}
 	return items, nil
 }
@@ -923,12 +972,22 @@ func (m *Model) refreshInstalledCache() {
 	installedByAgent := make(map[string]map[string]bool)
 	installedPaths := make(map[string]map[string]string)
 
+	configured := m.configuredAgents()
+	selectedSet := make(map[string]bool, len(configured))
+	for _, a := range configured {
+		selectedSet[a.Command] = true
+	}
+
 	mark := func(agentID, skillName, skillPath string) {
 		key := strings.ToLower(strings.TrimSpace(skillName))
 		if key == "" {
 			return
 		}
-		installedSkills[key] = true
+		// Scope installedSkills to configured agents when agents are set so
+		// Discover dependency checkmarks match Status, Installed, and list.
+		if len(selectedSet) == 0 || selectedSet[agentID] || agentID == "" {
+			installedSkills[key] = true
+		}
 		if agentID != "" {
 			if installedByAgent[agentID] == nil {
 				installedByAgent[agentID] = make(map[string]bool)
@@ -1558,12 +1617,19 @@ func (m Model) renderDiscoverInspector(width, height int) string {
 		}
 	}
 
-	// Reserve space at bottom for GitHub link and Agent status.
+	// Reserve space at bottom for GitHub link, Dependencies, and Status.
 	linkLines := m.buildInspectorLinkLines(item, innerW)
+	depLines := m.buildInspectorDepLines(item, innerW)
 	agentLines := m.buildInspectorAgentLines(item, innerW)
 	reserve := 0
 	if len(linkLines) > 0 {
 		reserve += len(linkLines)
+		if innerH >= 14 {
+			reserve++
+		}
+	}
+	if len(depLines) > 0 {
+		reserve += len(depLines)
 		if innerH >= 14 {
 			reserve++
 		}
@@ -1616,6 +1682,19 @@ func (m Model) renderDiscoverInspector(width, height int) string {
 				break
 			}
 			lines = append(lines, ll)
+		}
+	}
+
+	// Related skills / dependencies section.
+	if len(depLines) > 0 && len(lines) < innerH {
+		if innerH >= 14 && len(lines)+len(depLines) < innerH {
+			lines = append(lines, "")
+		}
+		for _, dl := range depLines {
+			if len(lines) >= innerH {
+				break
+			}
+			lines = append(lines, dl)
 		}
 	}
 
@@ -1692,6 +1771,11 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 		linkLine = m.theme.muted.Render(truncateWidth(item.Repo, width))
 	}
 
+	var depLine string
+	if height >= 5 && len(item.Depends) > 0 {
+		depLine = m.renderCompactDepLine(item.Depends, width)
+	}
+
 	var agentLine string
 	if height >= 4 {
 		agentLine = m.renderCompactAgentLine(item.Name, width)
@@ -1699,6 +1783,9 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 
 	reserveBottom := 0
 	if linkLine != "" {
+		reserveBottom++
+	}
+	if depLine != "" {
 		reserveBottom++
 	}
 	if agentLine != "" {
@@ -1729,10 +1816,31 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 	if linkLine != "" && len(lines) < height {
 		lines = append(lines, linkLine)
 	}
+	if depLine != "" && len(lines) < height {
+		lines = append(lines, depLine)
+	}
 	if agentLine != "" && len(lines) < height {
 		lines = append(lines, agentLine)
 	}
 	return fitLines(lines, height)
+}
+
+func (m Model) renderCompactDepLine(deps []string, width int) string {
+	label := m.theme.sectionLabel.Render("Deps: ")
+	labelW := lipgloss.Width(label)
+	if labelW >= width {
+		return ""
+	}
+	sep := m.theme.footerSep.Render(" · ")
+	var parts []string
+	for _, d := range deps {
+		if m.isSkillInstalled(d) {
+			parts = append(parts, m.theme.statusInstalled.Render(d+" ✓"))
+		} else {
+			parts = append(parts, m.theme.statusWarn.Render(d+" ○"))
+		}
+	}
+	return truncateStyledLine(label+strings.Join(parts, sep), width)
 }
 
 func (m Model) renderCompactAgentLine(skillName string, width int) string {
@@ -1774,26 +1882,23 @@ func (m Model) originBadge(item DiscoverItem) (string, lipgloss.Style) {
 }
 
 func (m Model) renderCategoryPillLines(cats []string, maxW int) []string {
-	var lines []string
-	var cur []string
-	curW := 0
+	if len(cats) == 0 {
+		return nil
+	}
+	// Render flush-left with no stray pill padding so it aligns with the header and stats line.
+	clean := make([]string, 0, len(cats))
 	for _, c := range cats {
-		pill := m.theme.badgeBuiltin.Render(truncateWidth(c, max(1, maxW-2)))
-		pw := lipgloss.Width(pill)
-		if len(cur) > 0 && curW+1+pw > maxW {
-			lines = append(lines, strings.Join(cur, " "))
-			cur = nil
-			curW = 0
-		}
-		cur = append(cur, pill)
-		if curW > 0 {
-			curW += 1 + pw
-		} else {
-			curW = pw
+		if s := strings.TrimSpace(c); s != "" {
+			clean = append(clean, s)
 		}
 	}
-	if len(cur) > 0 {
-		lines = append(lines, strings.Join(cur, " "))
+	if len(clean) == 0 {
+		return nil
+	}
+	wrapped := wrapWordsHard(strings.Join(clean, " · "), maxW)
+	lines := make([]string, 0, len(wrapped))
+	for _, w := range wrapped {
+		lines = append(lines, m.theme.muted.Render(truncateWidth(w, maxW)))
 	}
 	return lines
 }
@@ -1813,33 +1918,135 @@ func (m Model) buildInspectorLinkLines(item DiscoverItem, innerW int) []string {
 	return lines
 }
 
+func (m Model) buildInspectorDepLines(item DiscoverItem, innerW int) []string {
+	if len(item.Depends) == 0 {
+		return nil
+	}
+	lines := []string{m.theme.sectionLabel.Render("Dependencies")}
+	sepPlain := " · "
+	sep := m.theme.footerSep.Render(sepPlain)
+
+	var curParts []string
+	curW := 0
+	rows := 0
+	const maxRows = 2
+	for i, d := range item.Depends {
+		installed := m.isSkillInstalled(d)
+		tokenPlain := d + " ○"
+		tokenStyled := m.theme.statusWarn.Render(tokenPlain)
+		if installed {
+			tokenPlain = d + " ✓"
+			tokenStyled = m.theme.statusInstalled.Render(tokenPlain)
+		}
+		tw := lipgloss.Width(tokenPlain)
+		need := tw
+		if curW > 0 {
+			need += lipgloss.Width(sepPlain)
+		}
+		if len(curParts) > 0 && curW+need > innerW {
+			lines = append(lines, strings.Join(curParts, sep))
+			rows++
+			if rows >= maxRows {
+				rem := len(item.Depends) - i
+				if rem > 0 {
+					lines[len(lines)-1] = truncateStyledLine(lines[len(lines)-1]+m.theme.muted.Render(fmt.Sprintf(" +%d more", rem)), innerW)
+				}
+				return lines
+			}
+			curParts = nil
+			curW = 0
+		}
+		curParts = append(curParts, tokenStyled)
+		if curW > 0 {
+			curW += lipgloss.Width(sepPlain) + tw
+		} else {
+			curW = tw
+		}
+	}
+	if len(curParts) > 0 {
+		lines = append(lines, truncateStyledLine(strings.Join(curParts, sep), innerW))
+	}
+	return lines
+}
+
 func (m Model) buildInspectorAgentLines(item DiscoverItem, innerW int) []string {
-	lines := []string{m.theme.sectionLabel.Render("Agent status")}
 	configured := m.configuredAgents()
 	if len(configured) == 0 {
-		for _, w := range wrapWords("No agents set. Press 3 to choose agents.", innerW) {
+		lines := []string{m.theme.sectionLabel.Render("Status")}
+		for _, w := range wrapWords("No agents set · press 3 to choose", innerW) {
 			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
 		}
 		return lines
 	}
+
 	var installedAgents []agents.Agent
 	for _, a := range configured {
-		installed := m.isAgentSkillInstalled(a.Command, item.Name)
-		dest := shortPath(m.home, m.agentSkillPath(a, item.Name))
-		if installed {
+		if m.isAgentSkillInstalled(a.Command, item.Name) {
 			installedAgents = append(installedAgents, a)
-			row := fmt.Sprintf("%s ✓ %s", a.Name, dest)
-			if lipgloss.Width(row) <= innerW {
-				lines = append(lines, m.theme.statusInstalled.Render(row))
-			} else {
-				lines = append(lines, m.theme.statusInstalled.Render(truncateWidth(a.Name+" ✓ installed", innerW)))
-				lines = append(lines, m.theme.muted.Render(truncateWidth("  "+dest, innerW)))
-			}
-		} else {
-			row := fmt.Sprintf("%s ○ not installed", a.Name)
-			lines = append(lines, m.theme.statusAbsent.Render(truncateWidth(row, innerW)))
-			lines = append(lines, m.theme.muted.Render(truncateWidth("  "+dest, innerW)))
 		}
+	}
+
+	// Clean summary when none or all agents have this skill — no repetitive path wall.
+	if len(installedAgents) == 0 {
+		lines := []string{
+			m.theme.sectionLabel.Render("Status"),
+			m.theme.statusAbsent.Render(truncateWidth("○ Not installed", innerW)),
+		}
+		target := fmt.Sprintf("Enter installs to %d agents", len(configured))
+		if len(configured) == 1 {
+			target = "Enter installs to " + configured[0].Name
+		}
+		lines = append(lines, m.theme.muted.Render(truncateWidth(target, innerW)))
+		return lines
+	}
+	if len(installedAgents) == len(configured) {
+		summary := fmt.Sprintf("✓ Installed for all %d agents", len(configured))
+		if len(configured) == 1 {
+			summary = "✓ Installed for " + configured[0].Name
+		}
+		lines := []string{
+			m.theme.sectionLabel.Render("Status"),
+			m.theme.statusInstalled.Render(truncateWidth(summary, innerW)),
+		}
+		if hints := collectReloadHints(installedAgents); hints != "" {
+			lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+hints, innerW)))
+		}
+		return lines
+	}
+
+	// Partial install: compact wrapped badges without repeating every folder path.
+	lines := []string{m.theme.sectionLabel.Render(fmt.Sprintf("Status (%d/%d installed)", len(installedAgents), len(configured)))}
+	sepPlain := " · "
+	sep := m.theme.footerSep.Render(sepPlain)
+	var curParts []string
+	curW := 0
+	for _, a := range configured {
+		installed := m.isAgentSkillInstalled(a.Command, item.Name)
+		plain := "○ " + a.Name
+		styled := m.theme.statusAbsent.Render(plain)
+		if installed {
+			plain = "✓ " + a.Name
+			styled = m.theme.statusInstalled.Render(plain)
+		}
+		pw := lipgloss.Width(plain)
+		need := pw
+		if curW > 0 {
+			need += lipgloss.Width(sepPlain)
+		}
+		if len(curParts) > 0 && curW+need > innerW {
+			lines = append(lines, strings.Join(curParts, sep))
+			curParts = nil
+			curW = 0
+		}
+		curParts = append(curParts, styled)
+		if curW > 0 {
+			curW += lipgloss.Width(sepPlain) + pw
+		} else {
+			curW = pw
+		}
+	}
+	if len(curParts) > 0 {
+		lines = append(lines, truncateStyledLine(strings.Join(curParts, sep), innerW))
 	}
 	if hints := collectReloadHints(installedAgents); hints != "" {
 		lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+hints, innerW)))

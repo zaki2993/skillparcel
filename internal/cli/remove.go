@@ -132,15 +132,29 @@ func buildRemovePlan(rec store.SkillRecord, all []agents.Agent, state store.Stat
 			skillDeps[r.Name] = mergeDepNames(skillDeps[r.Name], r.Depends)
 		}
 	}
-	for _, f := range skills.Scan(uniqueAgentFolders(all)) {
-		if f.Skill == nil || len(f.Skill.Depends) == 0 {
+	scanned := skills.Scan(uniqueAgentFolders(all))
+	var siblings []string
+	for _, f := range scanned {
+		if f.Skill != nil && f.Skill.Name != "" {
+			siblings = append(siblings, f.Skill.Name)
+		}
+	}
+	for _, f := range scanned {
+		if f.Skill == nil {
 			continue
 		}
 		low := strings.ToLower(f.Skill.Name)
 		if managedByLow[low] && hasStoredByLow[low] {
 			continue
 		}
-		skillDeps[f.Skill.Name] = mergeDepNames(skillDeps[f.Skill.Name], f.Skill.Depends)
+		deps := slices.Clone(f.Skill.Depends)
+		if raw := skills.ReadFileLimited(filepath.Join(f.Path, "SKILL.md"), 256<<10); len(raw) > 0 {
+			deps = mergeDepNames(deps, skills.ResolveSkillDeps(f.Skill.Name, raw, siblings))
+		}
+		if len(deps) == 0 {
+			continue
+		}
+		skillDeps[f.Skill.Name] = mergeDepNames(skillDeps[f.Skill.Name], deps)
 	}
 
 	plan := cliRemovePlan{

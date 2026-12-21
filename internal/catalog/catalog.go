@@ -89,6 +89,7 @@ type Entry struct {
 	License     string   `json:"license,omitempty"`
 	Official    bool     `json:"official,omitempty"`
 	Categories  []string `json:"categories"`
+	Depends     []string `json:"depends,omitempty"`
 }
 
 // Catalog is the serialized skill index.

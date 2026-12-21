@@ -916,27 +916,27 @@ func TestDiscoverSharedAgentFolderDetection(t *testing.T) {
 
 	// Cursor 0 = postgres-tuning: both Pi and OpenCode see it in ~/.agents/skills.
 	view := m.View().Content
-	if !strings.Contains(view, "Pi ✓") {
-		t.Errorf("expected Pi installed from shared ~/.agents/skills:\n%s", view)
+	if !strings.Contains(view, "✓ Installed for all 2 agents") {
+		t.Errorf("expected all-installed summary for shared ~/.agents/skills:\n%s", view)
 	}
-	if !strings.Contains(view, "OpenCode ✓") {
-		t.Errorf("expected OpenCode installed from shared ~/.agents/skills:\n%s", view)
-	}
-	if !strings.Contains(view, "~/.agents/skills/postgres-tuning") {
-		t.Errorf("expected detected path ~/.agents/skills/postgres-tuning:\n%s", view)
+	if !m.isAgentSkillInstalled("pi", "postgres-tuning") || !m.isAgentSkillInstalled("opencode", "postgres-tuning") {
+		t.Errorf("expected Pi and OpenCode installed flags true")
 	}
 
 	// Cursor 1 = react-best-practices: OpenCode sees it in ~/.claude/skills; Pi does not.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
 	view = m.View().Content
-	if !strings.Contains(view, "Pi ○ not installed") {
+	if !strings.Contains(view, "Status (1/2 installed)") {
+		t.Errorf("expected partial status summary (1/2 installed):\n%s", view)
+	}
+	if !strings.Contains(view, "○ Pi") {
 		t.Errorf("expected Pi not installed for ~/.claude/skills skill:\n%s", view)
 	}
-	if !strings.Contains(view, "OpenCode ✓") {
+	if !strings.Contains(view, "✓ OpenCode") {
 		t.Errorf("expected OpenCode installed from ~/.claude/skills:\n%s", view)
 	}
-	if !strings.Contains(view, "~/.claude/skills/react-best-practices") {
-		t.Errorf("expected detected path ~/.claude/skills/react-best-practices:\n%s", view)
+	if got := shortPath(home, m.agentSkillPath(m.allAgents[3], "react-best-practices")); got != "~/.claude/skills/react-best-practices" {
+		t.Errorf("detected OpenCode path = %q, want ~/.claude/skills/react-best-practices", got)
 	}
 }
 
@@ -1143,24 +1143,21 @@ func TestDiscoverAgentStatusFromStateAndDisk(t *testing.T) {
 
 	// Cursor 0 = postgres-tuning: Codex installed (state), Claude not installed.
 	view := m.View().Content
-	if !strings.Contains(view, "Codex ✓") {
+	if !strings.Contains(view, "✓ Codex") {
 		t.Errorf("expected Codex installed in inspector:\n%s", view)
 	}
-	if !strings.Contains(view, "Claude Code ○ not installed") {
+	if !strings.Contains(view, "○ Claude Code") {
 		t.Errorf("expected Claude Code not installed in inspector:\n%s", view)
 	}
 
 	// Cursor 1 = react-best-practices: Claude installed (disk), Codex not installed.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
 	view = m.View().Content
-	if !strings.Contains(view, "Claude Code ✓") {
+	if !strings.Contains(view, "✓ Claude Code") {
 		t.Errorf("expected Claude Code installed from disk:\n%s", view)
 	}
-	if !strings.Contains(view, "Codex ○ not installed") {
+	if !strings.Contains(view, "○ Codex") {
 		t.Errorf("expected Codex not installed:\n%s", view)
-	}
-	if !strings.Contains(view, "~/.claude/skills/react-best-practices") {
-		t.Errorf("expected shortened path ~/.claude/skills/react-best-practices:\n%s", view)
 	}
 	if !strings.Contains(view, "✓") {
 		t.Error("expected installed checkmark badge in list row")
@@ -1172,8 +1169,8 @@ func TestDiscoverAgentStatusFromStateAndDisk(t *testing.T) {
 		Catalog:    sampleDiscoverCatalog(),
 	})
 	emptyAgents, _ = updateModel(emptyAgents, tea.WindowSizeMsg{Width: 130, Height: 34})
-	if !strings.Contains(emptyAgents.View().Content, "No agents set. Press 3 to choose agents.") {
-		t.Error("expected 'No agents set. Press 3 to choose agents.' in inspector")
+	if !strings.Contains(emptyAgents.View().Content, "No agents set · press 3 to choose") {
+		t.Error("expected 'No agents set · press 3 to choose' in inspector")
 	}
 }
 
