@@ -764,6 +764,46 @@ func TestDiscoverPrefetchSameRepoSiblings(t *testing.T) {
 	if rawCalls.Load() != 3 {
 		t.Fatalf("expected 3 raw fetches total (one per skill), got %d", rawCalls.Load())
 	}
+
+	// If a focused sibling's prefetch misses, the handler immediately starts full LookupFn.
+	var fullCalls atomic.Int32
+	m2 := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        &catalog.Catalog{},
+		SearchDebounce: -1,
+		LookupFn: func(_ context.Context, source, skillID string) (registry.Detail, error) {
+			fullCalls.Add(1)
+			return registry.Detail{
+				Name:        skillID,
+				Repo:        source,
+				Path:        "skills/folder-mismatch",
+				GitHubURL:   "https://github.com/" + source + "/tree/main/skills/folder-mismatch",
+				Description: "Loaded via full lookup fallback.",
+				Stars:       42,
+			}, nil
+		},
+	})
+	m2.discoverLiveRaw = []registry.Result{
+		{Source: "acme/pack", SkillID: "aliased-skill", Name: "aliased-skill", Installs: 100},
+	}
+	m2.rebuildDiscoverItems()
+	k := m2.discoverItems[0].Key
+	m2.lookupInFlight[k] = true
+
+	var retryCmd tea.Cmd
+	m2, retryCmd = updateModel(m2, discoverLookupResultMsg{
+		key:      k,
+		source:   "acme/pack",
+		err:      errors.New("not prefetched"),
+		prefetch: true,
+	})
+	if retryCmd == nil {
+		t.Fatal("expected full lookup retry cmd when focused sibling prefetch fails")
+	}
+	m2, _ = updateModel(m2, retryCmd())
+	if fullCalls.Load() != 1 || !m2.discoverItems[0].Enriched || m2.discoverItems[0].Description != "Loaded via full lookup fallback." {
+		t.Fatalf("expected focused item enriched after prefetch miss, calls=%d item=%+v", fullCalls.Load(), m2.discoverItems[0])
+	}
 }
 
 func TestDiscoverDiskCacheSafety(t *testing.T) {

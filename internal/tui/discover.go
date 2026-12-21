@@ -441,7 +441,14 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case discoverLookupResultMsg:
 		delete(m.lookupInFlight, msg.key)
 		if msg.err != nil {
-			if !msg.prefetch && m.focusedDiscoverKey() == msg.key {
+			if msg.prefetch {
+				if m.tab == TabDiscover && m.focusedDiscoverKey() == msg.key {
+					cmd := m.maybeLookupFocusedNow()
+					return m, cmd
+				}
+				return m, nil
+			}
+			if m.focusedDiscoverKey() == msg.key {
 				m.lookupFailed[msg.key] = sanitizeOneLine(msg.err.Error())
 			}
 			return m, nil
@@ -455,10 +462,10 @@ func (m Model) updateDiscoverAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 				applyLookupDetail(&m.discoverItems[i], msg.detail)
 			}
 		}
-		if !msg.detail.Partial {
+		if !msg.detail.Partial && (!msg.prefetch || len(m.lookupInFlight) == 0) {
 			m.saveDiscoverDiskCache()
 		}
-		if msg.prefetch || msg.detail.Partial {
+		if m.tab != TabDiscover || msg.prefetch || msg.detail.Partial {
 			return m, nil
 		}
 		prefetchCmd := m.prefetchSameRepoSiblings(msg.source, msg.detail.Repo)
@@ -474,6 +481,8 @@ func (m Model) updateDiscoverSearch(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if km, ok := msg.(tea.KeyPressMsg); ok {
 		switch {
 		case key.Matches(km, m.keys.ForceQ):
+			m.cancelDiscoverSearch()
+			m.cancelDiscoverPrefetch()
 			return m, tea.Quit
 		case km.Code == tea.KeyEnter, km.Code == tea.KeyDown:
 			m.searchFocused = false

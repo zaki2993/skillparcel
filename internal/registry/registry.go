@@ -287,7 +287,9 @@ func fetchRepoSnapshot(ctx context.Context, repo github.Repo, parallel bool) (Re
 
 		doneAt := time.Now()
 		repoCacheMu.Lock()
-		delete(repoInFlight, key)
+		if repoInFlight[key] == call {
+			delete(repoInFlight, key)
+		}
 		if errors.Is(call.err, github.ErrRateLimited) || errors.Is(call.snap.TreeErr, github.ErrRateLimited) {
 			rateLimitUntil[baseKey] = doneAt.Add(repoRateLimitTTL)
 		} else if call.err == nil && call.snap.TreeErr == nil {
@@ -332,6 +334,7 @@ func waitRepoSnapshotCall(ctx context.Context, key string, call *repoSnapshotCal
 		repoCacheMu.Lock()
 		call.waiters--
 		if call.waiters <= 0 && repoInFlight[key] == call {
+			delete(repoInFlight, key)
 			call.cancel()
 		}
 		repoCacheMu.Unlock()
