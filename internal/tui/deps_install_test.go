@@ -1,0 +1,228 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+func writeDepSkill(t *testing.T, parent, name, body string) string {
+	t.Helper()
+	dir := filepath.Join(parent, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := "---\nname: " + name + "\ndescription: " + name + " skill.\n---\n" + body
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;:]*[A-Za-z]`)
+
+func stripStyles(s string) string { return ansiSeq.ReplaceAllString(s, "") }
+
+func newDepsTestModel(t *testing.T, prep func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)) Model {
+	t.Helper()
+	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex"})
+	m := NewModel(Options{
+		Home:             home,
+		ConfigPath:       cfgPath,
+		StatePath:        statePath,
+		CacheDir:         cacheDir,
+		Config:           store.Config{Agents: []string{"codex"}},
+		ConfigFound:      true,
+		AllAgents:        all,
+		Detections:       dets,
+		LookPath:         lookPath,
+		ActiveAgents:     []string{"Codex"},
+		PrepareInstallFn: prep,
+	})
+	m.width, m.height = 110, 34
+	return m
+}
+
+func pressKey(t *testing.T, m Model, r rune) (Model, tea.Cmd) {
+	t.Helper()
+	next, cmd := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	return next.(Model), cmd
+}
+
+func TestRepoFromSource(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/t3dotgg/tstack/tree/abc123/skills/full-stop": "t3dotgg/tstack",
+		"https://github.com/owner/repo":                                  "owner/repo",
+		"https://github.com/owner/repo/tree/sha":                         "owner/repo",
+	}
+	for src, want := range cases {
+		repo, ok := repoFromSource(src)
+		if !ok || repo.String() != want {
+			t.Errorf("repoFromSource(%q) = %q, %v; want %q", src, repo.String(), ok, want)
+		}
+	}
+	for _, src := range []string{"", "/home/u/pack/skill", "https://gitlab.com/a/b", "https://github.com/onlyowner"} {
+		if _, ok := repoFromSource(src); ok {
+			t.Errorf("repoFromSource(%q) should fail", src)
+		}
+	}
+}
+
+func TestPreviewConflictDepStartsUnchecked(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	src := t.TempDir()
+	mainDir := writeDepSkill(t, src, "main-skill", "Main.\n")
+	cleanDir := writeDepSkill(t, src, "clean-dep", "Clean.\n")
+	conflictDir := writeDepSkill(t, src, "conflict-dep", "Repo copy.\n")
+	writeDepSkill(t, filepath.Join(m.home, ".agents", "skills"), "conflict-dep", "Different local copy.\n")
+
+	read := func(dir string) *skills.Skill {
+		s, err := skills.ReadSource(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	entries := m.buildInstallPreview([]PreparedSkill{
+		{Item: DiscoverItem{Name: "main-skill"}, Skill: read(mainDir)},
+		{Item: DiscoverItem{Name: "clean-dep"}, Skill: read(cleanDir), IsDep: true, RequiredBy: []string{"main-skill"}},
+		{Item: DiscoverItem{Name: "conflict-dep"}, Skill: read(conflictDir), IsDep: true, RequiredBy: []string{"main-skill"}},
+	})
+	m.openInstallPreviewModal(entries)
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	for _, want := range []string{"[x] clean-dep", "[ ] conflict-dep", "! conflict — opt-in", "Dependencies (1 of 2 selected)"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("preview missing %q:\n%s", want, view)
+		}
+	}
+
+	footer := stripStyles(m.renderFooter(110))
+	for _, want := range []string{"space toggle", "a all", "enter confirm"} {
+		if !strings.Contains(footer, want) {
+			t.Errorf("preview footer missing %q: %q", want, footer)
+		}
+	}
+}
+
+func TestInstalledInstallMissingDepsFromGitHub(t *testing.T) {
+	src := t.TempDir()
+	depDir := writeDepSkill(t, src, "babysit-pr", "Babysit.\n")
+	var gotItems []DiscoverItem
+	m := newDepsTestModel(t, func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error) {
+		gotItems = items
+		s, err := skills.ReadSource(depDir)
+		if err != nil {
+			return nil, err
+		}
+		return []PreparedSkill{{Item: items[0], Skill: s}}, nil
+	})
+	m.tab = TabInstalled
+	m.installedItems = []installedSkillItem{{
+		Name:    "full-stop",
+		Managed: true,
+		Source:  "https://github.com/t3dotgg/tstack/tree/abc123/skills/full-stop",
+		Deps:    []skills.DepStatus{{Name: "babysit-pr"}},
+	}}
+	m.installedCursor = 0
+
+	if footer := stripStyles(m.renderFooter(120)); !strings.Contains(footer, "i install deps") {
+		t.Errorf("Installed footer missing i hint: %q", footer)
+	}
+	if view := stripStyles(m.renderInstalledInspector(60, 24)); !strings.Contains(view, "Press i to install missing dependencies.") {
+		t.Errorf("inspector missing i hint:\n%s", view)
+	}
+
+	m, cmd := pressKey(t, m, 'i')
+	if cmd == nil || m.modal.kind != modalInstallLoading {
+		t.Fatalf("expected loading modal, got kind=%d cmd=%v", m.modal.kind, cmd)
+	}
+	next, _ := m.Update(cmd())
+	m = next.(Model)
+	if len(gotItems) != 1 || gotItems[0].Repo != "t3dotgg/tstack" || gotItems[0].SkillID != "babysit-pr" {
+		t.Fatalf("prepare items = %+v", gotItems)
+	}
+	if m.modal.kind != modalInstallPreview {
+		t.Fatalf("expected install preview, got kind=%d status=%q", m.modal.kind, m.status)
+	}
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	for _, want := range []string{"Install 1 dependency?", "[x] babysit-pr", "needed by full-stop", "~/.agents/skills/babysit-pr"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("preview missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestInstalledInstallMissingDepsFallsBackToDiscover(t *testing.T) {
+	m := newDepsTestModel(t, func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error) {
+		return nil, errors.New("skill not found in repo")
+	})
+	m.tab = TabInstalled
+	m.installedItems = []installedSkillItem{{
+		Name:    "full-stop",
+		Managed: true,
+		Source:  "https://github.com/t3dotgg/tstack/tree/abc123/skills/full-stop",
+		Deps:    []skills.DepStatus{{Name: "external-helper"}},
+	}}
+
+	m, cmd := pressKey(t, m, 'i')
+	next, _ := m.Update(cmd())
+	m = next.(Model)
+	if m.tab != TabDiscover || m.searchInput.Value() != "external-helper" || m.modal.kind != modalNone {
+		t.Fatalf("expected Discover search for external-helper, got tab=%d query=%q modal=%d", m.tab, m.searchInput.Value(), m.modal.kind)
+	}
+
+	// A personal skill has no known source: go straight to Discover.
+	m = newDepsTestModel(t, nil)
+	m.tab = TabInstalled
+	m.installedItems = []installedSkillItem{{Name: "mine", Deps: []skills.DepStatus{{Name: "helper-x"}}}}
+	m, _ = pressKey(t, m, 'i')
+	if m.tab != TabDiscover || m.searchInput.Value() != "helper-x" {
+		t.Fatalf("personal skill: tab=%d query=%q", m.tab, m.searchInput.Value())
+	}
+}
+
+func TestInstalledInstallMissingDepsFromLocalParent(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	pack := filepath.Join(t.TempDir(), "pack")
+	mainDir := writeDepSkill(t, pack, "main-skill", "Read [helper](../helper-skill/SKILL.md).\n")
+	writeDepSkill(t, pack, "helper-skill", "Read [deep](../deep-skill/SKILL.md).\n")
+	writeDepSkill(t, pack, "deep-skill", "Deep.\n")
+	m.tab = TabInstalled
+	m.installedItems = []installedSkillItem{{
+		Name:    "main-skill",
+		Managed: true,
+		Source:  mainDir,
+		Deps:    []skills.DepStatus{{Name: "helper-skill"}},
+	}}
+
+	m, _ = pressKey(t, m, 'i')
+	if m.modal.kind != modalInstallPreview {
+		t.Fatalf("expected install preview, got kind=%d status=%q", m.modal.kind, m.status)
+	}
+	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	for _, want := range []string{"[x] helper-skill", "[x] deep-skill", "needed by helper-skill"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("preview missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "[x] main-skill") || strings.Contains(view, "[ ] main-skill") {
+		t.Errorf("preview should not offer the parent skill again:\n%s", view)
+	}
+}
+
+func TestInstalledFooterHidesInstallDepsWhenNoneMissing(t *testing.T) {
+	m := newDepsTestModel(t, nil)
+	m.tab = TabInstalled
+	m.installedItems = []installedSkillItem{{Name: "ok", Deps: []skills.DepStatus{{Name: "x", Present: true}}}}
+	if footer := stripStyles(m.renderFooter(120)); strings.Contains(footer, "install deps") {
+		t.Errorf("footer should hide i hint: %q", footer)
+	}
+}

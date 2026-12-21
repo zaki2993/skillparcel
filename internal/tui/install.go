@@ -52,7 +52,7 @@ type installPreviewEntry struct {
 	Prepared PreparedSkill
 	Scripts  int
 	Targets  []installPreviewTarget
-	Selected bool // Always true for requested skills; opt-in toggle for dependencies.
+	Selected bool // Always true for requested skills; toggle for dependencies.
 }
 
 func skillExistsFunc(name string) func(folder string) bool {
@@ -481,6 +481,23 @@ func (m *Model) startDiscoverInstall() tea.Cmd {
 		return nil
 	}
 
+	names := make([]string, len(items))
+	for i, it := range items {
+		names[i] = it.Name
+	}
+	fn := m.prepareInstallFn
+	if fn == nil {
+		fn = prepareInstall
+	}
+	return m.startPrepare(names, "", func(ctx context.Context) ([]PreparedSkill, error) {
+		return fn(ctx, items)
+	})
+}
+
+// startPrepare opens the loading modal and runs prep in the background. When
+// prep fails and fallbackQuery is set, the result opens Discover with that
+// search instead of only showing the error.
+func (m *Model) startPrepare(names []string, fallbackQuery string, prep func(ctx context.Context) ([]PreparedSkill, error)) tea.Cmd {
 	if m.installCancel != nil {
 		m.installCancel()
 		m.installCancel = nil
@@ -489,19 +506,11 @@ func (m *Model) startDiscoverInstall() tea.Cmd {
 	seq := m.installSeq
 	ctx, cancel := context.WithTimeout(context.Background(), installPrepareTimeout)
 	m.installCancel = cancel
-
-	names := make([]string, len(items))
-	for i, it := range items {
-		names[i] = it.Name
-	}
+	m.installFallbackQuery = fallbackQuery
 	m.openInstallLoadingModal(seq, names)
 
-	fn := m.prepareInstallFn
-	if fn == nil {
-		fn = prepareInstall
-	}
 	return func() tea.Msg {
-		prepared, err := fn(ctx, items)
+		prepared, err := prep(ctx)
 		return installPreparedMsg{seq: seq, prepared: prepared, err: err}
 	}
 }
@@ -524,8 +533,13 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 		m.installCancel()
 		m.installCancel = nil
 	}
+	fallback := m.installFallbackQuery
+	m.installFallbackQuery = ""
 	if msg.err != nil {
 		m.closeModal()
+		if fallback != "" {
+			return m.searchDiscoverFor(fallback, fmt.Sprintf("Cannot fetch %s from its source (%s). Pick a source in Discover.", fallback, sanitizeOneLine(msg.err.Error())))
+		}
 		m.setStatus(fmt.Sprintf("Install failed: %s", sanitizeOneLine(msg.err.Error())), statusToneErr)
 		return m, nil
 	}
@@ -603,11 +617,13 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 		if p.IsDep && allPresent {
 			continue
 		}
+		scripts := countScripts(p.Skill)
 		entries = append(entries, installPreviewEntry{
 			Prepared: p,
-			Scripts:  countScripts(p.Skill),
+			Scripts:  scripts,
 			Targets:  previewTargets,
-			Selected: !p.IsDep,
+			// Clean dependencies start checked; scripts or conflicts need an explicit opt-in.
+			Selected: !p.IsDep || (scripts == 0 && !slicesHasBlocked(previewTargets)),
 		})
 	}
 	return entries

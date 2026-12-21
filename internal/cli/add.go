@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -124,14 +125,24 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	entries, optionalDeps := buildAddPreview(loaded, selected, all, state, *withDeps)
-	printAddPreview(stdout, home, entries, optionalDeps)
+	askDeps := !*yes && len(optionalDeps) > 0 && interactiveFn()
+	printAddPreview(stdout, home, entries, optionalDeps, askDeps)
 
 	if !*yes {
 		if !interactiveFn() {
 			fmt.Fprintln(stdout, "Re-run with --yes to install without a prompt.")
 			return 0
 		}
-		if !promptYesNo(stdin, stdout, "Install? [Y/n]: ", true) {
+		if askDeps {
+			switch promptDepChoice(stdin, stdout, allDepsClean(optionalDeps)) {
+			case depChoiceWith:
+				entries = append(entries, optionalDeps...)
+			case depChoiceOnly:
+			default:
+				fmt.Fprintln(stdout, "Install canceled.")
+				return 0
+			}
+		} else if !promptYesNo(stdin, stdout, "Install? [Y/n]: ", true) {
 			fmt.Fprintln(stdout, "Install canceled.")
 			return 0
 		}
@@ -502,7 +513,57 @@ func buildAddPreview(loaded *loadedSource, selected, all []agents.Agent, state s
 	return entries, optionalDeps
 }
 
-func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddEntry) {
+type depChoice int
+
+const (
+	depChoiceCancel depChoice = iota
+	depChoiceWith
+	depChoiceOnly
+)
+
+// allDepsClean reports whether every optional dependency has no scripts and no conflict on disk.
+func allDepsClean(deps []cliAddEntry) bool {
+	for _, d := range deps {
+		if d.Scripts > 0 || hasBlockedTarget(d.Targets) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasBlockedTarget(targets []cliPreviewTarget) bool {
+	return slices.ContainsFunc(targets, func(t cliPreviewTarget) bool { return t.Status == skills.Blocked })
+}
+
+// promptDepChoice asks whether to include missing dependencies. The default is
+// "with deps" only when every dependency is clean. EOF or a read error cancels.
+func promptDepChoice(in io.Reader, out io.Writer, defaultWithDeps bool) depChoice {
+	prompt := "Install? [Y]es (with deps) / [o]nly requested / [n]o: "
+	if !defaultWithDeps {
+		prompt = "Install? [y]es (with deps) / [O]nly requested / [n]o: "
+	}
+	fmt.Fprint(out, prompt)
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && line == "" {
+		fmt.Fprintln(out)
+		return depChoiceCancel
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "":
+		if defaultWithDeps {
+			return depChoiceWith
+		}
+		return depChoiceOnly
+	case "y", "yes":
+		return depChoiceWith
+	case "o", "only":
+		return depChoiceOnly
+	default:
+		return depChoiceCancel
+	}
+}
+
+func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddEntry, askDeps bool) {
 	for i, e := range entries {
 		if i > 0 {
 			fmt.Fprintln(out)
@@ -547,10 +608,17 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 			}
 		}
 		fmt.Fprintln(out)
-		if hasConflict {
+		switch {
+		case askDeps:
+			fmt.Fprintln(out, "Missing dependencies (choose below):")
+		case hasConflict:
 			fmt.Fprintln(out, "Additional dependencies (not included; re-run with --with-deps):")
-		} else {
+		default:
 			fmt.Fprintln(out, "Missing dependencies (not included; re-run with --with-deps):")
+		}
+		if askDeps {
+			printDepChoices(out, home, optionalDeps)
+			return
 		}
 		for _, d := range optionalDeps {
 			line := "  " + d.Skill.Name
@@ -575,6 +643,45 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 				fmt.Fprintf(out, "    Note: unresolved dependency %s (not fetched automatically).\n", label)
 			}
 		}
+	}
+}
+
+// printDepChoices lists each missing dependency with every destination folder
+// and its script or conflict warnings, for the interactive prompt.
+func printDepChoices(out io.Writer, home string, deps []cliAddEntry) {
+	for _, d := range deps {
+		line := "  " + d.Skill.Name
+		if len(d.RequiredBy) > 0 {
+			line += " (needed by " + strings.Join(d.RequiredBy, ", ") + ")"
+		}
+		fmt.Fprintln(out, line)
+		if d.Scripts > 0 {
+			fmt.Fprintf(out, "    Warning: contains %d %s. Skillparcel never runs scripts; review before use.\n", d.Scripts, pluralize(d.Scripts, "script", "scripts"))
+		}
+		for _, t := range d.Targets {
+			label := "new"
+			switch t.Status {
+			case skills.Present:
+				label = "already installed"
+			case skills.Blocked:
+				label = "blocked"
+			}
+			tl := fmt.Sprintf("    %s  %s  (%s)", label, shortPath(home, t.Dest), joinAgentNames(t.Agents))
+			if t.Status == skills.Blocked && t.Reason != "" {
+				tl += ": " + t.Reason
+			}
+			fmt.Fprintln(out, tl)
+		}
+		for _, miss := range d.MissingDeps {
+			label := sanitizeLine(miss.Name)
+			if label == "" {
+				label = sanitizeLine(miss.Raw)
+			}
+			fmt.Fprintf(out, "    Note: unresolved dependency %s (not fetched automatically).\n", label)
+		}
+	}
+	if !allDepsClean(deps) {
+		fmt.Fprintln(out, "  Some dependencies have scripts or conflicts, so the default installs only the requested skills.")
 	}
 }
 

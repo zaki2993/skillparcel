@@ -189,6 +189,8 @@ type Model struct {
 	prepareInstallFn func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)
 	installSeq       int
 	installCancel    context.CancelFunc
+	// installFallbackQuery is the Discover search to open when a missing-dependency fetch fails.
+	installFallbackQuery string
 
 	// Installed tab state.
 	installedItems  []installedSkillItem
@@ -781,6 +783,41 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "esc ^c"
+	case m.modal.kind == modalInstallPreview && len(m.installDepIndices()) > 0:
+		switch {
+		case width >= 92:
+			hints = []hint{
+				{"↑↓", "deps"},
+				{"space", "toggle"},
+				{"a", "all"},
+				{"←→", "choose"},
+				{"enter", "confirm"},
+				{"esc", "cancel"},
+			}
+		case width >= 60:
+			hints = []hint{
+				{"↑↓", ""},
+				{"space", "toggle"},
+				{"a", "all"},
+				{"enter", "confirm"},
+				{"esc", ""},
+			}
+		case width >= 36:
+			hints = []hint{
+				{"↑↓", ""},
+				{"space", ""},
+				{"a", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
+		default:
+			hints = []hint{
+				{"space", ""},
+				{"enter", ""},
+				{"esc", ""},
+			}
+		}
+		fallback = "space a enter esc"
 	case m.modal.kind == modalInstallPreview, m.modal.kind == modalShareConfirm, m.modal.kind == modalRepairConfirm, m.modal.kind == modalRemoveConfirm:
 		if width >= 54 {
 			hints = []hint{
@@ -910,6 +947,45 @@ func (m Model) renderFooter(width int) string {
 			}
 		}
 		fallback = "↑↓ ←→ / s q"
+	case m.tab == TabInstalled && m.focusedHasMissingDeps():
+		switch {
+		case width >= 110:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"i", "install deps"},
+				{"s", "share"},
+				{"r", "repair"},
+				{"d", "remove"},
+				{"1-3", "tabs"},
+				{"q", "quit"},
+			}
+		case width >= 80:
+			hints = []hint{
+				{"↑↓", "move"},
+				{"i", "deps"},
+				{"s", "share"},
+				{"r", "repair"},
+				{"d", "del"},
+				{"q", "quit"},
+			}
+		case width >= 46:
+			hints = []hint{
+				{"↑↓", ""},
+				{"i", "deps"},
+				{"s", ""},
+				{"r", ""},
+				{"d", ""},
+				{"q", ""},
+			}
+		default:
+			hints = []hint{
+				{"i", ""},
+				{"s", ""},
+				{"d", ""},
+				{"q", ""},
+			}
+		}
+		fallback = "i s r d q"
 	case m.tab == TabInstalled:
 		switch {
 		case width >= 94:

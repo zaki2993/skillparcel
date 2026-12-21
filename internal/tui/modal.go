@@ -410,6 +410,19 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modal.installEntries[idx].Selected = !m.modal.installEntries[idx].Selected
 		}
 		return m, nil
+	case key.Matches(km, m.keys.SelectAll):
+		// Select all dependencies if any is unchecked; otherwise clear them all.
+		selectAll := false
+		for _, idx := range depIndices {
+			if !m.modal.installEntries[idx].Selected {
+				selectAll = true
+				break
+			}
+		}
+		for _, idx := range depIndices {
+			m.modal.installEntries[idx].Selected = selectAll
+		}
+		return m, nil
 	case key.Matches(km, m.keys.Up):
 		if len(depIndices) > 0 {
 			if m.modal.depCursor > 0 {
@@ -1180,12 +1193,9 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 				selectedDeps++
 			}
 		}
-		heading := fmt.Sprintf("Dependencies (%d optional)", len(depIndices))
-		if selectedDeps > 0 {
-			heading = fmt.Sprintf("Dependencies (%d of %d selected)", selectedDeps, len(depIndices))
-		}
+		heading := fmt.Sprintf("Dependencies (%d of %d selected)", selectedDeps, len(depIndices))
 		content = append(content, m.theme.sectionLabel.Render(truncateWidth(heading, innerW)))
-		content = append(content, m.theme.muted.Render(truncateWidth("↑/↓ move · Space toggle · PgUp/PgDn scroll", innerW)))
+		content = append(content, m.theme.muted.Render(truncateWidth("↑/↓ move · Space toggle · a all/none · PgUp/PgDn scroll", innerW)))
 
 		maxDepNameW := 0
 		for _, idx := range depIndices {
@@ -1223,10 +1233,10 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			}
 			metaParts = append(metaParts, fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files")))
 			if entry.Scripts > 0 {
-				metaParts = append(metaParts, fmt.Sprintf("! %d script", entry.Scripts))
+				metaParts = append(metaParts, fmt.Sprintf("! %d %s — opt-in", entry.Scripts, pluralize(entry.Scripts, "script", "scripts")))
 			}
 			if slicesHasBlocked(entry.Targets) {
-				metaParts = append(metaParts, "! conflict")
+				metaParts = append(metaParts, "! conflict — opt-in")
 			}
 
 			left := fmt.Sprintf("%s%s %s", pointer, box, s.Name)
@@ -1303,7 +1313,9 @@ func (m Model) renderInstallPreviewModal(width, height int) string {
 		}
 	}
 	title := fmt.Sprintf("Install %d %s?", primary, pluralize(primary, "skill", "skills"))
-	if selectedDeps > 0 {
+	if primary == 0 {
+		title = fmt.Sprintf("Install %d %s?", selectedDeps, pluralize(selectedDeps, "dependency", "dependencies"))
+	} else if selectedDeps > 0 {
 		title = fmt.Sprintf("Install %d %s + %d %s?", primary, pluralize(primary, "skill", "skills"), selectedDeps, pluralize(selectedDeps, "dep", "deps"))
 	}
 	return m.renderScrollableChoiceModal(
