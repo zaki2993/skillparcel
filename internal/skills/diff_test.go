@@ -100,7 +100,11 @@ func TestReplaceUnchangedModifiedLinkAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(root, "demo")
-	if err := Replace(v2, dest, v1.Hash); err != nil {
+	realDest, err := filepath.EvalSymlinks(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Replace(v2, dest, v1.Hash, realDest); err != nil {
 		t.Fatalf("Replace unchanged failed: %v", err)
 	}
 	st, err := Compare(dest, v2.Hash)
@@ -108,11 +112,16 @@ func TestReplaceUnchangedModifiedLinkAndRollback(t *testing.T) {
 		t.Fatalf("expected Same(v2), got st=%v err=%v", st, err)
 	}
 
+	// 1b. Replace refuses when parent symlink redirects to a different real path.
+	if err := Replace(v1, dest, v2.Hash, filepath.Join(root, "other-real")); err == nil || !strings.Contains(err.Error(), "another folder") {
+		t.Fatalf("expected real-path redirect refusal, got %v", err)
+	}
+
 	// 2. Replace refuses locally edited copy without modifying disk.
 	if err := os.WriteFile(filepath.Join(dest, "SKILL.md"), []byte("local edit"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Replace(v1, dest, v2.Hash); err == nil || !strings.Contains(err.Error(), "edited locally") {
+	if err := Replace(v1, dest, v2.Hash, realDest); err == nil || !strings.Contains(err.Error(), "edited locally") {
 		t.Fatalf("expected local-edit refusal, got %v", err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dest, "SKILL.md"))
@@ -126,7 +135,7 @@ func TestReplaceUnchangedModifiedLinkAndRollback(t *testing.T) {
 	if err := os.Symlink(dest, linkPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := Replace(v2, linkPath, v2.Hash); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := Replace(v2, linkPath, v2.Hash, realDest); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("expected symlink refusal, got %v", err)
 	}
 
@@ -136,17 +145,33 @@ func TestReplaceUnchangedModifiedLinkAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	rbDest := filepath.Join(rbRoot, "demo")
+	rbReal, _ := filepath.EvalSymlinks(rbDest)
 	origRename := replaceRenameFn
 	replaceRenameFn = func(oldpath, newpath string) error {
 		return errors.New("simulated rename failure")
 	}
 	t.Cleanup(func() { replaceRenameFn = origRename })
 
-	if err := Replace(v2, rbDest, v1.Hash); err == nil || !strings.Contains(err.Error(), "restored") {
+	if err := Replace(v2, rbDest, v1.Hash, rbReal); err == nil || !strings.Contains(err.Error(), "restored") {
 		t.Fatalf("expected rollback error, got %v", err)
 	}
 	st, err = Compare(rbDest, v1.Hash)
 	if err != nil || st != Same {
 		t.Fatalf("expected rollback to restore v1, got st=%v err=%v", st, err)
+	}
+}
+
+func TestDiffLargeCommonPrefixSuffix(t *testing.T) {
+	prefix := strings.Repeat("same line\n", 10000)
+	suffix := strings.Repeat("tail line\n", 10000)
+	oldS := &Skill{Name: "big", Files: []File{{Path: "SKILL.md", Data: []byte(prefix + "old\n" + suffix)}}}
+	newS := &Skill{Name: "big", Files: []File{{Path: "SKILL.md", Data: []byte(prefix + "new\n" + suffix)}}}
+	d := Diff(oldS, newS)
+	if len(d.Files) != 1 || d.Files[0].Truncated || len(d.Files[0].Hunks) != 1 {
+		t.Fatalf("expected 1 non-truncated hunk, got %+v", d.Files)
+	}
+	h := d.Files[0].Hunks[0]
+	if h.OldStart != 9998 || h.NewStart != 9998 {
+		t.Fatalf("unexpected hunk start: old=%d new=%d", h.OldStart, h.NewStart)
 	}
 }

@@ -201,3 +201,41 @@ func buildTestZip(t *testing.T, files map[string]string) []byte {
 	}
 	return buf.Bytes()
 }
+
+func TestUpdateRound1SafetyGuards(t *testing.T) {
+	home := t.TempDir()
+	srcDir := filepath.Join(home, "src", "demo")
+	codexDir := filepath.Join(home, ".agents", "skills")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Upstream skill renamed from "demo" to "other-name".
+	if err := os.WriteFile(filepath.Join(srcDir, "SKILL.md"), []byte("---\nname: other-name\ndescription: renamed\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	all := []agents.Agent{{Command: "codex", Name: "Codex", Folders: []string{codexDir}}}
+	rec := store.SkillRecord{Name: "demo", Source: srcDir, Hash: "old-hash"}
+	plan := CheckOne(context.Background(), rec, all, all, filepath.Join(home, "cache"), home)
+	if plan.Status != StatusError || plan.Err == nil || !strings.Contains(plan.Err.Error(), "renamed") {
+		t.Fatalf("expected rename error, got status=%v err=%v", plan.Status, plan.Err)
+	}
+
+	// Stale state hash must be rejected by Apply.
+	st := store.State{Skills: []store.SkillRecord{{Name: "demo", Hash: "newer-hash"}}}
+	stalePlan := Plan{Record: store.SkillRecord{Name: "demo", Hash: "old-hash"}, Status: StatusNoSkillChanges, NewRevision: "abc"}
+	res := Apply(stalePlan, &st, filepath.Join(home, "cache"))
+	if res.Failed != 1 || res.StateChanged {
+		t.Fatalf("expected stale hash rejection, got %+v", res)
+	}
+
+	// resolveSafeRepoDir rejects control chars and traversal.
+	if _, _, err := resolveSafeRepoDir(home, home, "skills/\x00bad"); err == nil {
+		t.Fatal("expected control-char rejection")
+	}
+	if _, _, err := resolveSafeRepoDir(home, home, "../escape"); err == nil {
+		t.Fatal("expected traversal rejection")
+	}
+}

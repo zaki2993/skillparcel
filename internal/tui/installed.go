@@ -507,6 +507,11 @@ func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.startUpdateFocused()
 	case key.Matches(msg, m.keys.CheckUpdates):
 		return m, m.startCheckAllUpdates()
+	case key.Matches(msg, m.keys.Cancel):
+		if m.checkingUpdates {
+			m.cancelUpdateCheck()
+			m.setStatus("Update check canceled.", statusToneMuted)
+		}
 	case key.Matches(msg, m.keys.InstDeps):
 		return m.startInstallMissingDeps()
 	}

@@ -136,11 +136,11 @@ func Install(s *Skill, folder string) error {
 var replaceRenameFn = os.Rename
 
 // Replace atomically replaces an unchanged managed skill copy at dest with
-// newSkill. It re-verifies that dest still matches expectedOldHash right before
-// swapping, stages newSkill in a sibling temp folder, moves dest to a sibling
-// backup, renames the staged copy into place, and rolls back the backup if the
-// rename fails. Locally edited or symlinked copies are refused without writing.
-func Replace(newSkill *Skill, dest, expectedOldHash string) error {
+// newSkill. It verifies expectedReal (when non-empty) and expectedOldHash before
+// staging and before swapping, re-checks the moved backup before deleting it,
+// and rolls back the backup if the rename fails. Locally edited, missing, or
+// symlinked copies are refused without modifying disk.
+func Replace(newSkill *Skill, dest, expectedOldHash, expectedReal string) error {
 	if newSkill == nil {
 		return errors.New("no replacement skill provided")
 	}
@@ -155,6 +155,11 @@ func Replace(newSkill *Skill, dest, expectedOldHash string) error {
 		return errors.New("the copy is a symbolic link. Skillparcel left it unchanged")
 	case Changed:
 		return errors.New("the copy was edited locally. Skillparcel left it unchanged")
+	}
+	if expectedReal != "" {
+		if now, err := filepath.EvalSymlinks(dest); err != nil || now != expectedReal {
+			return errors.New("a link now leads to another folder. Skillparcel left it unchanged")
+		}
 	}
 
 	parent := filepath.Dir(dest)
@@ -183,11 +188,16 @@ func Replace(newSkill *Skill, dest, expectedOldHash string) error {
 		return err
 	}
 
-	// Re-verify right before moving dest out of the way.
+	// Re-verify hash and real path right before moving dest out of the way.
 	if state, err := Compare(dest, expectedOldHash); err != nil {
 		return err
 	} else if state != Same {
 		return errors.New("the copy changed before update. Skillparcel left it unchanged")
+	}
+	if expectedReal != "" {
+		if now, err := filepath.EvalSymlinks(dest); err != nil || now != expectedReal {
+			return errors.New("a link now leads to another folder. Skillparcel left it unchanged")
+		}
 	}
 
 	backupDir, err := os.MkdirTemp(parent, ".skillparcel-backup-*")
@@ -198,6 +208,15 @@ func Replace(newSkill *Skill, dest, expectedOldHash string) error {
 	if err := os.Rename(dest, backup); err != nil {
 		os.Remove(backupDir)
 		return err
+	}
+
+	// Verify the moved copy did not change in the window before rename.
+	if state, err := Compare(backup, expectedOldHash); err != nil || state != Same {
+		if rerr := os.Rename(backup, dest); rerr != nil {
+			return fmt.Errorf("the copy changed during update; kept at %s", backup)
+		}
+		os.Remove(backupDir)
+		return errors.New("the copy changed before update. Skillparcel left it unchanged")
 	}
 
 	if err := replaceRenameFn(staged, dest); err != nil {

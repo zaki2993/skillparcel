@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/skills"
@@ -177,11 +178,12 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	if *yes {
 		approved = actionable
 	} else {
+		reader := bufio.NewReader(stdin)
 		for _, p := range actionable {
 			if len(actionable) > 1 {
 				fmt.Fprintf(stdout, "\n%s:\n", sanitizeLine(p.Record.Name))
 			}
-			if promptUpdateConfirm(stdin, stdout, p) {
+			if promptUpdateConfirm(reader, stdout, p) {
 				approved = append(approved, p)
 			} else {
 				fmt.Fprintf(stdout, "Skipped %s.\n", sanitizeLine(p.Record.Name))
@@ -189,7 +191,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if len(approved) == 0 && len(noChanges) == 0 {
+	if len(approved) == 0 {
 		fmt.Fprintln(stdout, "Update canceled.")
 		if hadErr {
 			return 1
@@ -281,6 +283,9 @@ func printUpdatePlan(out io.Writer, home string, p update.Plan, showDiff bool) {
 	if len(counts) > 0 {
 		fmt.Fprintf(out, "  Changes: %s\n", strings.Join(counts, ", "))
 	}
+	if p.OldSkill == nil {
+		fmt.Fprintln(out, "  Note: previous approved copy unavailable; showing all files as added.")
+	}
 
 	if len(p.Diff.NewScripts) > 0 {
 		fmt.Fprintf(out, "  New scripts: %s (never run)\n", formatShortPathList(p.Diff.NewScripts, 4))
@@ -297,13 +302,17 @@ func printUpdatePlan(out io.Writer, home string, p update.Plan, showDiff bool) {
 		fmt.Fprintf(out, "    +%d more new safety %s\n", extra, pluralize(extra, "alert", "alerts"))
 	}
 	if len(p.NewMissingDeps) > 0 {
-		fmt.Fprintf(out, "  Missing dependencies: %s\n", strings.Join(p.NewMissingDeps, ", "))
+		cleanDeps := make([]string, len(p.NewMissingDeps))
+		for i, d := range p.NewMissingDeps {
+			cleanDeps[i] = sanitizeLine(d)
+		}
+		fmt.Fprintf(out, "  New missing dependencies: %s\n", strings.Join(cleanDeps, ", "))
 	}
 
 	for _, t := range p.Targets {
-		pathStr := shortPath(home, t.Path)
+		pathStr := sanitizeLine(shortPath(home, t.Path))
 		if t.Action == update.ActionUpdate {
-			ag := joinAgentNames(t.Agents)
+			ag := sanitizeLine(joinAgentNames(t.Agents))
 			if ag != "" {
 				fmt.Fprintf(out, "  update   %s  (%s)\n", pathStr, ag)
 			} else {
@@ -322,13 +331,17 @@ func printUpdatePlan(out io.Writer, home string, p update.Plan, showDiff bool) {
 func printUpdateDiff(out io.Writer, d skills.DiffSummary) {
 	for _, fd := range d.Files {
 		fmt.Fprintf(out, "  --- %s (%s)\n", sanitizeLine(fd.Path), fd.Kind)
+		if fd.OldExec != fd.NewExec {
+			fmt.Fprintf(out, "    mode: exec %t → %t\n", fd.OldExec, fd.NewExec)
+		}
 		switch {
 		case fd.Kind == skills.FileExecChanged:
-			fmt.Fprintf(out, "    mode: exec %t → %t\n", fd.OldExec, fd.NewExec)
 		case fd.Binary:
 			fmt.Fprintf(out, "    binary file (%d → %d bytes)\n", fd.OldSize, fd.NewSize)
 		case fd.Truncated:
 			fmt.Fprintln(out, "    diff too large for inline display")
+		case len(fd.Hunks) == 0:
+			fmt.Fprintln(out, "    no line-level changes (encoding or line endings)")
 		default:
 			for _, h := range fd.Hunks {
 				fmt.Fprintf(out, "    @@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldCount, h.NewStart, h.NewCount)
@@ -339,20 +352,63 @@ func printUpdateDiff(out io.Writer, d skills.DiffSummary) {
 					} else if l.Kind == skills.DiffRemoved {
 						prefix = "-"
 					}
-					fmt.Fprintf(out, "    %s%s\n", prefix, sanitizeLine(l.Text))
+					fmt.Fprintf(out, "    %s%s\n", prefix, sanitizeDiffLine(l.Text))
 				}
 			}
 		}
 	}
 }
 
-func promptUpdateConfirm(in io.Reader, out io.Writer, p update.Plan) bool {
+func sanitizeDiffLine(line string) string {
+	var b strings.Builder
+	b.Grow(len(line))
+	for i := 0; i < len(line); {
+		c := line[i]
+		if c == 0x1b {
+			b.WriteString("‹ESC›")
+			i = skipCLIEscape(line, i)
+			continue
+		}
+		if c == '\r' {
+			b.WriteString("‹CR›")
+			i++
+			continue
+		}
+		if c == '\t' {
+			b.WriteString("    ")
+			i++
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			fmt.Fprintf(&b, "‹0x%02X›", c)
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, "‹0x%02X›", c)
+			i++
+			continue
+		}
+		switch {
+		case r >= 0x80 && r <= 0x9f:
+			fmt.Fprintf(&b, "‹0x%02X›", r)
+		case skills.IsHiddenUnicode(r):
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		default:
+			b.WriteRune(r)
+		}
+		i += size
+	}
+	return b.String()
+}
+
+func promptUpdateConfirm(reader *bufio.Reader, out io.Writer, p update.Plan) bool {
 	defaultYes := !p.Diff.HasHighNewRisk() && p.UpdatableCount() > 0
 	prompt := "Update? [Y]es / [d]iff / [n]o: "
 	if !defaultYes {
 		prompt = "Update? [y]es / [d]iff / [N]o: "
 	}
-	reader := bufio.NewReader(in)
 	for attempt := 0; attempt < 5; attempt++ {
 		fmt.Fprint(out, prompt)
 		line, err := reader.ReadString('\n')

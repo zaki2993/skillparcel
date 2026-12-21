@@ -165,4 +165,26 @@ func TestUpdatePreviewDefaultsToCancelOnNewHighRisk(t *testing.T) {
 	if m.modal.updateChoice != 1 {
 		t.Fatalf("expected Cancel default (1) on new High risk, got %d", m.modal.updateChoice)
 	}
+
+	// Esc cancels modalUpdateLoading and stale updateSeq messages are ignored.
+	m.openUpdateLoadingModal("demo")
+	staleSeq := m.updateSeq
+	m2, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = m2.(Model)
+	if m.modal.kind != modalNone {
+		t.Fatalf("expected modalUpdateLoading canceled on Esc, got %v", m.modal.kind)
+	}
+	m2, _ = m.Update(updateCheckedOneMsg{seq: staleSeq, plan: plan})
+	m = m2.(Model)
+	if m.modal.kind != modalNone {
+		t.Fatal("stale updateCheckedOneMsg must be ignored after Esc")
+	}
+
+	// Esc cancels in-flight U check-all.
+	m.checkingUpdates = true
+	m2, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = m2.(Model)
+	if m.checkingUpdates {
+		t.Fatal("expected Esc to cancel checkingUpdates")
+	}
 }

@@ -367,6 +367,11 @@ func checkLocalRecord(rec store.SkillRecord, allAgents []agents.Agent, presentDe
 }
 
 func finalizePlan(base Plan, newSkill *skills.Skill, allAgents []agents.Agent, presentDeps map[string]string, cacheDir string) Plan {
+	if !strings.EqualFold(newSkill.Name, base.Record.Name) {
+		base.Status = StatusError
+		base.Err = fmt.Errorf("upstream skill renamed from %q to %q; refusing automatic replacement", base.Record.Name, newSkill.Name)
+		return base
+	}
 	base.NewSkill = newSkill
 	base.Targets = PlanTargets(base.Record, allAgents)
 
@@ -384,8 +389,17 @@ func finalizePlan(base Plan, newSkill *skills.Skill, allAgents []agents.Agent, p
 	base.Diff = skills.Diff(oldSkill, newSkill)
 	base.Status = StatusUpdateAvailable
 
+	prevDeps := make(map[string]bool)
+	for _, d := range base.Record.Depends {
+		prevDeps[strings.ToLower(d)] = true
+	}
+	if oldSkill != nil {
+		for _, d := range oldSkill.Depends {
+			prevDeps[strings.ToLower(d)] = true
+		}
+	}
 	for _, ds := range skills.CheckDeps(newSkill.Name, newSkill.Depends, presentDeps) {
-		if !ds.Present {
+		if !ds.Present && !prevDeps[strings.ToLower(ds.Name)] {
 			base.NewMissingDeps = append(base.NewMissingDeps, ds.Name)
 		}
 	}
@@ -456,11 +470,11 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 		return res
 	}
 	recIdx := slices.IndexFunc(state.Skills, func(r store.SkillRecord) bool {
-		return r.Name == plan.Record.Name
+		return r.Name == plan.Record.Name && r.Hash == plan.Record.Hash
 	})
 	if recIdx < 0 {
 		res.Failed = 1
-		res.Details = append(res.Details, fmt.Sprintf("%s is no longer in saved state", plan.Record.Name))
+		res.Details = append(res.Details, fmt.Sprintf("%s changed in saved state since the update check", plan.Record.Name))
 		return res
 	}
 
@@ -500,7 +514,7 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 			}
 			continue
 		}
-		if err := skills.Replace(plan.NewSkill, t.Path, plan.Record.Hash); err != nil {
+		if err := skills.Replace(plan.NewSkill, t.Path, plan.Record.Hash, t.Real); err != nil {
 			res.Failed++
 			res.Details = append(res.Details, fmt.Sprintf("failed %s: %v", t.Path, err))
 			for _, a := range t.Agents {
@@ -518,7 +532,7 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 		}
 	}
 
-	if res.Updated > 0 {
+	if res.Updated > 0 && res.Failed == 0 {
 		cacheApprovedCopy(cacheDir, plan.NewSkill)
 		rec.Hash = plan.NewSkill.Hash
 		if plan.NewSkill.Source != "" {
@@ -569,6 +583,11 @@ func resolveSafeRepoDir(repoRoot, realRoot, rawPath string) (targetDir, cleanRel
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || trimmed == "." {
 		return repoRoot, ".", nil
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", "", fmt.Errorf("unsafe skill path %q", rawPath)
+		}
 	}
 	if strings.ContainsRune(trimmed, '\\') || path.IsAbs(trimmed) || filepath.IsAbs(trimmed) {
 		return "", "", fmt.Errorf("unsafe skill path %q", rawPath)

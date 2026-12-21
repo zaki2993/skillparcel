@@ -107,8 +107,11 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf("✓ %s is up to date.", sanitizeOneLine(plan.Record.Name)), statusToneOk)
 		case update.StatusNoSkillChanges:
 			delete(m.updateAvailable, nameKey)
-			m.refreshNoChangeRevisions([]update.Plan{plan})
-			m.setStatus(fmt.Sprintf("✓ %s has no skill changes.", sanitizeOneLine(plan.Record.Name)), statusToneOk)
+			if err := m.refreshNoChangeRevisions([]update.Plan{plan}); err != nil {
+				m.setStatus(fmt.Sprintf("No skill changes, but cannot save state: %s", sanitizeOneLine(err.Error())), statusToneWarn)
+			} else {
+				m.setStatus(fmt.Sprintf("✓ %s has no skill changes.", sanitizeOneLine(plan.Record.Name)), statusToneOk)
+			}
 		case update.StatusUnsupported, update.StatusError:
 			errMsg := "cannot check for updates"
 			if plan.Err != nil {
@@ -171,15 +174,15 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) refreshNoChangeRevisions(plans []update.Plan) {
+func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
 	if len(plans) == 0 {
-		return
+		return nil
 	}
 	fresh := cloneState(m.state)
 	if m.statePath != "" {
 		loaded, err := store.LoadState(m.statePath)
 		if err != nil {
-			return
+			return err
 		}
 		fresh = loaded
 	}
@@ -191,15 +194,16 @@ func (m *Model) refreshNoChangeRevisions(plans []update.Plan) {
 		}
 	}
 	if !changed {
-		return
+		return nil
 	}
 	if m.statePath != "" {
 		if err := store.SaveState(m.statePath, fresh); err != nil {
-			return
+			return err
 		}
 	}
 	m.state = fresh
 	m.refreshInstalledTab()
+	return nil
 }
 
 func (m *Model) openUpdatePreviewViewer() {

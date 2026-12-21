@@ -289,8 +289,12 @@ func computeUnifiedHunks(oldLines, newLines []string) ([]DiffHunk, bool) {
 		return nil, true
 	}
 
-	var ops []rawOp
-	for i := range prefix {
+	// Materialize only up to diffContextLines of common prefix/suffix so large
+	// files with a small change never allocate millions of unchanged ops.
+	prefixStart := max(0, prefix-diffContextLines)
+	suffixLen := min(len(oldLines)-oldEnd, diffContextLines)
+	ops := make([]rawOp, 0, (prefix-prefixStart)+len(midOld)+len(midNew)+suffixLen)
+	for i := prefixStart; i < prefix; i++ {
 		ops = append(ops, rawOp{kind: DiffContext, oldIdx: i + 1, newIdx: i + 1, text: oldLines[i]})
 	}
 
@@ -326,7 +330,7 @@ func computeUnifiedHunks(oldLines, newLines []string) ([]DiffHunk, bool) {
 		}
 	}
 
-	for k := 0; k < len(oldLines)-oldEnd; k++ {
+	for k := 0; k < suffixLen; k++ {
 		ops = append(ops, rawOp{kind: DiffContext, oldIdx: oldEnd + k + 1, newIdx: newEnd + k + 1, text: oldLines[oldEnd+k]})
 	}
 

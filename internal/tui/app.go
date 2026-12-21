@@ -404,6 +404,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key.Matches(km, m.keys.ForceQ) {
 			m.cancelDiscoverSearch()
 			m.cancelDiscoverPrefetch()
+			m.cancelUpdateCheck()
 			return m, tea.Quit
 		}
 		if key.Matches(km, m.keys.Quit) {
@@ -414,6 +415,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.cancelDiscoverSearch()
 			m.cancelDiscoverPrefetch()
+			m.cancelUpdateCheck()
 			return m, tea.Quit
 		}
 		m.disarmQuit()

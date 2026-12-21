@@ -1752,6 +1752,9 @@ func (m Model) updatePreviewLines(innerW int) []string {
 	if len(counts) > 0 {
 		content = append(content, m.theme.bodyBold.Render(truncateWidth(strings.Join(counts, " · "), innerW)))
 	}
+	if plan.OldSkill == nil {
+		appendWrapped("", "Note: previous approved copy unavailable; showing all files as added.", m.theme.muted)
+	}
 
 	// Safety alerts for new scripts and new static risks.
 	if len(plan.Diff.NewScripts) > 0 || len(plan.Diff.NewRisks) > 0 {
@@ -1788,7 +1791,11 @@ func (m Model) updatePreviewLines(innerW int) []string {
 
 	if len(plan.NewMissingDeps) > 0 {
 		content = append(content, "")
-		appendWrapped("", "! New missing dependencies: "+strings.Join(plan.NewMissingDeps, ", "), m.theme.statusWarn)
+		cleanDeps := make([]string, len(plan.NewMissingDeps))
+		for i, d := range plan.NewMissingDeps {
+			cleanDeps[i] = sanitizeOneLine(d)
+		}
+		appendWrapped("", "! New missing dependencies: "+strings.Join(cleanDeps, ", "), m.theme.statusWarn)
 	}
 
 	// Target folders.
@@ -1796,12 +1803,12 @@ func (m Model) updatePreviewLines(innerW int) []string {
 		content = append(content, "")
 		content = append(content, m.theme.sectionLabel.Render("Folders"))
 		for _, t := range plan.Targets {
-			p := shortPath(m.home, t.Path)
+			p := sanitizeOneLine(shortPath(m.home, t.Path))
 			switch t.Action {
 			case update.ActionUpdate:
 				ag := make([]string, len(t.Agents))
 				for i, a := range t.Agents {
-					ag[i] = a.Name
+					ag[i] = sanitizeOneLine(a.Name)
 				}
 				label := "  update   " + p
 				if len(ag) > 0 {
@@ -1822,13 +1829,17 @@ func (m Model) updatePreviewLines(innerW int) []string {
 		for _, fd := range plan.Diff.Files {
 			hdr := fmt.Sprintf("%s %s", fileChangeSymbol(fd.Kind), sanitizeOneLine(fd.Path))
 			content = append(content, m.theme.bodyBold.Render(truncateWidth(hdr, innerW)))
+			if fd.OldExec != fd.NewExec {
+				content = append(content, m.theme.muted.Render(truncateWidth(fmt.Sprintf("  mode: exec %t → %t", fd.OldExec, fd.NewExec), innerW)))
+			}
 			switch {
 			case fd.Kind == skills.FileExecChanged:
-				content = append(content, m.theme.muted.Render(truncateWidth(fmt.Sprintf("  mode: exec %t → %t", fd.OldExec, fd.NewExec), innerW)))
 			case fd.Binary:
 				content = append(content, m.theme.muted.Render(truncateWidth(fmt.Sprintf("  binary file (%d → %d bytes)", fd.OldSize, fd.NewSize), innerW)))
 			case fd.Truncated:
 				content = append(content, m.theme.muted.Render(truncateWidth("  diff too large for inline view (press v to inspect)", innerW)))
+			case len(fd.Hunks) == 0:
+				content = append(content, m.theme.muted.Render(truncateWidth("  no line-level changes (encoding or line endings)", innerW)))
 			default:
 				for _, h := range fd.Hunks {
 					hunkHdr := fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldCount, h.NewStart, h.NewCount)
