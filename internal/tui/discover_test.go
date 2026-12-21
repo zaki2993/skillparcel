@@ -475,6 +475,288 @@ func TestDiscoverSearchDebounceTick(t *testing.T) {
 	}
 }
 
+func TestDiscoverSearchEnterFlushCacheCancelAndImmediateLookup(t *testing.T) {
+	var searchCalls, lookupCalls atomic.Int32
+	var canceledSeen atomic.Bool
+
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        &catalog.Catalog{},
+		SearchDebounce: 100 * time.Millisecond,
+		SearchFn: func(ctx context.Context, query string, _ int) ([]registry.Result, error) {
+			if ctx.Err() != nil {
+				canceledSeen.Store(true)
+				return nil, ctx.Err()
+			}
+			searchCalls.Add(1)
+			return []registry.Result{
+				{Source: "org/tools", SkillID: query + "-skill", Name: query + "-skill", Installs: 50},
+			}, nil
+		},
+		LookupFn: func(_ context.Context, source, skillID string) (registry.Detail, error) {
+			lookupCalls.Add(1)
+			return registry.Detail{
+				Name:        skillID,
+				Repo:        source,
+				Path:        "skills/" + skillID,
+				GitHubURL:   "https://github.com/" + source + "/tree/main/skills/" + skillID,
+				Description: "Fast lookup.",
+				Stars:       99,
+			}, nil
+		},
+	})
+
+	// Type "go" -> debounced, then press Enter to flush immediately.
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m.searchInput.SetValue("g")
+	m, _ = updateModel(m, keyPress('o', "o", 0))
+	staleSeq := m.discoverSearchSeq
+	var enterCmd tea.Cmd
+	m, enterCmd = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if enterCmd == nil {
+		t.Fatal("expected Enter to flush pending search immediately")
+	}
+	// Stale tick must now be ignored.
+	if _, staleCmd := updateModel(m, discoverSearchTickMsg{seq: staleSeq, query: "go"}); staleCmd != nil {
+		t.Fatal("stale tick after Enter flush should be ignored")
+	}
+
+	// Execute flushed search cmd and deliver its discoverSearchResultMsg.
+	var searchMsg tea.Msg
+	rawMsg := enterCmd()
+	if batch, ok := rawMsg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			if res, ok := c().(discoverSearchResultMsg); ok {
+				searchMsg = res
+			}
+		}
+	} else {
+		searchMsg = rawMsg
+	}
+	if searchCalls.Load() != 1 {
+		t.Fatalf("searchCalls = %d, want 1", searchCalls.Load())
+	}
+
+	// Delivering search results must trigger focused LookupFn immediately (no tick).
+	var lookupCmd tea.Cmd
+	m, lookupCmd = updateModel(m, searchMsg)
+	if lookupCmd == nil {
+		t.Fatal("expected immediate lookup cmd when search results arrive")
+	}
+	lookupRes := lookupCmd()
+	if _, ok := lookupRes.(discoverLookupResultMsg); !ok {
+		t.Fatalf("expected discoverLookupResultMsg immediately, got %T", lookupRes)
+	}
+	m, _ = updateModel(m, lookupRes)
+	if lookupCalls.Load() != 1 {
+		t.Fatalf("lookupCalls = %d, want 1", lookupCalls.Load())
+	}
+
+	// Start a second search ("gox"), then immediately backspace back to "go".
+	// The in-flight "gox" context must be canceled and "go" must hit searchCache.
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m.searchInput.SetValue("go")
+	m, _ = updateModel(m, keyPress('x', "x", 0))
+	var flushCmd2 tea.Cmd
+	m, flushCmd2 = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if flushCmd2 == nil {
+		t.Fatal("expected second flushed search")
+	}
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m.searchInput.SetValue("gox")
+	m, _ = updateModel(m, keyPress(tea.KeyBackspace, "", 0)) // back to "go" -> cached!
+	if batch, ok := flushCmd2().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c != nil {
+				c()
+			}
+		}
+	}
+	if !canceledSeen.Load() {
+		t.Fatal("expected superseded search context to be canceled")
+	}
+	if m.discoverSearching {
+		t.Fatal("cached query should resolve immediately without discoverSearching")
+	}
+	if len(m.discoverItems) != 1 || m.discoverItems[0].Name != "go-skill" {
+		t.Fatalf("expected cached go-skill immediately, got %+v", m.discoverItems)
+	}
+	if searchCalls.Load() != 1 {
+		t.Fatalf("cached query should not call SearchFn again, got %d", searchCalls.Load())
+	}
+}
+
+func TestDiscoverLivePoolRefinementAndDiskCachePersistence(t *testing.T) {
+	cacheDir := t.TempDir()
+	var searchCalls atomic.Int32
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        &catalog.Catalog{},
+		CacheDir:       cacheDir,
+		SearchDebounce: -1,
+		SearchFn: func(_ context.Context, query string, _ int) ([]registry.Result, error) {
+			searchCalls.Add(1)
+			return []registry.Result{
+				{Source: "t3dotgg/tstack", SkillID: "full-stop", Name: "full-stop", Installs: 2500},
+				{Source: "t3dotgg/tstack", SkillID: "full-send", Name: "full-send", Installs: 2400},
+				{Source: "other/repo", SkillID: "unrelated", Name: "unrelated", Installs: 100},
+			}, nil
+		},
+		LookupFn: func(_ context.Context, source, skillID string) (registry.Detail, error) {
+			return registry.Detail{
+				Name:        skillID,
+				Repo:        source,
+				Path:        "skills/" + skillID,
+				GitHubURL:   "https://github.com/" + source + "/tree/main/skills/" + skillID,
+				Description: "Cached on disk.",
+				Stars:       500,
+			}, nil
+		},
+	})
+
+	// Run initial search for "tsta" and enrich the focused skill.
+	m, _ = updateModel(m, keyPress('/', "/", 0))
+	m.searchInput.SetValue("tst")
+	var cmd tea.Cmd
+	m, cmd = updateModel(m, keyPress('a', "a", 0))
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			if res, ok := c().(discoverSearchResultMsg); ok {
+				var lcmd tea.Cmd
+				m, lcmd = updateModel(m, res)
+				if lcmd != nil {
+					m, _ = updateModel(m, lcmd())
+				}
+			}
+		}
+	}
+	if searchCalls.Load() != 1 {
+		t.Fatalf("searchCalls = %d, want 1", searchCalls.Load())
+	}
+
+	// Narrow query to "tstack" -> pool immediately keeps tstack results visible while searching.
+	m.searchInput.SetValue("tstac")
+	m.searchInput.CursorEnd()
+	m, _ = updateModel(m, keyPress('k', "k", 0))
+	if !m.discoverSearching {
+		t.Fatal("expected background search to be in progress for uncached refinement")
+	}
+	if len(m.discoverItems) != 2 || m.discoverItems[0].Name != "full-stop" || m.discoverItems[1].Name != "full-send" {
+		t.Fatalf("expected live pool to refine instantaneously to 2 tstack items, got %+v", m.discoverItems)
+	}
+
+	// New session with same CacheDir loads search and lookup caches from disk with 0 network calls.
+	var secondSessionCalls atomic.Int32
+	m2 := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        &catalog.Catalog{},
+		CacheDir:       cacheDir,
+		SearchDebounce: -1,
+		SearchFn: func(_ context.Context, _ string, _ int) ([]registry.Result, error) {
+			secondSessionCalls.Add(1)
+			return nil, nil
+		},
+		LookupFn: func(_ context.Context, _, _ string) (registry.Detail, error) {
+			secondSessionCalls.Add(1)
+			return registry.Detail{}, nil
+		},
+	})
+	m2, _ = updateModel(m2, keyPress('/', "/", 0))
+	m2.searchInput.SetValue("tst")
+	m2, _ = updateModel(m2, keyPress('a', "a", 0))
+	if secondSessionCalls.Load() != 0 {
+		t.Fatalf("expected 0 network calls from warm disk cache, got %d", secondSessionCalls.Load())
+	}
+	if len(m2.discoverItems) != 3 || !m2.discoverItems[0].Enriched || m2.discoverItems[0].Stars != 500 {
+		t.Fatalf("expected enriched results restored from disk cache, got %+v", m2.discoverItems)
+	}
+}
+
+func TestDiscoverPrefetchSameRepoSiblings(t *testing.T) {
+	var metaCalls, treeCalls, rawCalls atomic.Int32
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/pack":
+			metaCalls.Add(1)
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"pack","default_branch":"main","stargazers_count":888,"description":"Pack repo"}`))
+		case "/repos/acme/pack/git/trees/HEAD":
+			treeCalls.Add(1)
+			w.Write([]byte(`{"tree":[
+				{"path":"skills/one/SKILL.md","type":"blob"},
+				{"path":"skills/two/SKILL.md","type":"blob"},
+				{"path":"skills/three/SKILL.md","type":"blob"}
+			]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawCalls.Add(1)
+		switch r.URL.Path {
+		case "/acme/pack/HEAD/skills/one/SKILL.md", "/acme/pack/main/skills/one/SKILL.md":
+			w.Write([]byte("---\nname: one\ndescription: Skill one.\n---\n"))
+		case "/acme/pack/main/skills/two/SKILL.md":
+			w.Write([]byte("---\nname: two\ndescription: Skill two.\n---\n"))
+		case "/acme/pack/main/skills/three/SKILL.md":
+			w.Write([]byte("---\nname: three\ndescription: Skill three.\n---\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer rawSrv.Close()
+
+	oldBase, oldRaw := github.BaseURL, github.RawBaseURL
+	github.BaseURL, github.RawBaseURL = ghSrv.URL, rawSrv.URL
+	t.Cleanup(func() {
+		github.BaseURL, github.RawBaseURL = oldBase, oldRaw
+	})
+
+	m := NewModel(Options{
+		InitialTab:     TabDiscover,
+		Catalog:        &catalog.Catalog{},
+		SearchDebounce: -1,
+		LookupFn:       registry.Lookup,
+	})
+	m.discoverLiveRaw = []registry.Result{
+		{Source: "acme/pack", SkillID: "one", Name: "one", Installs: 300},
+		{Source: "acme/pack", SkillID: "two", Name: "two", Installs: 200},
+		{Source: "acme/pack", SkillID: "three", Name: "three", Installs: 100},
+	}
+	m.rebuildDiscoverItems()
+
+	// Lookup item 0 ("one") -> caches repo snapshot -> returns sibling prefetch cmd.
+	cmd := m.maybeLookupFocusedNow()
+	if cmd == nil {
+		t.Fatal("expected lookup cmd for item 0")
+	}
+	var prefetchCmd tea.Cmd
+	m, prefetchCmd = updateModel(m, cmd())
+	if prefetchCmd == nil {
+		t.Fatal("expected sibling prefetch cmd after repo snapshot cached")
+	}
+	m, _ = updateModel(m, prefetchCmd())
+
+	for i, wantDesc := range []string{"Skill one.", "Skill two.", "Skill three."} {
+		if !m.discoverItems[i].Enriched || m.discoverItems[i].Description != wantDesc || m.discoverItems[i].Stars != 888 {
+			t.Errorf("item[%d] not enriched by prefetch: %+v", i, m.discoverItems[i])
+		}
+	}
+	if metaCalls.Load() != 1 || treeCalls.Load() != 1 {
+		t.Fatalf("expected 1 meta and 1 tree API call for all 3 siblings, got meta=%d tree=%d", metaCalls.Load(), treeCalls.Load())
+	}
+	if rawCalls.Load() != 3 {
+		t.Fatalf("expected 3 raw fetches total (one per skill), got %d", rawCalls.Load())
+	}
+}
+
 func TestDiscoverDirectRepoInput(t *testing.T) {
 	for _, input := range []string{"acme/my-skills", "https://github.com/acme/my-skills"} {
 		t.Run(input, func(t *testing.T) {

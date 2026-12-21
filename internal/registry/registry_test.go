@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zaki2993/skillparcel/internal/github"
 )
@@ -254,5 +256,140 @@ func TestLookupFrontmatterBeyond25(t *testing.T) {
 	}
 	if ignored.Path != "." || ignored.Description != "Ignored only" {
 		t.Errorf("Lookup ignored-only repo = %+v, want repo fallback", ignored)
+	}
+}
+
+func TestLookupParallelAndCachedRepoSnapshot(t *testing.T) {
+	var metaCalls, headTreeCalls atomic.Int32
+	metaArrived := make(chan struct{})
+	treeArrived := make(chan struct{})
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/shared":
+			if metaCalls.Add(1) == 1 {
+				close(metaArrived)
+				select {
+				case <-treeArrived:
+				case <-time.After(2 * time.Second):
+					t.Error("FindSkillFiles(HEAD) did not run in parallel with FetchRepoMeta")
+				}
+			}
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"shared","default_branch":"main","stargazers_count":321,"description":"Shared repo"}`))
+		case "/repos/acme/shared/git/trees/HEAD":
+			if headTreeCalls.Add(1) == 1 {
+				close(treeArrived)
+				select {
+				case <-metaArrived:
+				case <-time.After(2 * time.Second):
+					t.Error("FetchRepoMeta did not run in parallel with FindSkillFiles(HEAD)")
+				}
+			}
+			w.Write([]byte(`{"tree":[
+				{"path":"skills/alpha/SKILL.md","type":"blob"},
+				{"path":"skills/beta/SKILL.md","type":"blob"}
+			]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/acme/shared/main/skills/alpha/SKILL.md":
+			w.Write([]byte("---\nname: alpha\ndescription: Alpha skill.\n---\n"))
+		case "/acme/shared/main/skills/beta/SKILL.md":
+			w.Write([]byte("---\nname: beta\ndescription: Beta skill.\n---\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer rawSrv.Close()
+
+	oldBase, oldRaw := github.BaseURL, github.RawBaseURL
+	github.BaseURL, github.RawBaseURL = ghSrv.URL, rawSrv.URL
+	t.Cleanup(func() {
+		github.BaseURL, github.RawBaseURL = oldBase, oldRaw
+	})
+
+	a, err := Lookup(context.Background(), "acme/shared", "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Lookup(context.Background(), "acme/shared", "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Description != "Alpha skill." || b.Description != "Beta skill." || b.Stars != 321 {
+		t.Fatalf("unexpected lookup results: a=%+v b=%+v", a, b)
+	}
+	if metaCalls.Load() != 1 || headTreeCalls.Load() != 1 {
+		t.Fatalf("expected 1 meta and 1 tree call across 2 skills in same repo, got meta=%d tree=%d", metaCalls.Load(), headTreeCalls.Load())
+	}
+	if !HasCachedRepoSnapshot("acme/shared") {
+		t.Fatal("expected HasCachedRepoSnapshot to report true for acme/shared")
+	}
+}
+
+func TestLookupSpeculativeRawFetchInParallel(t *testing.T) {
+	var headRawCalls, branchRawCalls atomic.Int32
+	metaStarted := make(chan struct{})
+	specRawStarted := make(chan struct{})
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/spec":
+			close(metaStarted)
+			select {
+			case <-specRawStarted:
+			case <-time.After(2 * time.Second):
+				t.Error("speculative raw SKILL.md fetch did not run in parallel with FetchRepoMeta")
+			}
+			w.Write([]byte(`{"owner":{"login":"acme"},"name":"spec","default_branch":"main","stargazers_count":77,"description":"Spec repo"}`))
+		case "/repos/acme/spec/git/trees/HEAD":
+			w.Write([]byte(`{"tree":[{"path":"skills/fast/SKILL.md","type":"blob"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/acme/spec/HEAD/skills/fast/SKILL.md":
+			if headRawCalls.Add(1) == 1 {
+				close(specRawStarted)
+				select {
+				case <-metaStarted:
+				case <-time.After(2 * time.Second):
+					t.Error("FetchRepoMeta did not run in parallel with speculative raw fetch")
+				}
+			}
+			w.Write([]byte("---\nname: fast\ndescription: Loaded in one round trip.\n---\n"))
+		case "/acme/spec/main/skills/fast/SKILL.md":
+			branchRawCalls.Add(1)
+			w.Write([]byte("---\nname: fast\ndescription: Branch fallback.\n---\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer rawSrv.Close()
+
+	oldBase, oldRaw := github.BaseURL, github.RawBaseURL
+	github.BaseURL, github.RawBaseURL = ghSrv.URL, rawSrv.URL
+	t.Cleanup(func() {
+		github.BaseURL, github.RawBaseURL = oldBase, oldRaw
+	})
+
+	d, err := Lookup(context.Background(), "acme/spec", "fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Description != "Loaded in one round trip." || d.Stars != 77 || d.Path != "skills/fast" {
+		t.Fatalf("unexpected speculative Lookup result: %+v", d)
+	}
+	if headRawCalls.Load() != 1 || branchRawCalls.Load() != 0 {
+		t.Fatalf("headRawCalls=%d branchRawCalls=%d, want 1 and 0", headRawCalls.Load(), branchRawCalls.Load())
 	}
 }

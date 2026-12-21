@@ -152,38 +152,48 @@ type Model struct {
 	modal      modalState
 
 	// Discover tab state.
-	catalog              catalog.Catalog
-	searchFn             func(ctx context.Context, query string, limit int) ([]registry.Result, error)
-	lookupFn             func(ctx context.Context, source, skillID string) (registry.Detail, error)
-	repoBrowseFn         func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
-	searchDebounce       time.Duration
-	searchInput          textinput.Model
-	searchFocused        bool
-	discoverCatIdx       int
-	discoverSort         catalog.SortBy
-	discoverCursor       int
-	discoverChecked      map[string]bool
-	discoverCheckedItems map[string]DiscoverItem
-	discoverSearchSeq    int
-	discoverLookupSeq    int
-	discoverFocusedKey   string
-	discoverSearching    bool
-	discoverSearchErr    string
-	discoverFallbackRepo string
-	discoverFallbackErr  string
-	discoverStatusOwned  bool
-	discoverLiveRaw      []registry.Result
-	discoverRepoMode     bool
-	discoverRepoQuery    string
-	discoverRepoItems    []DiscoverItem
-	discoverItems        []DiscoverItem
-	discoverLiveCount    int
-	lookupCache          map[string]registry.Detail
-	lookupInFlight       map[string]bool
-	lookupFailed         map[string]string
-	installedSkills      map[string]bool
-	installedByAgent     map[string]map[string]bool
-	installedPaths       map[string]map[string]string
+	catalog               catalog.Catalog
+	searchFn              func(ctx context.Context, query string, limit int) ([]registry.Result, error)
+	lookupFn              func(ctx context.Context, source, skillID string) (registry.Detail, error)
+	repoBrowseFn          func(ctx context.Context, repo github.Repo) ([]DiscoverItem, error)
+	useLiveDefaults       bool
+	warmedUp              bool
+	searchDebounce        time.Duration
+	searchInput           textinput.Model
+	searchFocused         bool
+	discoverCatIdx        int
+	discoverSort          catalog.SortBy
+	discoverCursor        int
+	discoverChecked       map[string]bool
+	discoverCheckedItems  map[string]DiscoverItem
+	discoverSearchSeq     int
+	discoverLookupSeq     int
+	discoverSearchCancel  context.CancelFunc
+	discoverSearchPending *discoverSearchTickMsg
+	discoverFocusedKey    string
+	discoverSearching     bool
+	discoverSearchErr     string
+	discoverFallbackRepo  string
+	discoverFallbackErr   string
+	discoverStatusOwned   bool
+	discoverLiveRaw       []registry.Result
+	discoverLivePool      map[string]registry.Result
+	discoverRepoMode      bool
+	discoverRepoQuery     string
+	discoverRepoItems     []DiscoverItem
+	discoverItems         []DiscoverItem
+	discoverLiveCount     int
+	searchCache           map[string][]registry.Result
+	searchCacheAt         map[string]time.Time
+	repoBrowseCache       map[string][]DiscoverItem
+	repoBrowseCacheAt     map[string]time.Time
+	lookupCache           map[string]registry.Detail
+	lookupCacheAt         map[string]time.Time
+	lookupInFlight        map[string]bool
+	lookupFailed          map[string]string
+	installedSkills       map[string]bool
+	installedByAgent      map[string]map[string]bool
+	installedPaths        map[string]map[string]string
 
 	// Install flow state.
 	prepareInstallFn func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)
@@ -259,6 +269,7 @@ func NewModel(opts Options) Model {
 		}
 	}
 
+	useLiveDefaults := opts.SearchFn == nil && opts.LookupFn == nil && opts.RepoBrowseFn == nil
 	searchFn := opts.SearchFn
 	if searchFn == nil {
 		searchFn = registry.Search
@@ -309,16 +320,24 @@ func NewModel(opts Options) Model {
 		searchFn:             searchFn,
 		lookupFn:             lookupFn,
 		repoBrowseFn:         repoBrowseFn,
+		useLiveDefaults:      useLiveDefaults,
 		prepareInstallFn:     prepareInstallFn,
 		searchDebounce:       debounce,
 		searchInput:          searchInput,
 		discoverSort:         catalog.SortStars,
 		discoverChecked:      make(map[string]bool),
 		discoverCheckedItems: make(map[string]DiscoverItem),
+		discoverLivePool:     make(map[string]registry.Result),
+		searchCache:          make(map[string][]registry.Result),
+		searchCacheAt:        make(map[string]time.Time),
+		repoBrowseCache:      make(map[string][]DiscoverItem),
+		repoBrowseCacheAt:    make(map[string]time.Time),
 		lookupCache:          make(map[string]registry.Detail),
+		lookupCacheAt:        make(map[string]time.Time),
 		lookupInFlight:       make(map[string]bool),
 		lookupFailed:         make(map[string]string),
 	}
+	m.loadDiscoverDiskCache()
 	m.syncAgentsSnapshot()
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
@@ -343,7 +362,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
-	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg:
+	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg, discoverLookupBatchMsg, discoverWarmUpDoneMsg:
 		return m.updateDiscoverAsync(msg)
 	case installPreparedMsg:
 		return m.updateInstallAsync(msg)

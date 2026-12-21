@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,11 +30,238 @@ var BaseURL = "https://skills.sh"
 const (
 	defaultSearchLimit   = 20
 	maxSearchBytes       = 4 << 20
-	frontmatterBatchSize = 6
+	frontmatterBatchSize = 12
 	maxFrontmatterScan   = 200
+	repoSnapshotTTL      = 5 * time.Minute
+	repoSnapshotMaxSize  = 128
+	repoSnapshotTimeout  = 20 * time.Second
 )
 
-var httpClient = &http.Client{Timeout: 15 * time.Second}
+func newHTTPClient(timeout time.Duration) *http.Client {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	if ok {
+		cloned := tr.Clone()
+		cloned.MaxIdleConns = 64
+		cloned.MaxIdleConnsPerHost = 16
+		cloned.IdleConnTimeout = 90 * time.Second
+		cloned.ForceAttemptHTTP2 = true
+		return &http.Client{Timeout: timeout, Transport: cloned}
+	}
+	return &http.Client{Timeout: timeout}
+}
+
+var httpClient = newHTTPClient(15 * time.Second)
+
+var (
+	warmMu   sync.Mutex
+	lastWarm time.Time
+)
+
+const warmCooldown = 60 * time.Second
+
+// WarmUp pre-dials TLS and HTTP/2 connections to skills.sh and GitHub so the
+// first live search and detail lookup skip cold handshake latency. It runs
+// only against the default skills.sh host and at most once per minute.
+func WarmUp(ctx context.Context) {
+	if BaseURL != "https://skills.sh" {
+		return
+	}
+	warmMu.Lock()
+	if time.Since(lastWarm) < warmCooldown {
+		warmMu.Unlock()
+		return
+	}
+	lastWarm = time.Now()
+	warmMu.Unlock()
+
+	warmClient := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: httpClient.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, BaseURL+"/favicon.ico", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("User-Agent", "skillparcel")
+		resp, err := warmClient.Do(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		resp.Body.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		github.WarmUp(ctx)
+	}()
+	wg.Wait()
+}
+
+// HasCachedRepoSnapshot reports whether source has a fresh cached RepoSnapshot
+// in memory, meaning lookups for skills in that repo need zero GitHub API calls.
+func HasCachedRepoSnapshot(source string) bool {
+	repo, ok := github.Parse(source)
+	if !ok {
+		return false
+	}
+	key := repoCacheKey(repo)
+	repoCacheMu.Lock()
+	cached, exists := repoCache[key]
+	repoCacheMu.Unlock()
+	return exists && time.Now().Before(cached.expiresAt)
+}
+
+// RepoSnapshot caches repository metadata and filtered SKILL.md paths for one
+// GitHub repository.
+type RepoSnapshot struct {
+	Meta    github.RepoMeta
+	Files   []string
+	TreeErr error
+}
+
+type cachedRepoSnapshot struct {
+	snap      RepoSnapshot
+	expiresAt time.Time
+}
+
+type repoSnapshotCall struct {
+	done chan struct{}
+	snap RepoSnapshot
+	err  error
+}
+
+var (
+	repoCacheMu  sync.Mutex
+	repoCache    = make(map[string]cachedRepoSnapshot)
+	repoInFlight = make(map[string]*repoSnapshotCall)
+)
+
+func repoCacheKey(repo github.Repo) string {
+	return strings.ToLower(strings.TrimRight(github.BaseURL, "/")) + "\x00" + strings.ToLower(repo.String())
+}
+
+// FetchRepoSnapshot fetches repository metadata and SKILL.md paths in parallel
+// and caches successful results in memory for 5 minutes.
+func FetchRepoSnapshot(ctx context.Context, repo github.Repo) (RepoSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return RepoSnapshot{}, err
+	}
+	key := repoCacheKey(repo)
+	now := time.Now()
+
+	repoCacheMu.Lock()
+	if cached, ok := repoCache[key]; ok && now.Before(cached.expiresAt) {
+		snap := RepoSnapshot{
+			Meta:  cached.snap.Meta,
+			Files: slices.Clone(cached.snap.Files),
+		}
+		repoCacheMu.Unlock()
+		return snap, nil
+	}
+	if call, ok := repoInFlight[key]; ok {
+		repoCacheMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return RepoSnapshot{}, call.err
+			}
+			return RepoSnapshot{
+				Meta:    call.snap.Meta,
+				Files:   slices.Clone(call.snap.Files),
+				TreeErr: call.snap.TreeErr,
+			}, nil
+		case <-ctx.Done():
+			return RepoSnapshot{}, ctx.Err()
+		}
+	}
+	call := &repoSnapshotCall{done: make(chan struct{})}
+	repoInFlight[key] = call
+	repoCacheMu.Unlock()
+
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(context.Background(), repoSnapshotTimeout)
+		defer cancel()
+
+		var (
+			meta    github.RepoMeta
+			metaErr error
+			files   []string
+			treeErr error
+			wg      sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			meta, metaErr = github.FetchRepoMeta(fetchCtx, repo)
+		}()
+		go func() {
+			defer wg.Done()
+			files, _, treeErr = github.FindSkillFiles(fetchCtx, repo, "HEAD")
+		}()
+		wg.Wait()
+
+		if metaErr != nil {
+			call.err = metaErr
+		} else {
+			canonical := github.Repo{Owner: meta.Owner, Name: meta.Name}
+			// Fall back to the explicit default branch if HEAD fails (for example,
+			// on servers or repos where only the branch ref is served).
+			if treeErr != nil && !errors.Is(treeErr, github.ErrRateLimited) && meta.DefaultBranch != "" && meta.DefaultBranch != "HEAD" {
+				files, _, treeErr = github.FindSkillFiles(fetchCtx, canonical, meta.DefaultBranch)
+			}
+			var filtered []string
+			if treeErr == nil {
+				filtered = filterSkillFiles(files)
+			}
+			call.snap = RepoSnapshot{
+				Meta:    meta,
+				Files:   filtered,
+				TreeErr: treeErr,
+			}
+		}
+
+		repoCacheMu.Lock()
+		delete(repoInFlight, key)
+		if call.err == nil && call.snap.TreeErr == nil {
+			if len(repoCache) >= repoSnapshotMaxSize {
+				clear(repoCache)
+			}
+			entry := cachedRepoSnapshot{
+				snap:      call.snap,
+				expiresAt: time.Now().Add(repoSnapshotTTL),
+			}
+			repoCache[key] = entry
+			canonKey := repoCacheKey(github.Repo{Owner: call.snap.Meta.Owner, Name: call.snap.Meta.Name})
+			if canonKey != key {
+				repoCache[canonKey] = entry
+			}
+		}
+		repoCacheMu.Unlock()
+		close(call.done)
+	}()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return RepoSnapshot{}, call.err
+		}
+		return RepoSnapshot{
+			Meta:    call.snap.Meta,
+			Files:   slices.Clone(call.snap.Files),
+			TreeErr: call.snap.TreeErr,
+		}, nil
+	case <-ctx.Done():
+		return RepoSnapshot{}, ctx.Err()
+	}
+}
 
 // Result is one matching skill returned by skills.sh live search.
 type Result struct {
@@ -127,13 +355,38 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 	if !ok {
 		return Detail{}, fmt.Errorf("invalid GitHub repository %q", source)
 	}
-	meta, err := github.FetchRepoMeta(ctx, repo)
+
+	// On a cold repo lookup, speculatively fetch the standard skills/<id>/SKILL.md
+	// path from raw.githubusercontent.com in parallel with the GitHub API calls
+	// so cold lookups finish in one round trip instead of two.
+	trimmedID := strings.TrimSpace(skillID)
+	specPath := ""
+	var (
+		specDone   chan struct{}
+		specRaw    []byte
+		specErr    error
+		specCancel context.CancelFunc
+	)
+	if trimmedID != "" && trimmedID != "." && trimmedID != ".." && !strings.ContainsAny(trimmedID, "/\\") && !HasCachedRepoSnapshot(source) {
+		specPath = "skills/" + trimmedID + "/SKILL.md"
+		var specCtx context.Context
+		specCtx, specCancel = context.WithCancel(ctx)
+		defer specCancel()
+		specDone = make(chan struct{})
+		go func() {
+			defer close(specDone)
+			specRaw, specErr = github.FetchRawFile(specCtx, repo, "HEAD", specPath)
+		}()
+	}
+
+	snap, err := FetchRepoSnapshot(ctx, repo)
 	if err != nil {
 		return Detail{}, err
 	}
+	meta := snap.Meta
 	canonical := github.Repo{Owner: meta.Owner, Name: meta.Name}
 	detail := Detail{
-		Name:        cmp.Or(strings.TrimSpace(skillID), canonical.Name),
+		Name:        cmp.Or(trimmedID, canonical.Name),
 		Repo:        canonical.String(),
 		Path:        ".",
 		GitHubURL:   canonical.URL(),
@@ -142,31 +395,43 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 		License:     meta.License,
 	}
 
-	if files, _, err := github.FindSkillFiles(ctx, canonical, meta.DefaultBranch); err == nil && len(files) > 0 {
-		filtered := filterSkillFiles(files)
-		if len(filtered) > 0 {
-			matched, fmName, fmDesc, rawMD, fetched := findMatchingSkill(ctx, canonical, meta.DefaultBranch, filtered, skillID)
-			if matched != "" {
-				if !fetched {
-					if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched); err == nil {
-						rawMD = raw
-						fmName, fmDesc = skills.ParseFrontmatter(raw)
+	if snap.TreeErr == nil && len(snap.Files) > 0 {
+		filtered := snap.Files
+		matched, fmName, fmDesc, rawMD, fetched := findMatchingSkill(ctx, canonical, meta.DefaultBranch, filtered, skillID)
+		if matched != "" {
+			if !fetched && specDone != nil && strings.EqualFold(matched, specPath) {
+				select {
+				case <-specDone:
+					if specErr == nil && len(specRaw) > 0 {
+						rawMD = specRaw
+						fmName, fmDesc = skills.ParseFrontmatter(specRaw)
+						fetched = true
 					}
+				case <-ctx.Done():
 				}
-				if fmName != "" {
-					detail.Name = fmName
-				}
-				if cleaned := catalog.CleanDescription(fmDesc); cleaned != "" {
-					detail.Description = cleaned
-				}
-				if len(rawMD) > 0 {
-					siblings := siblingNamesFromPaths(filtered, canonical.Name, matched)
-					detail.Depends = skills.ResolveSkillDeps(detail.Name, rawMD, siblings)
-				}
-				dir := path.Dir(matched)
-				detail.Path = dir
-				detail.GitHubURL = canonical.Tree(meta.DefaultBranch, dir)
 			}
+			if !fetched {
+				if specCancel != nil {
+					specCancel()
+				}
+				if raw, err := github.FetchRawFile(ctx, canonical, meta.DefaultBranch, matched); err == nil {
+					rawMD = raw
+					fmName, fmDesc = skills.ParseFrontmatter(raw)
+				}
+			}
+			if fmName != "" {
+				detail.Name = fmName
+			}
+			if cleaned := catalog.CleanDescription(fmDesc); cleaned != "" {
+				detail.Description = cleaned
+			}
+			if len(rawMD) > 0 {
+				siblings := siblingNamesFromPaths(filtered, canonical.Name, matched)
+				detail.Depends = skills.ResolveSkillDeps(detail.Name, rawMD, siblings)
+			}
+			dir := path.Dir(matched)
+			detail.Path = dir
+			detail.GitHubURL = canonical.Tree(meta.DefaultBranch, dir)
 		}
 	}
 
