@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -41,6 +42,7 @@ type viewerFile struct {
 	Size         int64
 	Loaded       bool
 	Loading      bool
+	LoadSeq      int
 	TooLarge     bool
 	Symlink      bool
 	LoadErr      string
@@ -84,6 +86,7 @@ type viewerDiscoverLoadedMsg struct {
 
 type viewerFileLoadedMsg struct {
 	seq      int
+	fileSeq  int
 	skillIdx int
 	path     string
 	data     []byte
@@ -255,6 +258,13 @@ func (m *Model) cancelViewerFetch() {
 		m.viewerCancel()
 		m.viewerCancel = nil
 	}
+	if m.viewer != nil {
+		for si := range m.viewer.skills {
+			for fi := range m.viewer.skills[si].Files {
+				m.viewer.skills[si].Files[fi].Loading = false
+			}
+		}
+	}
 }
 
 func (m *Model) closeViewer() {
@@ -298,7 +308,9 @@ func (m *Model) openInstallPreviewViewer() {
 		return
 	}
 	m.cancelViewerFetch()
+	m.viewerSeq++
 	m.viewer = &viewerState{
+		seq:      m.viewerSeq,
 		skills:   list,
 		skillIdx: startSkillIdx,
 	}
@@ -335,7 +347,7 @@ func (m *Model) openInstalledViewer() {
 		}
 	}
 	if dir == "" {
-		m.setStatus(fmt.Sprintf("No readable copy of %s found on disk.", item.Name), statusToneWarn)
+		m.setStatus(fmt.Sprintf("No readable copy of %s found on disk.", sanitizeOneLine(item.Name)), statusToneWarn)
 		return
 	}
 	entries, trunc, err := skills.ReadForView(dir)
@@ -347,7 +359,7 @@ func (m *Model) openInstalledViewer() {
 		}
 	}
 	if err != nil {
-		m.setStatus(fmt.Sprintf("Cannot view %s: %s", item.Name, sanitizeOneLine(err.Error())), statusToneErr)
+		m.setStatus(fmt.Sprintf("Cannot view %s: %s", sanitizeOneLine(item.Name), sanitizeOneLine(err.Error())), statusToneErr)
 		return
 	}
 	var note string
@@ -503,7 +515,14 @@ func fetchDiscoverViewer(ctx context.Context, seq int, item DiscoverItem, lookup
 			RemotePath: skillMDPath,
 		}
 		populateViewerFile(&vf, rawMD)
-		files = append(files, vf)
+		if len(files) >= skills.MaxViewFiles {
+			files[len(files)-1] = vf
+			if note == "" {
+				note = fmt.Sprintf("Showing first %d files.", skills.MaxViewFiles)
+			}
+		} else {
+			files = append(files, vf)
+		}
 	}
 	sortViewerFiles(files)
 
@@ -531,6 +550,8 @@ func (m *Model) maybeLoadViewerCurrentFile() tea.Cmd {
 	}
 	vf.Loading = true
 	vf.LoadErr = ""
+	vf.LoadSeq++
+	fileSeq := vf.LoadSeq
 	seq := m.viewer.seq
 	skillIdx := m.viewer.skillIdx
 	repo := vs.Repo
@@ -539,11 +560,13 @@ func (m *Model) maybeLoadViewerCurrentFile() tea.Cmd {
 	remotePath := vf.RemotePath
 	ctx, cancel := context.WithTimeout(context.Background(), viewerFetchTimeout)
 	m.cancelViewerFetch()
+	vf.Loading = true
 	m.viewerCancel = cancel
 	return func() tea.Msg {
 		data, err := github.FetchRawFile(ctx, repo, ref, remotePath)
 		return viewerFileLoadedMsg{
 			seq:      seq,
+			fileSeq:  fileSeq,
 			skillIdx: skillIdx,
 			path:     displayPath,
 			data:     data,
@@ -594,6 +617,9 @@ func (m Model) updateViewerAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for i := range vs.Files {
 			if vs.Files[i].Path != msg.path {
 				continue
+			}
+			if msg.fileSeq != vs.Files[i].LoadSeq || errors.Is(msg.err, context.Canceled) {
+				return m, nil
 			}
 			vs.Files[i].Loading = false
 			if msg.err != nil {
@@ -772,7 +798,8 @@ func (m Model) layoutViewerBody(width, height int) (header []string, bodyLines [
 		risks := skills.RiskFindings(vf.Findings)
 		if len(risks) > 0 && maxBanner > 0 {
 			header = append(header, m.renderViewerBanner(risks, width, maxBanner)...)
-		} else if safeNote != "" && !noteInline && maxBanner > 0 {
+		}
+		if safeNote != "" && !noteInline && len(header) < height-1 {
 			header = append(header, m.theme.statusWarn.Render(truncateWidth("! "+safeNote, width)))
 		}
 	}
@@ -853,20 +880,40 @@ func (m Model) renderViewerFileBar(vs viewerSkill, width int) string {
 		chipW[i] = lipgloss.Width(rendered)
 	}
 
-	// Keep active chip visible by expanding left/right around it.
+	// Keep active chip visible while reserving space for ‹ and › indicators.
 	lo, hi := vs.FileIdx, vs.FileIdx
-	total := chipW[lo]
+	used := chipW[lo]
 	for {
 		expanded := false
-		if lo > 0 && total+1+chipW[lo-1] <= width {
-			lo--
-			total += 1 + chipW[lo]
-			expanded = true
+		if lo > 0 {
+			nextTotal := used + 1 + chipW[lo-1]
+			nextW := nextTotal
+			if lo-1 > 0 {
+				nextW += 2
+			}
+			if hi < len(chips)-1 {
+				nextW += 2
+			}
+			if nextW <= width {
+				lo--
+				used = nextTotal
+				expanded = true
+			}
 		}
-		if hi < len(chips)-1 && total+1+chipW[hi+1] <= width {
-			hi++
-			total += 1 + chipW[hi]
-			expanded = true
+		if hi < len(chips)-1 {
+			nextTotal := used + 1 + chipW[hi+1]
+			nextW := nextTotal
+			if lo > 0 {
+				nextW += 2
+			}
+			if hi+1 < len(chips)-1 {
+				nextW += 2
+			}
+			if nextW <= width {
+				hi++
+				used = nextTotal
+				expanded = true
+			}
 		}
 		if !expanded {
 			break

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -106,11 +107,23 @@ func IsBinary(data []byte) bool {
 const maxFindingsPerRulePerFile = 10
 
 var (
-	pipeToShellRe = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:\S+/)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b`)
-	b64PipeRe     = regexp.MustCompile(`(?i)\bbase64\s+(?:-[a-z]*d|--decode)\b[^\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:\S+/)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b`)
-	evalExecRe    = regexp.MustCompile(`\b(?:eval|exec)\s*\(`)
-	subprocShell  = regexp.MustCompile(`\bsubprocess\.(?:run|Popen|call|check_output|check_call)\s*\([^\n]*\bshell\s*=\s*True\b`)
+	curlWgetRe    = regexp.MustCompile(`(?i)\b(?:curl|wget)\b`)
+	b64DecodeRe   = regexp.MustCompile(`(?i)\bbase64\s+(?:-[a-z]*d|--decode)\b`)
+	evalExecRe    = regexp.MustCompile(`\b(?:eval|exec|execSync|execFile)\s*\(`)
+	subprocCallRe = regexp.MustCompile(`\bsubprocess\.(?:run|Popen|call|check_output|check_call)\s*\(`)
+	shellTrueRe   = regexp.MustCompile(`\bshell\s*=\s*True\b`)
 	shellEvalRe   = regexp.MustCompile(`(?:^|[;&|]\s*|\s)eval\s+["'$]`)
+	envAssignRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	childProcRe   = regexp.MustCompile(`\bchild_process\b`)
+
+	sudoValueFlags = map[string]bool{
+		"-u": true, "-g": true, "-h": true, "-p": true, "-r": true, "-t": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true,
+	}
+
+	interpreterNames = map[string]bool{
+		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
+		"python": true, "python3": true, "perl": true, "ruby": true, "node": true, "nodejs": true,
+	}
 
 	credPathPatterns = []struct {
 		label string
@@ -177,6 +190,15 @@ func AuditFile(relPath string, exec bool, data []byte) []Finding {
 			Message:  msg,
 		})
 	}
+	if codepoints := findHiddenUnicode(relPath); len(codepoints) > 0 {
+		out = append(out, Finding{
+			Path:     relPath,
+			Line:     0,
+			Severity: SeverityHigh,
+			Rule:     "hidden-unicode",
+			Message:  "filename contains " + formatHiddenUnicodeMsg(codepoints),
+		})
+	}
 	if IsBinary(data) {
 		out = append(out, Finding{
 			Path:     relPath,
@@ -218,22 +240,13 @@ func AuditFile(relPath string, exec bool, data []byte) []Finding {
 			})
 		}
 
-		switch {
-		case pipeToShellRe.MatchString(line):
+		if msg, ok := matchesPipeToInterpreter(line); ok {
 			add(Finding{
 				Path:     relPath,
 				Line:     lineNum,
 				Severity: SeverityHigh,
 				Rule:     "pipe-to-shell",
-				Message:  "downloads and pipes content straight to an interpreter",
-			})
-		case b64PipeRe.MatchString(line):
-			add(Finding{
-				Path:     relPath,
-				Line:     lineNum,
-				Severity: SeverityHigh,
-				Rule:     "pipe-to-shell",
-				Message:  "decodes base64 and pipes content straight to an interpreter",
+				Message:  msg,
 			})
 		}
 
@@ -242,16 +255,12 @@ func AuditFile(relPath string, exec bool, data []byte) []Finding {
 			if isScript {
 				sev = SeverityHigh
 			}
-			msg := "dynamic code execution sink (eval/exec)"
-			if subprocShell.MatchString(line) {
-				msg = "subprocess call with shell=True"
-			}
 			add(Finding{
 				Path:     relPath,
 				Line:     lineNum,
 				Severity: sev,
 				Rule:     "code-eval",
-				Message:  msg,
+				Message:  "dynamic code execution sink (eval/exec)",
 			})
 		}
 
@@ -267,30 +276,34 @@ func AuditFile(relPath string, exec bool, data []byte) []Finding {
 			}
 		}
 	}
+
+	for _, lineNum := range findSubprocessShellTrueLines(strings.ReplaceAll(text, "\r\n", "\n")) {
+		sev := SeverityMedium
+		if isScript {
+			sev = SeverityHigh
+		}
+		add(Finding{
+			Path:     relPath,
+			Line:     lineNum,
+			Severity: sev,
+			Rule:     "code-eval",
+			Message:  "subprocess call with shell=True",
+		})
+	}
 	return out
 }
 
-// IsHiddenUnicode reports whether r is a zero-width, bidi control, invisible
-// format, mid-file BOM, or Unicode tag-block character.
+// IsHiddenUnicode reports whether r is a zero-width, bidi control, Unicode
+// format control (Cf), invisible joiner, mid-file BOM, or tag-block character.
 func IsHiddenUnicode(r rune) bool {
-	switch {
-	case r == 0x00AD, r == 0x034F, r == 0x061C, r == 0x180E:
+	if unicode.Is(unicode.Cf, r) {
 		return true
-	case r >= 0x200B && r <= 0x200F:
-		return true
-	case r >= 0x202A && r <= 0x202E:
-		return true
-	case r >= 0x2060 && r <= 0x2064:
-		return true
-	case r >= 0x2066 && r <= 0x2069:
-		return true
-	case r == 0xFEFF:
-		return true
-	case r >= 0xE0000 && r <= 0xE007F:
-		return true
-	default:
-		return false
 	}
+	switch r {
+	case 0x034F, 0x180E, 0xE0000:
+		return true
+	}
+	return false
 }
 
 func findHiddenUnicode(line string) []rune {
@@ -329,10 +342,167 @@ func formatHiddenUnicodeMsg(runes []rune) string {
 	return kind + " (" + strings.Join(labels, ", ") + ")"
 }
 
-func hasCodeEvalSink(line string, isScript bool) bool {
-	if subprocShell.MatchString(line) {
-		return true
+func matchesPipeToInterpreter(line string) (string, bool) {
+	if !strings.ContainsRune(line, '|') {
+		return "", false
 	}
+	hasCurl := curlWgetRe.MatchString(line)
+	hasB64 := b64DecodeRe.MatchString(line)
+	if !hasCurl && !hasB64 {
+		return "", false
+	}
+	// Normalize |& to | so bash combined stdout+stderr pipes split cleanly.
+	stages := strings.Split(strings.ReplaceAll(line, "|&", "|"), "|")
+	sourceIdx := -1
+	msg := ""
+	for i, stage := range stages {
+		if sourceIdx == -1 {
+			switch {
+			case curlWgetRe.MatchString(stage):
+				sourceIdx = i
+				msg = "downloads and pipes content straight to an interpreter"
+			case b64DecodeRe.MatchString(stage):
+				sourceIdx = i
+				msg = "decodes base64 and pipes content straight to an interpreter"
+			}
+			continue
+		}
+		if stageRunsInterpreter(stage) {
+			return msg, true
+		}
+	}
+	return "", false
+}
+
+func stageRunsInterpreter(stage string) bool {
+	fields := strings.Fields(stage)
+	i := 0
+	for i < len(fields) {
+		tok := strings.Trim(fields[i], "\"'`(")
+		base := strings.ToLower(baseCommandName(tok))
+		switch base {
+		case "sudo":
+			i++
+			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+				flag := fields[i]
+				i++
+				if sudoValueFlags[flag] && i < len(fields) {
+					i++
+				}
+			}
+		case "env":
+			i++
+			for i < len(fields) {
+				if strings.HasPrefix(fields[i], "-") || envAssignRe.MatchString(fields[i]) {
+					i++
+					continue
+				}
+				break
+			}
+		case "command":
+			i++
+			for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+				i++
+			}
+		default:
+			return interpreterNames[base]
+		}
+	}
+	return false
+}
+
+func baseCommandName(tok string) string {
+	if idx := strings.LastIndexByte(tok, '/'); idx >= 0 {
+		return tok[idx+1:]
+	}
+	return tok
+}
+
+func findSubprocessShellTrueLines(text string) []int {
+	var lines []int
+	locs := subprocCallRe.FindAllStringIndex(text, -1)
+	for _, loc := range locs {
+		openIdx := loc[1] - 1
+		endIdx := findMatchingParen(text, openIdx)
+		if endIdx < 0 {
+			endIdx = len(text)
+		}
+		args := stripHashComments(text[openIdx+1 : endIdx])
+		if shellTrueRe.MatchString(args) {
+			lineNum := 1 + strings.Count(text[:loc[0]], "\n")
+			lines = append(lines, lineNum)
+		}
+	}
+	return lines
+}
+
+func findMatchingParen(s string, openIdx int) int {
+	depth := 0
+	var quote byte
+	inComment := false
+	for i := openIdx; i < len(s); i++ {
+		c := s[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+			}
+			continue
+		}
+		if quote != 0 {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '#':
+			inComment = true
+		case '\'', '"':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func stripHashComments(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		var quote byte
+		for j := 0; j < len(line); j++ {
+			c := line[j]
+			if quote != 0 {
+				if c == '\\' && j+1 < len(line) {
+					j++
+					continue
+				}
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '\'' || c == '"' {
+				quote = c
+			} else if c == '#' {
+				lines[i] = line[:j]
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func hasCodeEvalSink(line string, isScript bool) bool {
 	for _, loc := range evalExecRe.FindAllStringIndex(line, -1) {
 		start, end := loc[0], loc[1]
 		token := line[start:end]
@@ -340,10 +510,9 @@ func hasCodeEvalSink(line string, isScript bool) bool {
 			continue
 		}
 		// Skip method calls like regex.exec(...), but still flag child_process.exec(...)
-		// and any *.eval(...) call such as window.eval(...).
-		if strings.HasPrefix(token, "exec") && start > 0 && line[start-1] == '.' {
-			prefix := line[:start-1]
-			if !strings.HasSuffix(prefix, "child_process") {
+		// (including require('child_process').exec(...)), execSync/execFile, and *.eval(...).
+		if strings.HasPrefix(token, "exec(") && start > 0 && line[start-1] == '.' {
+			if !childProcRe.MatchString(line[:start]) {
 				continue
 			}
 		}
@@ -353,6 +522,17 @@ func hasCodeEvalSink(line string, isScript bool) bool {
 		return true
 	}
 	return false
+}
+
+func hasWordSuffix(prefix, word string) bool {
+	if !strings.HasSuffix(prefix, word) {
+		return false
+	}
+	if len(prefix) == len(word) {
+		return true
+	}
+	prev := prefix[len(prefix)-len(word)-1]
+	return !((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_')
 }
 
 func findOutboundNetTool(text string) string {
@@ -367,7 +547,8 @@ func findOutboundNetTool(text string) string {
 			start := loc[0]
 			if start > 0 && text[start-1] == '.' {
 				prefix := text[:start-1]
-				if !strings.HasSuffix(prefix, "window") && !strings.HasSuffix(prefix, "globalThis") {
+				if !hasWordSuffix(prefix, "window") && !hasWordSuffix(prefix, "globalThis") &&
+					!hasWordSuffix(prefix, "global") && !hasWordSuffix(prefix, "self") {
 					continue
 				}
 			}
@@ -450,9 +631,16 @@ func ReadForView(dir string) ([]ViewEntry, bool, error) {
 	defer root.Close()
 
 	var entries []ViewEntry
+	var firstErr error
 	truncated := false
 	err = filepath.WalkDir(realRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if p == realRoot {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 			return nil
 		}
 		if p == realRoot {
@@ -482,12 +670,17 @@ func ReadForView(dir string) ([]ViewEntry, bool, error) {
 			// If replaced by a symlink or removed during walk, skip safely.
 			if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&fs.ModeSymlink != 0 {
 				entries = append(entries, ViewEntry{Path: slashRel, Symlink: true})
+			} else if firstErr == nil {
+				firstErr = err
 			}
 			return nil
 		}
 		info, serr := f.Stat()
 		if serr != nil || !info.Mode().IsRegular() {
 			f.Close()
+			if serr != nil && firstErr == nil {
+				firstErr = serr
+			}
 			return nil
 		}
 		size := info.Size()
@@ -500,6 +693,9 @@ func ReadForView(dir string) ([]ViewEntry, bool, error) {
 		data, rerr := io.ReadAll(io.LimitReader(f, MaxViewFileBytes+1))
 		f.Close()
 		if rerr != nil {
+			if firstErr == nil {
+				firstErr = rerr
+			}
 			return nil
 		}
 		if len(data) > MaxViewFileBytes {
@@ -511,6 +707,9 @@ func ReadForView(dir string) ([]ViewEntry, bool, error) {
 	})
 	if err != nil {
 		return nil, false, err
+	}
+	if len(entries) == 0 && firstErr != nil {
+		return nil, false, firstErr
 	}
 	return entries, truncated, nil
 }

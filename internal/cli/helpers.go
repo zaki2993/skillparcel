@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/skills"
@@ -223,7 +225,60 @@ func isInside(child, parent string) bool {
 }
 
 func sanitizeLine(s string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\n", " ")), " ")
+	s = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			i = skipCLIEscape(s, i)
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r == utf8.RuneError && size == 1 {
+			continue
+		}
+		if unicode.IsControl(r) || skills.IsHiddenUnicode(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func skipCLIEscape(s string, start int) int {
+	n := len(s)
+	if start+1 >= n {
+		return n
+	}
+	switch s[start+1] {
+	case '[':
+		for j := start + 2; j < n; j++ {
+			b := s[j]
+			if b >= 0x40 && b <= 0x7e {
+				return j + 1
+			}
+			if b < 0x20 || b > 0x3f {
+				return start + 2
+			}
+		}
+		return start + 2
+	case ']', 'P', '^', '_', 'X':
+		for j := start + 2; j < n; j++ {
+			if s[j] == 0x07 {
+				return j + 1
+			}
+			if s[j] == 0x1b && j+1 < n && s[j+1] == '\\' {
+				return j + 2
+			}
+		}
+		return start + 2
+	default:
+		if s[start+1] >= 0x20 && s[start+1] <= 0x7e {
+			return start + 2
+		}
+		return start + 1
+	}
 }
 
 func joinAgentNames(list []agents.Agent) string {

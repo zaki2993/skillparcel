@@ -69,3 +69,14 @@ func TestAddPreviewShowsExactScriptsAndSafetyWarnings(t *testing.T) {
 		t.Fatalf("expected capital O default in prompt: %q", pbuf.String())
 	}
 }
+
+func TestCLISanitizeLineStripsEscapeAndBidi(t *testing.T) {
+	dirty := "scripts/evil\x1b]8;;https://evil.example\x07\u202E\u061C.sh"
+	got := sanitizeLine(dirty)
+	if strings.Contains(got, "\x1b") || strings.Contains(got, "\x07") || strings.Contains(got, "\u202E") || strings.Contains(got, "\u061C") {
+		t.Fatalf("sanitizeLine leaked control/bidi bytes: %q", got)
+	}
+	if got != "scripts/evil.sh" {
+		t.Fatalf("unexpected sanitized path: %q", got)
+	}
+}
