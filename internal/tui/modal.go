@@ -1730,7 +1730,7 @@ func (m Model) updatePreviewLines(innerW int) []string {
 	// Version and summary header.
 	var meta string
 	if plan.SourceKind == "github" && plan.OldRevision != "" && plan.NewRevision != "" {
-		meta = fmt.Sprintf("Commit %s → %s", shortSHA(plan.OldRevision), shortSHA(plan.NewRevision))
+		meta = fmt.Sprintf("Commit %s → %s", sanitizeOneLine(shortSHA(plan.OldRevision)), sanitizeOneLine(shortSHA(plan.NewRevision)))
 	} else {
 		meta = "Source: " + sanitizeOneLine(shortPath(m.home, plan.Record.Source))
 	}
@@ -1838,8 +1838,10 @@ func (m Model) updatePreviewLines(innerW int) []string {
 				content = append(content, m.theme.muted.Render(truncateWidth(fmt.Sprintf("  binary file (%d → %d bytes)", fd.OldSize, fd.NewSize), innerW)))
 			case fd.Truncated:
 				content = append(content, m.theme.muted.Render(truncateWidth("  diff too large for inline view (press v to inspect)", innerW)))
-			case len(fd.Hunks) == 0:
+			case len(fd.Hunks) == 0 && fd.Kind == skills.FileModified:
 				content = append(content, m.theme.muted.Render(truncateWidth("  no line-level changes (encoding or line endings)", innerW)))
+			case len(fd.Hunks) == 0:
+				content = append(content, m.theme.muted.Render(truncateWidth("  empty file", innerW)))
 			default:
 				for _, h := range fd.Hunks {
 					hunkHdr := fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldCount, h.NewStart, h.NewCount)

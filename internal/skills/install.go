@@ -156,13 +156,15 @@ func Replace(newSkill *Skill, dest, expectedOldHash, expectedReal string) error 
 	case Changed:
 		return errors.New("the copy was edited locally. Skillparcel left it unchanged")
 	}
+	target := dest
 	if expectedReal != "" {
 		if now, err := filepath.EvalSymlinks(dest); err != nil || now != expectedReal {
 			return errors.New("a link now leads to another folder. Skillparcel left it unchanged")
 		}
+		target = expectedReal
 	}
 
-	parent := filepath.Dir(dest)
+	parent := filepath.Dir(target)
 	staged, err := os.MkdirTemp(parent, ".skillparcel-update-*")
 	if err != nil {
 		return err
@@ -188,8 +190,8 @@ func Replace(newSkill *Skill, dest, expectedOldHash, expectedReal string) error 
 		return err
 	}
 
-	// Re-verify hash and real path right before moving dest out of the way.
-	if state, err := Compare(dest, expectedOldHash); err != nil {
+	// Re-verify hash and real path right before moving target out of the way.
+	if state, err := Compare(target, expectedOldHash); err != nil {
 		return err
 	} else if state != Same {
 		return errors.New("the copy changed before update. Skillparcel left it unchanged")
@@ -204,23 +206,23 @@ func Replace(newSkill *Skill, dest, expectedOldHash, expectedReal string) error 
 	if err != nil {
 		return err
 	}
-	backup := filepath.Join(backupDir, filepath.Base(dest))
-	if err := os.Rename(dest, backup); err != nil {
+	backup := filepath.Join(backupDir, filepath.Base(target))
+	if err := os.Rename(target, backup); err != nil {
 		os.Remove(backupDir)
 		return err
 	}
 
 	// Verify the moved copy did not change in the window before rename.
 	if state, err := Compare(backup, expectedOldHash); err != nil || state != Same {
-		if rerr := os.Rename(backup, dest); rerr != nil {
+		if rerr := os.Rename(backup, target); rerr != nil {
 			return fmt.Errorf("the copy changed during update; kept at %s", backup)
 		}
 		os.Remove(backupDir)
 		return errors.New("the copy changed before update. Skillparcel left it unchanged")
 	}
 
-	if err := replaceRenameFn(staged, dest); err != nil {
-		if rerr := os.Rename(backup, dest); rerr != nil {
+	if err := replaceRenameFn(staged, target); err != nil {
+		if rerr := os.Rename(backup, target); rerr != nil {
 			return fmt.Errorf("update failed (%v) and rollback failed (%v); previous copy kept at %s", err, rerr, backup)
 		}
 		os.Remove(backupDir)

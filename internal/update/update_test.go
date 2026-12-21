@@ -238,4 +238,51 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 	if _, _, err := resolveSafeRepoDir(home, home, "../escape"); err == nil {
 		t.Fatal("expected traversal rejection")
 	}
+
+	// Retry reconciliation: copy already at new version advances record Hash when Failed == 0.
+	v1Dir := filepath.Join(home, "v1", "demo")
+	v2Dir := filepath.Join(home, "v2", "demo")
+	for _, d := range []string{v1Dir, v2Dir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(v1Dir, "SKILL.md"), []byte("---\nname: demo\ndescription: v1\ndepends:\n  - old-dep\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v2Dir, "SKILL.md"), []byte("---\nname: demo\ndescription: v2\ndepends:\n  - old-dep\n  - brand-new-dep\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v1Skill, err := skills.Read(v1Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Skill, err := skills.Read(v2Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Install v2 on disk while state still records v1 (simulating failed state save after file swap).
+	if err := skills.Install(v2Skill, codexDir); err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(codexDir, "demo")
+	retryState := store.State{Skills: []store.SkillRecord{{
+		Name:    "demo",
+		Source:  v2Dir,
+		Hash:    v1Skill.Hash,
+		Depends: []string{"old-dep"},
+		Owned:   []string{copyPath},
+	}}}
+	retryPlan := CheckOne(context.Background(), retryState.Skills[0], all, all, filepath.Join(home, "cache"), home)
+	if retryPlan.Status != StatusUpdateAvailable {
+		t.Fatalf("expected StatusUpdateAvailable, got %v", retryPlan.Status)
+	}
+	// Pre-existing old-dep must NOT be listed in NewMissingDeps; brand-new-dep must be.
+	if len(retryPlan.NewMissingDeps) != 1 || retryPlan.NewMissingDeps[0] != "brand-new-dep" {
+		t.Fatalf("expected only brand-new-dep in NewMissingDeps, got %v", retryPlan.NewMissingDeps)
+	}
+	retryRes := Apply(retryPlan, &retryState, filepath.Join(home, "cache"))
+	if retryRes.Failed != 0 || !retryRes.StateChanged || retryState.Skills[0].Hash != v2Skill.Hash {
+		t.Fatalf("expected retry to reconcile hash to v2, got res=%+v hash=%s", retryRes, retryState.Skills[0].Hash)
+	}
 }

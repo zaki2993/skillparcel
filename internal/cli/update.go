@@ -122,7 +122,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		case update.StatusUpToDate:
 			fmt.Fprintf(stdout, "✓ %s: up to date\n", sanitizeLine(p.Record.Name))
 		case update.StatusNoSkillChanges:
-			fmt.Fprintf(stdout, "✓ %s: no skill changes (%s → %s)\n", sanitizeLine(p.Record.Name), shortSHA(p.OldRevision), shortSHA(p.NewRevision))
+			fmt.Fprintf(stdout, "✓ %s: no skill changes (%s → %s)\n", sanitizeLine(p.Record.Name), sanitizeLine(shortSHA(p.OldRevision)), sanitizeLine(shortSHA(p.NewRevision)))
 			noChanges = append(noChanges, p)
 		case update.StatusUnsupported, update.StatusError:
 			hadErr = true
@@ -148,15 +148,25 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		// Refresh no-change revisions only when writing is allowed (interactive or --yes).
 		if len(noChanges) > 0 && (*yes || interactiveFn()) {
 			fresh, err := store.LoadState(statePath)
-			if err == nil {
+			if err != nil {
+				fmt.Fprintf(stderr, "skillparcel: cannot read saved skills: %v\n", err)
+				hadErr = true
+			} else {
 				changed := false
 				for _, p := range noChanges {
-					if update.Apply(p, &fresh, cacheDir).StateChanged {
+					res := update.Apply(p, &fresh, cacheDir)
+					if res.Failed > 0 {
+						hadErr = true
+					}
+					if res.StateChanged {
 						changed = true
 					}
 				}
 				if changed {
-					_ = store.SaveState(statePath, fresh)
+					if err := store.SaveState(statePath, fresh); err != nil {
+						fmt.Fprintf(stderr, "skillparcel: cannot save state: %v\n", err)
+						hadErr = true
+					}
 				}
 			}
 		}
@@ -234,6 +244,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			if res.Skipped > 0 {
 				fmt.Fprintf(stdout, ", %d skipped", res.Skipped)
 			}
+			if res.Failed > 0 {
+				fmt.Fprintf(stdout, ", %d failed — state not updated", res.Failed)
+			}
 			fmt.Fprintln(stdout, ")")
 		} else if res.Failed == 0 {
 			fmt.Fprintf(stdout, "· %s: no unchanged copies to update (%d skipped)\n", sanitizeLine(p.Record.Name), res.Skipped)
@@ -261,7 +274,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 func printUpdatePlan(out io.Writer, home string, p update.Plan, showDiff bool) {
 	fmt.Fprintf(out, "\n↑ %s", sanitizeLine(p.Record.Name))
 	if p.SourceKind == "github" && p.OldRevision != "" && p.NewRevision != "" {
-		fmt.Fprintf(out, "  (%s → %s)", shortSHA(p.OldRevision), shortSHA(p.NewRevision))
+		fmt.Fprintf(out, "  (%s → %s)", sanitizeLine(shortSHA(p.OldRevision)), sanitizeLine(shortSHA(p.NewRevision)))
 	} else {
 		fmt.Fprintf(out, "  (%s)", sanitizeLine(shortPath(home, p.Record.Source)))
 	}
@@ -340,8 +353,10 @@ func printUpdateDiff(out io.Writer, d skills.DiffSummary) {
 			fmt.Fprintf(out, "    binary file (%d → %d bytes)\n", fd.OldSize, fd.NewSize)
 		case fd.Truncated:
 			fmt.Fprintln(out, "    diff too large for inline display")
-		case len(fd.Hunks) == 0:
+		case len(fd.Hunks) == 0 && fd.Kind == skills.FileModified:
 			fmt.Fprintln(out, "    no line-level changes (encoding or line endings)")
+		case len(fd.Hunks) == 0:
+			fmt.Fprintln(out, "    empty file")
 		default:
 			for _, h := range fd.Hunks {
 				fmt.Fprintf(out, "    @@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldCount, h.NewStart, h.NewCount)
@@ -359,44 +374,59 @@ func printUpdateDiff(out io.Writer, d skills.DiffSummary) {
 	}
 }
 
+const maxCLIDiffLineRunes = 512
+
 func sanitizeDiffLine(line string) string {
 	var b strings.Builder
-	b.Grow(len(line))
+	b.Grow(min(len(line), maxCLIDiffLineRunes))
+	runes := 0
 	for i := 0; i < len(line); {
+		if runes >= maxCLIDiffLineRunes {
+			b.WriteString("… (truncated)")
+			break
+		}
 		c := line[i]
 		if c == 0x1b {
 			b.WriteString("‹ESC›")
+			runes += 5
 			i = skipCLIEscape(line, i)
 			continue
 		}
 		if c == '\r' {
 			b.WriteString("‹CR›")
+			runes += 4
 			i++
 			continue
 		}
 		if c == '\t' {
 			b.WriteString("    ")
+			runes += 4
 			i++
 			continue
 		}
 		if c < 0x20 || c == 0x7f {
 			fmt.Fprintf(&b, "‹0x%02X›", c)
+			runes += 6
 			i++
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(line[i:])
 		if r == utf8.RuneError && size == 1 {
 			fmt.Fprintf(&b, "‹0x%02X›", c)
+			runes += 6
 			i++
 			continue
 		}
 		switch {
 		case r >= 0x80 && r <= 0x9f:
 			fmt.Fprintf(&b, "‹0x%02X›", r)
+			runes += 6
 		case skills.IsHiddenUnicode(r):
 			fmt.Fprintf(&b, "<U+%04X>", r)
+			runes += 8
 		default:
 			b.WriteRune(r)
+			runes++
 		}
 		i += size
 	}

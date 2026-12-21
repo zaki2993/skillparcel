@@ -154,10 +154,13 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 				failed++
 			}
 		}
+		var saveErr error
 		if len(noChangePlans) > 0 {
-			m.refreshNoChangeRevisions(noChangePlans)
+			saveErr = m.refreshNoChangeRevisions(noChangePlans)
 		}
 		switch {
+		case saveErr != nil:
+			m.setStatus(fmt.Sprintf("Checked updates, but cannot save state: %s", sanitizeOneLine(saveErr.Error())), statusToneWarn)
 		case outdated > 0:
 			extra := ""
 			if failed > 0 {
@@ -189,6 +192,12 @@ func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
 	changed := false
 	for _, p := range plans {
 		res := update.Apply(p, &fresh, m.cacheDir)
+		if res.Failed > 0 {
+			if len(res.Details) > 0 {
+				return fmt.Errorf("%s", res.Details[0])
+			}
+			return fmt.Errorf("failed to update state for %s", p.Record.Name)
+		}
 		if res.StateChanged {
 			changed = true
 		}
@@ -235,7 +244,7 @@ func (m *Model) confirmUpdate() {
 		loaded, err := store.LoadState(m.statePath)
 		if err != nil {
 			m.closeModal()
-			m.setStatus(fmt.Sprintf("Cannot read state: %v", err), statusToneErr)
+			m.setStatus(fmt.Sprintf("Cannot read state: %s", sanitizeOneLine(err.Error())), statusToneErr)
 			return
 		}
 		fresh = loaded
@@ -256,7 +265,7 @@ func (m *Model) confirmUpdate() {
 	m.closeModal()
 
 	if saveErr != nil {
-		m.setStatus(fmt.Sprintf("Updated files, but cannot save state: %v", saveErr), statusToneErr)
+		m.setStatus(fmt.Sprintf("Updated files, but cannot save state: %s", sanitizeOneLine(saveErr.Error())), statusToneErr)
 		return
 	}
 
@@ -275,6 +284,9 @@ func (m *Model) confirmUpdate() {
 		msg = fmt.Sprintf("No unchanged copies of %s to update.", sanitizeOneLine(plan.Record.Name))
 	} else {
 		msg += "."
+	}
+	if res.Failed > 0 && len(res.Details) > 0 {
+		msg += " " + sanitizeOneLine(res.Details[0])
 	}
 	if hints := collectReloadHints(res.UpdatedAgents); hints != "" {
 		msg += " " + hints

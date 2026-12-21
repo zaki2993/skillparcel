@@ -506,8 +506,20 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 	rec.Results = resultsCopy
 
 	agentSeen := make(map[string]bool)
+	alreadyNew := 0
 	for _, t := range plan.Targets {
 		if t.Action != ActionUpdate {
+			// If a prior partial apply or failed state save already wrote the exact
+			// new version to this copy, count it as reconciled rather than edited.
+			if t.Action == ActionSkipEdited {
+				if st, err := skills.Compare(t.Path, plan.NewSkill.Hash); err == nil && st == skills.Same {
+					alreadyNew++
+					for _, a := range t.Agents {
+						rec.Results[a.Command] = store.Result{Path: t.Path, Installed: true}
+					}
+					continue
+				}
+			}
 			res.Skipped++
 			if t.Reason != "" {
 				res.Details = append(res.Details, fmt.Sprintf("skipped %s (%s)", t.Path, t.Reason))
@@ -532,7 +544,7 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 		}
 	}
 
-	if res.Updated > 0 && res.Failed == 0 {
+	if (res.Updated > 0 || alreadyNew > 0) && res.Failed == 0 {
 		cacheApprovedCopy(cacheDir, plan.NewSkill)
 		rec.Hash = plan.NewSkill.Hash
 		if plan.NewSkill.Source != "" {
