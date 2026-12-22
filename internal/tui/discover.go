@@ -933,11 +933,7 @@ func (m *Model) onDiscoverQueryChanged() tea.Cmd {
 	m.discoverCursor = 0
 	m.clearDiscoverStatus()
 
-	source := q
-	if strings.HasPrefix(q, "github.com/") {
-		source = "https://" + q
-	}
-	if repo, _, ok := update.ParseGitHubSource(source); ok {
+	if repo, _, ok := update.ParseGitHubSource(update.NormalizeGitHubLink(q)); ok {
 		explicitURL := repo.String() != q
 		m.discoverRepoMode = true
 		m.discoverRepoQuery = repo.String()

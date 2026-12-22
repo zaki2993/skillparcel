@@ -231,6 +231,13 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 		t.Fatalf("expected stale hash rejection, got %+v", res)
 	}
 
+	// Same files tracked from another source must be rejected too.
+	movedState := store.State{Skills: []store.SkillRecord{{Name: "demo", Hash: "h", Source: "repo-b"}}}
+	movedPlan := Plan{Record: store.SkillRecord{Name: "demo", Hash: "h", Source: "repo-a"}, Status: StatusNoSkillChanges, NewRevision: "abc"}
+	if res := Apply(movedPlan, &movedState, filepath.Join(home, "cache")); res.Failed != 1 || movedState.Skills[0].Source != "repo-b" {
+		t.Fatalf("expected source change rejection, got %+v %+v", res, movedState.Skills[0])
+	}
+
 	// resolveSafeRepoDir rejects control chars and traversal.
 	if _, _, err := resolveSafeRepoDir(home, home, "skills/\x00bad"); err == nil {
 		t.Fatal("expected control-char rejection")

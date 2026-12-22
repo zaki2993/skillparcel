@@ -249,6 +249,32 @@ func TestStaleUpdateResultsAreDropped(t *testing.T) {
 	}
 }
 
+func TestStaleUpdateBadgeIsCleared(t *testing.T) {
+	s := makeTempSkill(t, "demo", "demo", "Demo.", nil)
+	setup := func() Model {
+		m, _ := newManagedModel(t, s, []string{"codex"}, []string{"codex"}, []string{"codex"})
+		m.updateAvailable = map[string]bool{"demo": true}
+		return m
+	}
+	// Same files, but tracked from another repo when the check started.
+	stale := update.Plan{Record: store.SkillRecord{Name: "demo", Hash: s.Hash, Source: "https://github.com/other/repo"}, Status: update.StatusNoSkillChanges}
+	m, _ := updateModel(setup(), updateCheckedOneMsg{plan: stale})
+	if m.updateAvailable["demo"] || !strings.Contains(m.status, "changed during the check") {
+		t.Errorf("one: badge=%v status=%q", m.updateAvailable, m.status)
+	}
+	m, _ = updateModel(setup(), updateCheckedAllMsg{plans: []update.Plan{stale}})
+	if m.updateAvailable["demo"] {
+		t.Error("all: old badge kept")
+	}
+	m = setup()
+	m, _ = updateModel(m, keyPress('d', "d", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if len(m.state.Skills) != 0 || m.updateAvailable["demo"] {
+		t.Errorf("remove: skills=%d badge=%v", len(m.state.Skills), m.updateAvailable)
+	}
+}
+
 func TestDiscoverViewerReportsLookupError(t *testing.T) {
 	want := errors.New("rate limited")
 	msg := fetchDiscoverViewer(context.Background(), 1, DiscoverItem{Repo: "acme/demo", SkillID: "x"},
@@ -276,7 +302,7 @@ func TestFitTextInputKeepsCursorVisible(t *testing.T) {
 }
 
 func TestDiscoverFolderURLBrowsesItsRepo(t *testing.T) {
-	for _, q := range []string{"https://github.com/acme/pack/tree/main/skills/demo", "github.com/acme/pack"} {
+	for _, q := range []string{"https://github.com/acme/pack/tree/main/skills/demo", "github.com/acme/pack", "GitHub.com/acme/pack", "https://GitHub.com/acme/pack"} {
 		m := newDepsTestModel(t, nil)
 		m.tab = TabDiscover
 		m.searchInput.SetValue(q)

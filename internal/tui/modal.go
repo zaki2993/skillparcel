@@ -1217,7 +1217,7 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			case skills.Blocked:
 				appendWrapped(indent, "! Blocked: "+pathStr, m.theme.statusWarn)
 				if t.Reason != "" {
-					appendWrapped(indent+"  ", t.Reason, m.theme.statusWarn)
+					appendWrapped(indent+"  ", sanitizeOneLine(t.Reason), m.theme.statusWarn)
 				}
 			case skills.Present:
 				appendWrapped(indent, "✓ Already in "+pathStr, m.theme.muted)
@@ -1554,7 +1554,7 @@ func (m Model) shareConfirmLines(innerW int) []string {
 			content = append(content, m.theme.muted.Render(truncateWidth("    also read by "+strings.Join(t.Others, ", "), innerW)))
 		}
 		if t.Status == skills.Blocked && t.Reason != "" {
-			for _, w := range wrapWords(t.Reason, max(1, innerW-4)) {
+			for _, w := range wrapWords(sanitizeOneLine(t.Reason), max(1, innerW-4)) {
 				content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
 			}
 		}
@@ -1601,7 +1601,7 @@ func (m Model) repairConfirmLines(innerW int) []string {
 			content = append(content, m.theme.muted.Render(truncateWidth("    also read by "+strings.Join(t.Others, ", "), innerW)))
 		}
 		if t.Status == skills.Blocked && t.Reason != "" {
-			for _, w := range wrapWords(t.Reason, max(1, innerW-4)) {
+			for _, w := range wrapWords(sanitizeOneLine(t.Reason), max(1, innerW-4)) {
 				content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
 			}
 		}

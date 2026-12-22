@@ -167,9 +167,7 @@ func isExplicitGitHubSource(source string) bool {
 }
 
 func loadSkillsFromSource(source, skillFilter, home string) (*loadedSource, error) {
-	if strings.HasPrefix(strings.ToLower(source), "github.com/") {
-		source = "https://github.com/" + source[len("github.com/"):]
-	}
+	source = update.NormalizeGitHubLink(source)
 	if !isExplicitGitHubSource(source) {
 		if info, err := os.Stat(source); err == nil && info.IsDir() {
 			return loadLocalSkill(source, skillFilter, home)
@@ -179,7 +177,10 @@ func loadSkillsFromSource(source, skillFilter, home string) (*loadedSource, erro
 		return loadSkillsFromGitHub(repo, skillFilter)
 	}
 	if isExplicitGitHubSource(source) {
-		if repo, folder, ok := update.ParseGitHubSource(source); ok && folder != "." {
+		if repo, folder, ok := update.ParseGitHubSource(source); ok {
+			if folder == "." {
+				return nil, fmt.Errorf("only links to a whole GitHub repository are supported, because add installs from the default branch. Try: skillparcel add %s", repo)
+			}
 			return nil, fmt.Errorf("GitHub folder links are not supported, because add installs from the default branch. Try: skillparcel add %s --skill %s", repo, sanitizeLine(path.Base(folder)))
 		}
 		return nil, fmt.Errorf("%s is not a GitHub repository link. Use owner/repo or https://github.com/owner/repo", sanitizeLine(source))
@@ -606,7 +607,7 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 		if e.Skill.Revision != "" {
 			src += " (" + shortSHA(e.Skill.Revision) + ")"
 		}
-		fmt.Fprintf(out, "  Source: %s\n", src)
+		fmt.Fprintf(out, "  Source: %s\n", sanitizeLine(src))
 		printAddAudit(out, "  ", e)
 		printPreviewTargets(out, home, e.Targets)
 		for _, miss := range e.MissingDeps {
@@ -695,7 +696,7 @@ func printDepChoices(out io.Writer, home string, deps []cliAddEntry) {
 			}
 			tl := fmt.Sprintf("    %s  %s  (%s)", label, shortPath(home, t.Dest), agentDesc)
 			if t.Status == skills.Blocked && t.Reason != "" {
-				tl += ": " + t.Reason
+				tl += ": " + sanitizeLine(t.Reason)
 			}
 			fmt.Fprintln(out, tl)
 		}

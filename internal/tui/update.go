@@ -99,6 +99,7 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		plan := msg.plan
 		nameKey := strings.ToLower(plan.Record.Name)
 		if !tracksRecord(m.state, plan.Record) {
+			delete(m.updateAvailable, nameKey)
 			m.setStatus(fmt.Sprintf("%s changed during the check. Try again.", sanitizeOneLine(plan.Record.Name)), statusToneWarn)
 			return m, nil
 		}
@@ -142,7 +143,11 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Drop results for skills removed or replaced while the check ran.
 		plans := slices.DeleteFunc(slices.Clone(msg.plans), func(p update.Plan) bool {
-			return !tracksRecord(m.state, p.Record)
+			stale := !tracksRecord(m.state, p.Record)
+			if stale {
+				delete(m.updateAvailable, strings.ToLower(p.Record.Name))
+			}
+			return stale
 		})
 		if len(plans) == 0 {
 			m.setStatus("Your skills changed during the check. Press U to try again.", statusToneWarn)
@@ -192,7 +197,7 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 // tracksRecord reports whether st still holds the version of the skill in rec.
 func tracksRecord(st store.State, rec store.SkillRecord) bool {
 	return slices.ContainsFunc(st.Skills, func(r store.SkillRecord) bool {
-		return r.Name == rec.Name && r.Hash == rec.Hash
+		return r.Name == rec.Name && r.Hash == rec.Hash && r.Source == rec.Source
 	})
 }
 

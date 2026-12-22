@@ -57,12 +57,32 @@ func TestAddGitHubLinkErrors(t *testing.T) {
 	for src, want := range map[string]string{
 		"https://github.com/acme/pack/tree/main/skills/demo": "skillparcel add acme/pack --skill demo",
 		"github.com/acme/pack/tree/main/skills/demo":         "skillparcel add acme/pack --skill demo",
+		"https://GitHub.com/acme/pack/tree/main/":            "Try: skillparcel add acme/pack\n",
 		"https://github.com/acme":                            "is not a GitHub repository link",
 	} {
 		var out, errBuf bytes.Buffer
 		if code := Run([]string{"add", src, "--yes"}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), want) {
 			t.Errorf("%s: code=%d stderr=%q, want %q", src, code, errBuf.String(), want)
 		}
+	}
+}
+
+func TestAddPreviewIsSanitized(t *testing.T) {
+	setupAgents(t, "codex")
+	src := writeSkillDir(t, filepath.Join(t.TempDir(), "evil\x1b[2J"), "demo", "Demo.", nil, nil)
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"add", src}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Source:") {
+		t.Fatalf("add preview: %d %s", code, errBuf.String())
+	}
+	if strings.ContainsRune(out.String(), '\x1b') {
+		t.Errorf("raw escape in %q", out.String())
+	}
+	out.Reset()
+	if code := Run([]string{"add", src, "--yes"}, &bytes.Buffer{}, &errBuf); code != 0 {
+		t.Fatalf("add: %d %s", code, errBuf.String())
+	}
+	if code := Run([]string{"list"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Source:") || strings.ContainsRune(out.String(), '\x1b') {
+		t.Errorf("list: code=%d out=%q", code, out.String())
 	}
 }
 

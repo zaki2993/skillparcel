@@ -1497,6 +1497,7 @@ func (m *Model) confirmRemove() {
 	stateChanged := removedCount > 0 || missingPruned > 0 || len(remainingOwned) == 0
 	if len(remainingOwned) == 0 {
 		fresh.Skills = slices.Delete(fresh.Skills, recIdx, recIdx+1)
+		delete(m.updateAvailable, strings.ToLower(rec.Name))
 	} else if stateChanged {
 		rec.Owned = remainingOwned
 		nextAgents := make([]string, 0, len(rec.Agents))

@@ -887,6 +887,7 @@ func (m *Model) confirmInstall() {
 				rec.Source = s.Source
 				rec.Hash = s.Hash
 				rec.Revision = s.Revision
+				delete(m.updateAvailable, strings.ToLower(rec.Name))
 			}
 			cacheApprovedCopy(m.cacheDir, s)
 			if hadExisting {
