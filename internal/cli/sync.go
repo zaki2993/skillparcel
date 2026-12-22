@@ -244,7 +244,7 @@ func executeSync(stdout, stderr io.Writer, home, statePath, cacheDir string, pla
 				blockedTotal++
 				for _, a := range t.Agents {
 					updated.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: reason}
-					proofs = append(proofs, fmt.Sprintf("%s ✗ %s (%s)", a.Name, shortPath(home, dest), reason))
+					proofs = append(proofs, fmt.Sprintf("%s ✗ %s (%s)", a.Name, shortPath(home, dest), sanitizeLine(reason)))
 				}
 			}
 		}

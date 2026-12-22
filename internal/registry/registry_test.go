@@ -150,7 +150,7 @@ func TestLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if noMatchRoot.Name != "something" || noMatchRoot.Path != "." ||
+	if noMatchRoot.Name != "something" || noMatchRoot.Path != "" ||
 		noMatchRoot.GitHubURL != "https://github.com/acme/root" ||
 		noMatchRoot.Description != "Root fallback" {
 		t.Errorf("mismatched root Lookup = %+v", noMatchRoot)
@@ -179,7 +179,7 @@ func TestLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fb.Name != "missing" || fb.Path != "." || fb.GitHubURL != "https://github.com/acme/fallback" || fb.Description != "Postgres helpers" {
+	if fb.Name != "missing" || fb.Path != "" || fb.GitHubURL != "https://github.com/acme/fallback" || fb.Description != "Postgres helpers" {
 		t.Errorf("fallback Lookup = %+v", fb)
 	}
 
@@ -254,7 +254,7 @@ func TestLookupFrontmatterBeyond25(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ignored.Path != "." || ignored.Description != "Ignored only" {
+	if ignored.Path != "" || ignored.Description != "Ignored only" {
 		t.Errorf("Lookup ignored-only repo = %+v, want repo fallback", ignored)
 	}
 }

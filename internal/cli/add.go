@@ -20,6 +20,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
+	"github.com/zaki2993/skillparcel/internal/update"
 )
 
 const addHelpText = `Usage:
@@ -166,6 +167,7 @@ func isExplicitGitHubSource(source string) bool {
 }
 
 func loadSkillsFromSource(source, skillFilter, home string) (*loadedSource, error) {
+	source = update.NormalizeGitHubLink(source)
 	if !isExplicitGitHubSource(source) {
 		if info, err := os.Stat(source); err == nil && info.IsDir() {
 			return loadLocalSkill(source, skillFilter, home)
@@ -174,11 +176,20 @@ func loadSkillsFromSource(source, skillFilter, home string) (*loadedSource, erro
 	if repo, ok := github.Parse(source); ok {
 		return loadSkillsFromGitHub(repo, skillFilter)
 	}
+	if isExplicitGitHubSource(source) {
+		if repo, folder, ok := update.ParseGitHubSource(source); ok {
+			if folder == "." {
+				return nil, fmt.Errorf("only links to a whole GitHub repository are supported. Try: skillparcel add %s", repo)
+			}
+			return nil, fmt.Errorf("GitHub folder links are not supported, because add installs from the default branch. Try: skillparcel add %s --skill %s", repo, sanitizeLine(path.Base(folder)))
+		}
+		return nil, fmt.Errorf("%s is not a GitHub repository link. Use owner/repo or https://github.com/owner/repo", sanitizeLine(source))
+	}
 	return loadLocalSkill(source, skillFilter, home)
 }
 
 func loadLocalSkill(source, skillFilter, home string) (*loadedSource, error) {
-	s, err := skills.Read(source)
+	s, err := skills.ReadSource(source)
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +607,7 @@ func printAddPreview(out io.Writer, home string, entries, optionalDeps []cliAddE
 		if e.Skill.Revision != "" {
 			src += " (" + shortSHA(e.Skill.Revision) + ")"
 		}
-		fmt.Fprintf(out, "  Source: %s\n", src)
+		fmt.Fprintf(out, "  Source: %s\n", sanitizeLine(src))
 		printAddAudit(out, "  ", e)
 		printPreviewTargets(out, home, e.Targets)
 		for _, miss := range e.MissingDeps {
@@ -685,7 +696,7 @@ func printDepChoices(out io.Writer, home string, deps []cliAddEntry) {
 			}
 			tl := fmt.Sprintf("    %s  %s  (%s)", label, shortPath(home, t.Dest), agentDesc)
 			if t.Status == skills.Blocked && t.Reason != "" {
-				tl += ": " + t.Reason
+				tl += ": " + sanitizeLine(t.Reason)
 			}
 			fmt.Fprintln(out, tl)
 		}
@@ -759,7 +770,7 @@ func printPreviewTargets(out io.Writer, home string, targets []cliPreviewTarget)
 		}
 		line := fmt.Sprintf("  %s  %s  (%s)", label, shortPath(home, t.Dest), agentDesc)
 		if t.Status == skills.Blocked && t.Reason != "" {
-			line += ": " + t.Reason
+			line += ": " + sanitizeLine(t.Reason)
 		}
 		fmt.Fprintln(out, line)
 	}
@@ -826,6 +837,7 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 
 		skillCreated := 0
 		skillPresent := 0
+		presentChanged := false
 		for _, t := range entry.Targets {
 			dest := filepath.Join(t.Folder, s.Name)
 			st, reason := skills.Check(s, t.Folder)
@@ -861,7 +873,9 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 				skillPresent++
 				presentTotal++
 				for _, a := range t.Agents {
-					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+					want := store.Result{Path: dest, Installed: true}
+					presentChanged = presentChanged || rec.Results[a.Command] != want || !slices.Contains(rec.Agents, a.Command)
+					rec.Results[a.Command] = want
 					if !slices.Contains(rec.Agents, a.Command) {
 						rec.Agents = append(rec.Agents, a.Command)
 					}
@@ -875,7 +889,7 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 				blockedTotal++
 				for _, a := range t.Agents {
 					rec.Results[a.Command] = store.Result{Path: dest, Installed: false, Reason: reason}
-					proofs = append(proofs, fmt.Sprintf("%s ✗ %s (%s)", a.Name, shortPath(home, dest), reason))
+					proofs = append(proofs, fmt.Sprintf("%s ✗ %s (%s)", a.Name, shortPath(home, dest), sanitizeLine(reason)))
 				}
 			}
 		}
@@ -895,8 +909,8 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 			stateChanged = true
 		} else if hadExisting && origHash == s.Hash && skillPresent > 0 {
 			cacheApprovedCopy(cacheDir, s)
-			if !slices.Equal(fresh.Skills[recIdx].Depends, rec.Depends) {
-				fresh.Skills[recIdx].Depends = rec.Depends
+			if presentChanged || !slices.Equal(fresh.Skills[recIdx].Depends, rec.Depends) {
+				fresh.Skills[recIdx] = rec
 				stateChanged = true
 			}
 		}

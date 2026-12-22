@@ -89,6 +89,20 @@ type ApplyResult struct {
 	StateChanged  bool
 }
 
+// NormalizeGitHubLink gives a pasted github.com link, with or without https://
+// and in any letter case, its standard prefix. Other text stays unchanged.
+func NormalizeGitHubLink(s string) string {
+	const host = "github.com/"
+	rest := s
+	if p := "https://"; len(s) >= len(p) && strings.EqualFold(s[:len(p)], p) {
+		rest = s[len(p):]
+	}
+	if len(rest) >= len(host) && strings.EqualFold(rest[:len(host)], host) {
+		return "https://" + host + rest[len(host):]
+	}
+	return s
+}
+
 // ParseGitHubSource extracts a GitHub repository and relative folder path from
 // a stored skill source URL (https://github.com/owner/repo or
 // https://github.com/owner/repo/tree/<ref>/<path>) or owner/repo shorthand.
@@ -320,6 +334,14 @@ func checkGitHubJob(repoRoot, realRoot string, repo github.Repo, sha string, rec
 		}
 	}
 
+	// The skill may have moved. Follow it only on an exact name match, so a
+	// renamed skill still stops at the rename check.
+	if !strings.EqualFold(skills.Name(targetDir), rec.Name) {
+		if dir, rel, ferr := findSkillInRepo(repoRoot, realRoot, rec.Name); ferr == nil && strings.EqualFold(skills.Name(dir), rec.Name) {
+			targetDir, cleanRel = dir, rel
+		}
+	}
+
 	newSkill, err := skills.ReadSource(targetDir)
 	if err != nil {
 		base.Status = StatusError
@@ -470,7 +492,7 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 		return res
 	}
 	recIdx := slices.IndexFunc(state.Skills, func(r store.SkillRecord) bool {
-		return r.Name == plan.Record.Name && r.Hash == plan.Record.Hash
+		return r.Name == plan.Record.Name && r.Hash == plan.Record.Hash && r.Source == plan.Record.Source
 	})
 	if recIdx < 0 {
 		res.Failed = 1

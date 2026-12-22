@@ -379,3 +379,11 @@ func TestRunRefusesBelowMinEntries(t *testing.T) {
 		t.Errorf("output file was created despite failing -min check: %v", statErr)
 	}
 }
+
+func TestEntriesEqualComparesDepends(t *testing.T) {
+	a := catalog.Entry{Name: "x", Depends: []string{"one"}}
+	b := catalog.Entry{Name: "x", Depends: []string{"two"}}
+	if entriesEqual(a, b) || !entriesEqual(a, a) {
+		t.Error("entriesEqual ignores Depends")
+	}
+}
