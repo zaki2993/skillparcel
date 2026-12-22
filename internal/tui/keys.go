@@ -3,33 +3,38 @@ package tui
 import "charm.land/bubbles/v2/key"
 
 type keyMap struct {
-	Tab1      key.Binding
-	Tab2      key.Binding
-	Tab3      key.Binding
-	NextTab   key.Binding
-	PrevTab   key.Binding
-	Up        key.Binding
-	Down      key.Binding
-	Left      key.Binding
-	Right     key.Binding
-	Toggle    key.Binding
-	SelectAll key.Binding
-	Save      key.Binding
-	Add       key.Binding
-	Edit      key.Binding
-	Delete    key.Binding
-	Share     key.Binding
-	Repair    key.Binding
-	InstDeps  key.Binding
-	Search    key.Binding
-	Sort      key.Binding
-	PrevCat   key.Binding
-	NextCat   key.Binding
-	PgUp      key.Binding
-	PgDown    key.Binding
-	Cancel    key.Binding
-	ForceQ    key.Binding
-	Quit      key.Binding
+	Tab1         key.Binding
+	Tab2         key.Binding
+	Tab3         key.Binding
+	NextTab      key.Binding
+	PrevTab      key.Binding
+	Up           key.Binding
+	Down         key.Binding
+	Left         key.Binding
+	Right        key.Binding
+	Toggle       key.Binding
+	SelectAll    key.Binding
+	Save         key.Binding
+	Add          key.Binding
+	Edit         key.Binding
+	Delete       key.Binding
+	Share        key.Binding
+	Repair       key.Binding
+	InstDeps     key.Binding
+	Update       key.Binding
+	CheckUpdates key.Binding
+	View         key.Binding
+	Top          key.Binding
+	Bottom       key.Binding
+	Search       key.Binding
+	Sort         key.Binding
+	PrevCat      key.Binding
+	NextCat      key.Binding
+	PgUp         key.Binding
+	PgDown       key.Binding
+	Cancel       key.Binding
+	ForceQ       key.Binding
+	Quit         key.Binding
 }
 
 func newKeyMap() keyMap {
@@ -105,6 +110,26 @@ func newKeyMap() keyMap {
 		InstDeps: key.NewBinding(
 			key.WithKeys("i"),
 			key.WithHelp("i", "install deps"),
+		),
+		Update: key.NewBinding(
+			key.WithKeys("u"),
+			key.WithHelp("u", "update"),
+		),
+		CheckUpdates: key.NewBinding(
+			key.WithKeys("U"),
+			key.WithHelp("U", "check all"),
+		),
+		View: key.NewBinding(
+			key.WithKeys("v"),
+			key.WithHelp("v", "view files"),
+		),
+		Top: key.NewBinding(
+			key.WithKeys("g", "home"),
+			key.WithHelp("g", "top"),
+		),
+		Bottom: key.NewBinding(
+			key.WithKeys("G", "end"),
+			key.WithHelp("G", "end"),
 		),
 		Search: key.NewBinding(
 			key.WithKeys("/"),

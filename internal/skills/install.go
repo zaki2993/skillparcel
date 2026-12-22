@@ -133,6 +133,105 @@ func Install(s *Skill, folder string) error {
 	return os.Rename(tmp, dest)
 }
 
+var replaceRenameFn = os.Rename
+
+// Replace atomically replaces an unchanged managed skill copy at dest with
+// newSkill. It verifies expectedReal (when non-empty) and expectedOldHash before
+// staging and before swapping, re-checks the moved backup before deleting it,
+// and rolls back the backup if the rename fails. Locally edited, missing, or
+// symlinked copies are refused without modifying disk.
+func Replace(newSkill *Skill, dest, expectedOldHash, expectedReal string) error {
+	if newSkill == nil {
+		return errors.New("no replacement skill provided")
+	}
+	state, err := Compare(dest, expectedOldHash)
+	if err != nil {
+		return err
+	}
+	switch state {
+	case Missing:
+		return errors.New("the copy is missing. Skillparcel did not recreate it")
+	case Link:
+		return errors.New("the copy is a symbolic link. Skillparcel left it unchanged")
+	case Changed:
+		return errors.New("the copy was edited locally. Skillparcel left it unchanged")
+	}
+	target := dest
+	if expectedReal != "" {
+		if now, err := filepath.EvalSymlinks(dest); err != nil || now != expectedReal {
+			return errors.New("a link now leads to another folder. Skillparcel left it unchanged")
+		}
+		target = expectedReal
+	}
+
+	parent := filepath.Dir(target)
+	staged, err := os.MkdirTemp(parent, ".skillparcel-update-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staged)
+
+	for _, f := range newSkill.Files {
+		path := filepath.Join(staged, filepath.FromSlash(f.Path))
+		if f.Dir {
+			err = os.Mkdir(path, 0o755)
+		} else {
+			mode := fs.FileMode(0o644)
+			if f.Exec {
+				mode = 0o755
+			}
+			err = writeNew(path, f.Data, mode)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := os.Chmod(staged, 0o755); err != nil {
+		return err
+	}
+
+	// Re-verify hash and real path right before moving target out of the way.
+	if state, err := Compare(target, expectedOldHash); err != nil {
+		return err
+	} else if state != Same {
+		return errors.New("the copy changed before update. Skillparcel left it unchanged")
+	}
+	if expectedReal != "" {
+		if now, err := filepath.EvalSymlinks(dest); err != nil || now != expectedReal {
+			return errors.New("a link now leads to another folder. Skillparcel left it unchanged")
+		}
+	}
+
+	backupDir, err := os.MkdirTemp(parent, ".skillparcel-backup-*")
+	if err != nil {
+		return err
+	}
+	backup := filepath.Join(backupDir, filepath.Base(target))
+	if err := os.Rename(target, backup); err != nil {
+		os.Remove(backupDir)
+		return err
+	}
+
+	// Verify the moved copy did not change in the window before rename.
+	if state, err := Compare(backup, expectedOldHash); err != nil || state != Same {
+		if rerr := os.Rename(backup, target); rerr != nil {
+			return fmt.Errorf("the copy changed during update; kept at %s", backup)
+		}
+		os.Remove(backupDir)
+		return errors.New("the copy changed before update. Skillparcel left it unchanged")
+	}
+
+	if err := replaceRenameFn(staged, target); err != nil {
+		if rerr := os.Rename(backup, target); rerr != nil {
+			return fmt.Errorf("update failed (%v) and rollback failed (%v); previous copy kept at %s", err, rerr, backup)
+		}
+		os.Remove(backupDir)
+		return fmt.Errorf("update failed; previous copy restored: %w", err)
+	}
+	_ = os.RemoveAll(backupDir)
+	return nil
+}
+
 // writeNew writes a file that must not exist yet. On a volume that ignores
 // case, A.txt and a.txt are one file, so the second write fails and does
 // not replace the first.

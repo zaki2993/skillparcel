@@ -45,6 +45,7 @@ Commands:
   add <source>     Install a skill from owner/repo, GitHub URL, or local folder.
   remove <name>    Remove unchanged managed copies of a skill.
   sync             Repair missing copies of managed skills.
+  update [name]    Check for updates, preview diffs, and update unchanged copies.
 
 Flags:
   -h, --help       Show this help.
@@ -100,6 +101,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runRemove(fs.Args()[1:], stdout, stderr)
 		case "sync":
 			return runSync(fs.Args()[1:], stdout, stderr)
+		case "update":
+			return runUpdate(fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}
