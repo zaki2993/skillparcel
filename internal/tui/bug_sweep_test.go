@@ -273,6 +273,29 @@ func TestStaleUpdateBadgeIsCleared(t *testing.T) {
 	if len(m.state.Skills) != 0 || m.updateAvailable["demo"] {
 		t.Errorf("remove: skills=%d badge=%v", len(m.state.Skills), m.updateAvailable)
 	}
+	// A new version installed after the old copy was deleted by hand.
+	m = setup()
+	if err := os.RemoveAll(m.state.Skills[0].Owned[0]); err != nil {
+		t.Fatal(err)
+	}
+	m = installPreviewFor(t, m, makeTempSkill(t, "demo", "demo", "Version two.", nil))
+	m.confirmInstall()
+	if m.state.Skills[0].Hash == s.Hash || m.updateAvailable["demo"] {
+		t.Errorf("replace: %+v badge=%v", m.state.Skills[0], m.updateAvailable)
+	}
+	// A failed save keeps the old state, so the badge stays too.
+	m = setup()
+	m, _ = updateModel(m, keyPress('d', "d", 0))
+	dir := filepath.Dir(m.statePath)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	m, _ = updateModel(m, keyPress(tea.KeyLeft, "", 0))
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if strings.Contains(m.status, "cannot save state") && !m.updateAvailable["demo"] {
+		t.Error("badge cleared although the state was not saved")
+	}
 }
 
 func TestDiscoverViewerReportsLookupError(t *testing.T) {

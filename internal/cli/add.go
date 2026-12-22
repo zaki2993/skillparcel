@@ -179,7 +179,7 @@ func loadSkillsFromSource(source, skillFilter, home string) (*loadedSource, erro
 	if isExplicitGitHubSource(source) {
 		if repo, folder, ok := update.ParseGitHubSource(source); ok {
 			if folder == "." {
-				return nil, fmt.Errorf("only links to a whole GitHub repository are supported, because add installs from the default branch. Try: skillparcel add %s", repo)
+				return nil, fmt.Errorf("only links to a whole GitHub repository are supported. Try: skillparcel add %s", repo)
 			}
 			return nil, fmt.Errorf("GitHub folder links are not supported, because add installs from the default branch. Try: skillparcel add %s --skill %s", repo, sanitizeLine(path.Base(folder)))
 		}

@@ -201,6 +201,16 @@ func tracksRecord(st store.State, rec store.SkillRecord) bool {
 	})
 }
 
+// dropOldUpdateBadges clears update badges of skills that next no longer tracks
+// in the same version. Call it after next is saved.
+func (m *Model) dropOldUpdateBadges(next store.State) {
+	for _, r := range m.state.Skills {
+		if !tracksRecord(next, r) {
+			delete(m.updateAvailable, strings.ToLower(r.Name))
+		}
+	}
+}
+
 func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
 	if len(plans) == 0 {
 		return nil
