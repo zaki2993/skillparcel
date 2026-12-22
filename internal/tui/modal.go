@@ -779,8 +779,8 @@ func (m Model) renderAddCustomModal(width, height int) string {
 	nameInput := m.modal.nameInput
 	folderInput := m.modal.folderInput
 	inputW := max(1, innerW-1)
-	nameInput.SetWidth(inputW)
-	folderInput.SetWidth(inputW)
+	fitTextInput(&nameInput, inputW)
+	fitTextInput(&folderInput, inputW)
 
 	modalTitle := "Add custom agent"
 	modalHint := "Press Enter to add or Esc to cancel."

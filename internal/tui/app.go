@@ -1067,7 +1067,7 @@ func (m Model) renderFooter(width int) string {
 			hints = []hint{
 				{"↑↓", "move"},
 				{"v", "view"},
-				{"u", "upd"},
+				{"u/U", "upd"},
 				{"i", "install deps"},
 				{"s", "share"},
 				{"r", "repair"},
@@ -1079,7 +1079,7 @@ func (m Model) renderFooter(width int) string {
 			hints = []hint{
 				{"↑↓", "move"},
 				{"v", "view"},
-				{"u", "upd"},
+				{"u/U", "upd"},
 				{"i", "deps"},
 				{"s", "share"},
 				{"r", "repair"},
@@ -1091,7 +1091,7 @@ func (m Model) renderFooter(width int) string {
 			hints = []hint{
 				{"↑↓", ""},
 				{"v", ""},
-				{"u", ""},
+				{"u/U", ""},
 				{"i", "deps"},
 				{"s", ""},
 				{"r", ""},
@@ -1101,13 +1101,13 @@ func (m Model) renderFooter(width int) string {
 		default:
 			hints = []hint{
 				{"v", ""},
-				{"u", ""},
+				{"u/U", ""},
 				{"i", ""},
 				{"d", ""},
 				{"q", ""},
 			}
 		}
-		fallback = "v u i s r d q"
+		fallback = "v u/U i s r d q"
 	case m.tab == TabInstalled:
 		switch {
 		case width >= 114:

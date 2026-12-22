@@ -25,6 +25,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/registry"
 	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/update"
 )
 
 const (
@@ -932,8 +933,12 @@ func (m *Model) onDiscoverQueryChanged() tea.Cmd {
 	m.discoverCursor = 0
 	m.clearDiscoverStatus()
 
-	if repo, ok := github.Parse(q); ok {
-		explicitURL := strings.HasPrefix(q, "https://github.com/")
+	source := q
+	if strings.HasPrefix(q, "github.com/") {
+		source = "https://" + q
+	}
+	if repo, _, ok := update.ParseGitHubSource(source); ok {
+		explicitURL := repo.String() != q
 		m.discoverRepoMode = true
 		m.discoverRepoQuery = repo.String()
 		if cached, hit := m.cachedRepoBrowse(repo.String()); hit {
@@ -1528,6 +1533,15 @@ func (m Model) renderDiscover(width, height int) string {
 	return fitLines(lines, height)
 }
 
+// fitTextInput sets the visible width of a render copy and scrolls long text so
+// the cursor stays in view.
+func fitTextInput(in *textinput.Model, width int) {
+	pos := in.Position()
+	in.SetWidth(width)
+	in.CursorEnd()
+	in.SetCursor(pos)
+}
+
 func (m Model) renderDiscoverTopBar(width int) string {
 	showSort := width >= 30
 	compactSort := width < 58
@@ -1560,7 +1574,7 @@ func (m Model) renderDiscoverTopBar(width int) string {
 
 	in := m.searchInput
 	in.Placeholder = truncateWidth(searchPlaceholder(len(m.catalog.Entries)), inputW)
-	in.SetWidth(inputW)
+	fitTextInput(&in, max(1, inputW-1))
 	inputView := truncateStyledLine(in.View(), inputW)
 	if !showSort {
 		return truncateStyledLine(prefix+inputView, width)

@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
@@ -218,6 +219,7 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	missingCount := 0
 	editedCount := 0
 	linkCount := 0
+	errorCount := 0
 	canRepair := false
 
 	showUnselected := len(m.savedAgents) == 0
@@ -265,7 +267,7 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		default: // Missing
 			if assigned || selected {
 				rowStatus = agentStatusMissing
-				canRepair = true
+				canRepair = canRepair || needsManagedCopy(rec, assigned, selected)
 			} else {
 				rowStatus = agentStatusNotSelected
 			}
@@ -290,6 +292,9 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		}
 		if isLink {
 			linkCount++
+		}
+		if rowStatus == agentStatusBlocked {
+			errorCount++
 		}
 
 		rows = append(rows, installedAgentRow{
@@ -338,11 +343,11 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 	}
 	deps := skills.CheckDeps(rec.Name, depNames, presentDeps)
 
-	health := managedHealthLabel(expected, presentCount, missingCount, editedCount, linkCount)
+	health := managedHealthLabel(expected, presentCount, missingCount, editedCount, linkCount, errorCount)
 	return installedSkillItem{
 		Name:        rec.Name,
 		Managed:     true,
-		Description: desc,
+		Description: catalog.CleanDescription(desc),
 		Source:      rec.Source,
 		Revision:    rec.Revision,
 		Hash:        rec.Hash,
@@ -353,6 +358,15 @@ func (m Model) buildManagedInstalledItem(rec store.SkillRecord, found []skills.F
 		Health:      health,
 		CanRepair:   canRepair,
 	}
+}
+
+// needsManagedCopy reports whether repair should restore rec for an agent. Agents
+// recorded in rec win; selected agents count only when rec has none, as in sync.
+func needsManagedCopy(rec store.SkillRecord, assigned, selected bool) bool {
+	if len(rec.Agents) > 0 {
+		return assigned
+	}
+	return selected
 }
 
 func (m Model) resolveManagedAgentPath(a agents.Agent, rec store.SkillRecord) string {
@@ -372,8 +386,11 @@ func (m Model) resolveManagedAgentPath(a agents.Agent, rec store.SkillRecord) st
 	return filepath.Join(agents.Destination(a, m.allAgents), rec.Name)
 }
 
-func managedHealthLabel(expected, present, missing, edited, links int) string {
+func managedHealthLabel(expected, present, missing, edited, links, errs int) string {
 	if expected == 0 {
+		if errs > 0 {
+			return "error"
+		}
 		if edited > 0 {
 			return "edited"
 		}
@@ -383,11 +400,11 @@ func managedHealthLabel(expected, present, missing, edited, links int) string {
 		return "unassigned"
 	}
 	var parts []string
-	if missing == 0 && edited == 0 && links == 0 {
+	if missing == 0 && edited == 0 && links == 0 && errs == 0 {
 		return fmt.Sprintf("%d/%d", present, expected)
 	}
 	if missing > 0 {
-		if present == 0 && edited == 0 && links == 0 {
+		if present == 0 && edited == 0 && links == 0 && errs == 0 {
 			return "missing"
 		}
 		parts = append(parts, fmt.Sprintf("%d missing", missing))
@@ -397,6 +414,9 @@ func managedHealthLabel(expected, present, missing, edited, links int) string {
 	}
 	if links > 0 {
 		parts = append(parts, "link")
+	}
+	if errs > 0 {
+		parts = append(parts, "error")
 	}
 	if len(parts) == 0 {
 		return fmt.Sprintf("%d/%d", present, expected)
@@ -467,7 +487,7 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[
 	return installedSkillItem{
 		Name:        name,
 		Managed:     false,
-		Description: desc,
+		Description: catalog.CleanDescription(desc),
 		Source:      shortPath(m.home, first.Path),
 		ReadableDir: first.Path,
 		AgentRows:   rows,
@@ -586,6 +606,15 @@ func (m Model) startInstallMissingDeps() (tea.Model, tea.Cmd) {
 		if filepath.IsAbs(item.Source) {
 			prepared, unfound, problems := prepareLocalMissingDeps(item.Source, m.home, item.Name, missing)
 			if len(prepared) > 0 && len(m.savedAgents) == 0 {
+				m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
+				return m, nil
+			}
+			return m.openDepPreview(prepared, unfound, problems, fmt.Sprintf("Not found next to %s", item.Name))
+		}
+	} else if item.ReadableDir != "" {
+		prepared, unfound, problems := prepareLocalMissingDeps(item.ReadableDir, m.home, item.Name, missing)
+		if len(prepared) > 0 {
+			if len(m.savedAgents) == 0 {
 				m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
 				return m, nil
 			}
@@ -1029,7 +1058,13 @@ func (m *Model) startRepairFocused() {
 		return
 	}
 	if !item.CanRepair {
-		m.setStatus(fmt.Sprintf("%q has no missing copies to repair.", item.Name), statusToneMuted)
+		msg := fmt.Sprintf("%q has no missing copies to repair.", item.Name)
+		if slices.ContainsFunc(item.AgentRows, func(r installedAgentRow) bool {
+			return r.Selected && r.Status == agentStatusMissing
+		}) {
+			msg += " Press s to share it with your other agents."
+		}
+		m.setStatus(msg, statusToneMuted)
 		return
 	}
 
@@ -1045,7 +1080,7 @@ func (m *Model) startRepairFocused() {
 
 	var missingAgents []agents.Agent
 	for _, row := range item.AgentRows {
-		if (row.Assigned || row.Selected) && row.Status == agentStatusMissing {
+		if needsManagedCopy(rec, row.Assigned, row.Selected) && row.Status == agentStatusMissing {
 			missingAgents = append(missingAgents, row.Agent)
 		}
 	}
@@ -1382,8 +1417,10 @@ func (m *Model) confirmRemove() {
 
 	rec := fresh.Skills[recIdx]
 	removedCount := 0
+	missingPruned := 0
 	keptCount := 0
 	var errs []string
+	var removedOrPruned []string
 	remainingOwned := make([]string, 0, len(rec.Owned))
 
 	// Only delete paths approved in plan.Removable. Unpreviewed entries (such
@@ -1411,6 +1448,7 @@ func (m *Model) confirmRemove() {
 				st, cerr := skills.Compare(entry.Path, rec.Hash)
 				if cerr == nil && st == skills.Missing {
 					attemptRemoved[idx] = true
+					missingPruned++
 				} else if rerr := skills.Remove(entry.Path, rec.Hash, entry.Real); rerr != nil {
 					errs = append(errs, sanitizeOneLine(rerr.Error()))
 				} else {
@@ -1421,23 +1459,58 @@ func (m *Model) confirmRemove() {
 			if !attemptRemoved[idx] {
 				remainingOwned = append(remainingOwned, ownedPath)
 				keptCount++
+			} else {
+				removedOrPruned = append(removedOrPruned, ownedPath)
 			}
 			continue
 		}
 
 		// Not approved in plan.Removable: never remove from disk.
 		if slices.Contains(plan.Missing, ownedPath) {
+			missingPruned++
+			removedOrPruned = append(removedOrPruned, ownedPath)
 			continue
 		}
 		remainingOwned = append(remainingOwned, ownedPath)
 		keptCount++
 	}
 
+	agentHasPath := func(agentID string, paths []string) bool {
+		if res, ok := rec.Results[agentID]; ok && res.Path != "" {
+			resReal := agents.ResolvePath(res.Path)
+			for _, p := range paths {
+				if p == res.Path || agents.ResolvePath(p) == resReal {
+					return true
+				}
+			}
+		}
+		i := slices.IndexFunc(m.allAgents, func(a agents.Agent) bool { return a.Command == agentID })
+		return i >= 0 && slices.ContainsFunc(paths, func(p string) bool {
+			return agents.Reads(m.allAgents[i], filepath.Dir(p))
+		})
+	}
+	// Forget agents that lost their only copy, so sync and repair do not restore it.
+	lostCopy := func(agentID string) bool {
+		return agentHasPath(agentID, removedOrPruned) && !agentHasPath(agentID, remainingOwned)
+	}
+
+	stateChanged := removedCount > 0 || missingPruned > 0 || len(remainingOwned) == 0
 	if len(remainingOwned) == 0 {
 		fresh.Skills = slices.Delete(fresh.Skills, recIdx, recIdx+1)
-	} else {
+	} else if stateChanged {
 		rec.Owned = remainingOwned
+		nextAgents := make([]string, 0, len(rec.Agents))
+		for _, agentID := range rec.Agents {
+			if !lostCopy(agentID) {
+				nextAgents = append(nextAgents, agentID)
+			}
+		}
+		rec.Agents = nextAgents
 		for agentID, res := range rec.Results {
+			if lostCopy(agentID) {
+				delete(rec.Results, agentID)
+				continue
+			}
 			if res.Installed && res.Path != "" {
 				if st, _ := skills.Compare(res.Path, rec.Hash); st == skills.Missing {
 					res.Installed = false
@@ -1449,7 +1522,7 @@ func (m *Model) confirmRemove() {
 	}
 
 	var saveErr error
-	if m.statePath != "" {
+	if stateChanged && m.statePath != "" {
 		saveErr = store.SaveState(m.statePath, fresh)
 	}
 	if saveErr == nil {
@@ -1659,7 +1732,7 @@ func (m Model) installedHealthStyle(item installedSkillItem) lipgloss.Style {
 		return m.theme.muted
 	}
 	switch {
-	case strings.Contains(item.Health, "missing"):
+	case strings.Contains(item.Health, "missing"), strings.Contains(item.Health, "error"):
 		return m.theme.statusWarn
 	case strings.Contains(item.Health, "edited"), strings.Contains(item.Health, "link"):
 		return m.theme.statusDetected
@@ -1726,7 +1799,7 @@ func (m Model) renderInstalledInspector(width, height int) string {
 			}
 		}
 		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth(label, innerW)))
-		for _, w := range wrapWordsHard(val, innerW) {
+		for _, w := range wrapWordsHard(sanitizeOneLine(val), innerW) {
 			if len(lines) >= innerH {
 				break
 			}

@@ -286,3 +286,45 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 		t.Fatalf("expected retry to reconcile hash to v2, got res=%+v hash=%s", retryRes, retryState.Skills[0].Hash)
 	}
 }
+
+func TestGitHubMovedAndRenamedSkill(t *testing.T) {
+	const sha = "2222222222222222222222222222222222222222"
+	check := func(files map[string]string) Plan {
+		t.Helper()
+		orig := github.BaseURL
+		defer func() { github.BaseURL = orig }()
+		zipBytes := buildTestZip(t, files)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/acme/pack/commits/HEAD":
+				_, _ = w.Write([]byte(sha))
+			case "/repos/acme/pack/zipball/" + sha:
+				_, _ = w.Write(zipBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		github.BaseURL = srv.URL
+		home := t.TempDir()
+		all := []agents.Agent{{Command: "codex", Name: "Codex", Folders: []string{filepath.Join(home, "skills")}}}
+		rec := store.SkillRecord{Name: "alpha", Hash: "old", Source: "https://github.com/acme/pack/tree/1111111111111111111111111111111111111111/skills/alpha"}
+		return CheckOne(context.Background(), rec, all, all, filepath.Join(home, "cache"), home)
+	}
+
+	moved := check(map[string]string{"repo-main/new/alpha/SKILL.md": "---\nname: alpha\ndescription: moved\n---\n"})
+	if moved.Status != StatusUpdateAvailable {
+		t.Errorf("moved skill: status=%v err=%v", moved.Status, moved.Err)
+	}
+	replaced := check(map[string]string{
+		"repo-main/skills/alpha/SKILL.md": "---\nname: beta\ndescription: other\n---\n",
+		"repo-main/new/alpha/SKILL.md":    "---\nname: alpha\ndescription: moved\n---\n",
+	})
+	if replaced.Status != StatusUpdateAvailable {
+		t.Errorf("old folder holds another skill: status=%v err=%v", replaced.Status, replaced.Err)
+	}
+	renamed := check(map[string]string{"repo-main/skills/beta/SKILL.md": "---\nname: beta\ndescription: other\n---\n"})
+	if renamed.Status == StatusUpdateAvailable || renamed.Err == nil {
+		t.Errorf("a different skill was offered as an update: %+v", renamed)
+	}
+}

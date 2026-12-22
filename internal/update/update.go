@@ -320,6 +320,14 @@ func checkGitHubJob(repoRoot, realRoot string, repo github.Repo, sha string, rec
 		}
 	}
 
+	// The skill may have moved. Follow it only on an exact name match, so a
+	// renamed skill still stops at the rename check.
+	if !strings.EqualFold(skills.Name(targetDir), rec.Name) {
+		if dir, rel, ferr := findSkillInRepo(repoRoot, realRoot, rec.Name); ferr == nil && strings.EqualFold(skills.Name(dir), rec.Name) {
+			targetDir, cleanRel = dir, rel
+		}
+	}
+
 	newSkill, err := skills.ReadSource(targetDir)
 	if err != nil {
 		base.Status = StatusError

@@ -407,8 +407,11 @@ func fetchDiscoverViewer(ctx context.Context, seq int, item DiscoverItem, lookup
 	skillDir := strings.TrimSpace(item.Path)
 	skillID := strings.TrimSpace(item.SkillID)
 
+	var lookupErr error
 	if skillDir == "" && lookupFn != nil && repoStr != "" {
-		if d, err := lookupFn(ctx, repoStr, skillID); err == nil {
+		d, err := lookupFn(ctx, repoStr, skillID)
+		lookupErr = err
+		if err == nil {
 			if d.Repo != "" {
 				repoStr = d.Repo
 			}
@@ -421,6 +424,9 @@ func fetchDiscoverViewer(ctx context.Context, seq int, item DiscoverItem, lookup
 	repo, ok := github.Parse(repoStr)
 	if !ok {
 		return viewerDiscoverLoadedMsg{seq: seq, err: fmt.Errorf("invalid GitHub repository %q", item.Repo)}
+	}
+	if skillDir == "" && lookupErr != nil {
+		return viewerDiscoverLoadedMsg{seq: seq, err: lookupErr}
 	}
 	ref := "HEAD"
 	if snap, err := registry.FetchRepoSnapshot(ctx, repo); err == nil {
