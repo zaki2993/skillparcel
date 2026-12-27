@@ -280,7 +280,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			if r.Revision != "" {
 				src += " (" + shortSHA(r.Revision) + ")"
 			}
-			lines = append(lines, "  Source: "+src)
+			lines = append(lines, "  Source: "+sanitizeLine(src))
 		}
 		if len(r.Agents) > 0 {
 			lines = append(lines, "  Agents: "+strings.Join(agentNamesOrIDs(all, r.Agents), ", "))

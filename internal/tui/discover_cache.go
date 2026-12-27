@@ -14,7 +14,7 @@ import (
 
 const (
 	discoverDiskCacheFile    = "discover-cache.json"
-	discoverDiskCacheVersion = 2
+	discoverDiskCacheVersion = 3
 	discoverDiskCacheMaxSize = 4 << 20
 
 	searchCacheTTL     = 10 * time.Minute

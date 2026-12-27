@@ -900,6 +900,11 @@ func resolveFromCandidates(realRoot string, seedDirs []string, cands []depCandid
 		seedNames[strings.ToLower(name)] = true
 		queue = append(queue, queueItem{name: name, realDir: realDir, relDir: c.relDir, isSeed: true})
 	}
+	if len(queue) == 0 {
+		// No seed is inside realRoot (such as a symlinked source), so nothing was
+		// resolved. A nil DepsBySkill tells callers to keep the declared names.
+		return DepGraph{}
+	}
 
 	resolvedIdx := make(map[string]int)
 	seenMissing := make(map[string]bool)

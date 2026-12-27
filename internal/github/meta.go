@@ -113,7 +113,7 @@ func FindSkillFiles(ctx context.Context, r Repo, ref string) ([]string, bool, er
 
 	var files []string
 	for _, entry := range body.Tree {
-		if entry.Type != "blob" || entry.Path == "" {
+		if entry.Type != "blob" || entry.Mode == "120000" || entry.Path == "" {
 			continue
 		}
 		if !safe(entry.Path) {

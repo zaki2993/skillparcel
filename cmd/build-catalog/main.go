@@ -638,7 +638,8 @@ func entriesEqual(a, b catalog.Entry) bool {
 		a.Installs == b.Installs &&
 		a.License == b.License &&
 		a.Official == b.Official &&
-		slices.Equal(a.Categories, b.Categories)
+		slices.Equal(a.Categories, b.Categories) &&
+		slices.Equal(a.Depends, b.Depends)
 }
 
 func dedupeAndSort(raw []catalog.Entry) []catalog.Entry {

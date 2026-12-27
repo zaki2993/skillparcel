@@ -475,7 +475,7 @@ func LookupCachedRepo(ctx context.Context, source, skillID string) (Detail, bool
 
 // Lookup fetches GitHub metadata and, when present, the matching SKILL.md
 // frontmatter for source and skillID. It falls back to repository-level URL
-// and description when no specific SKILL.md matches.
+// and description, with an empty Path, when no specific SKILL.md matches.
 func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 	repo, ok := github.Parse(source)
 	if !ok {
@@ -517,7 +517,6 @@ func Lookup(ctx context.Context, source, skillID string) (Detail, error) {
 	detail := Detail{
 		Name:        cmp.Or(trimmedID, canonical.Name),
 		Repo:        canonical.String(),
-		Path:        ".",
 		GitHubURL:   canonical.URL(),
 		Description: catalog.CleanDescription(meta.Description),
 		Stars:       meta.Stars,

@@ -98,6 +98,11 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		plan := msg.plan
 		nameKey := strings.ToLower(plan.Record.Name)
+		if !tracksRecord(m.state, plan.Record) {
+			delete(m.updateAvailable, nameKey)
+			m.setStatus(fmt.Sprintf("%s changed during the check. Try again.", sanitizeOneLine(plan.Record.Name)), statusToneWarn)
+			return m, nil
+		}
 		if m.updateAvailable == nil {
 			m.updateAvailable = make(map[string]bool)
 		}
@@ -136,10 +141,22 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.updateAvailable == nil {
 			m.updateAvailable = make(map[string]bool)
 		}
+		// Drop results for skills removed or replaced while the check ran.
+		plans := slices.DeleteFunc(slices.Clone(msg.plans), func(p update.Plan) bool {
+			stale := !tracksRecord(m.state, p.Record)
+			if stale {
+				delete(m.updateAvailable, strings.ToLower(p.Record.Name))
+			}
+			return stale
+		})
+		if len(plans) == 0 {
+			m.setStatus("Your skills changed during the check. Press U to try again.", statusToneWarn)
+			return m, nil
+		}
 		outdated := 0
 		failed := 0
 		var noChangePlans []update.Plan
-		for _, p := range msg.plans {
+		for _, p := range plans {
 			k := strings.ToLower(p.Record.Name)
 			switch p.Status {
 			case update.StatusUpdateAvailable:
@@ -168,13 +185,30 @@ func (m Model) updateCheckAsync(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.setStatus(fmt.Sprintf("↑ %d %s available%s. Press u on a highlighted skill to preview.", outdated, pluralize(outdated, "update", "updates"), extra), statusToneWarn)
 		case failed > 0:
-			m.setStatus(fmt.Sprintf("Checked %d skills: %d failed.", len(msg.plans), failed), statusToneWarn)
+			m.setStatus(fmt.Sprintf("Checked %d skills: %d failed.", len(plans), failed), statusToneWarn)
 		default:
-			m.setStatus(fmt.Sprintf("✓ All %d managed %s are up to date.", len(msg.plans), pluralize(len(msg.plans), "skill", "skills")), statusToneOk)
+			m.setStatus(fmt.Sprintf("✓ All %d managed %s are up to date.", len(plans), pluralize(len(plans), "skill", "skills")), statusToneOk)
 		}
 		return m, nil
 	}
 	return m, nil
+}
+
+// tracksRecord reports whether st still holds the version of the skill in rec.
+func tracksRecord(st store.State, rec store.SkillRecord) bool {
+	return slices.ContainsFunc(st.Skills, func(r store.SkillRecord) bool {
+		return r.Name == rec.Name && r.Hash == rec.Hash && r.Source == rec.Source
+	})
+}
+
+// dropOldUpdateBadges clears update badges of skills that next no longer tracks
+// in the same version. Call it after next is saved.
+func (m *Model) dropOldUpdateBadges(next store.State) {
+	for _, r := range m.state.Skills {
+		if !tracksRecord(next, r) {
+			delete(m.updateAvailable, strings.ToLower(r.Name))
+		}
+	}
 }
 
 func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
@@ -192,6 +226,9 @@ func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
 	changed := false
 	var firstErr error
 	for _, p := range plans {
+		if !tracksRecord(fresh, p.Record) {
+			continue
+		}
 		res := update.Apply(p, &fresh, m.cacheDir)
 		if res.Failed > 0 && firstErr == nil {
 			if len(res.Details) > 0 {

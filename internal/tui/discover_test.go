@@ -811,7 +811,7 @@ func TestDiscoverDiskCacheSafety(t *testing.T) {
 	symDir := t.TempDir()
 	target := filepath.Join(t.TempDir(), "real.json")
 	now := time.Now()
-	validJSON := `{"version":2,"registry_base_url":"https://skills.sh","github_base_url":"https://api.github.com","searches":{"go":{"results":[{"source":"a/b","skillId":"s","name":"s","installs":1}],"saved_at":"` + now.Format(time.RFC3339) + `"}}}`
+	validJSON := `{"version":3,"registry_base_url":"https://skills.sh","github_base_url":"https://api.github.com","searches":{"go":{"results":[{"source":"a/b","skillId":"s","name":"s","installs":1}],"saved_at":"` + now.Format(time.RFC3339) + `"}}}`
 	if err := os.WriteFile(target, []byte(validJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +828,7 @@ func TestDiscoverDiskCacheSafety(t *testing.T) {
 	future := now.Add(2 * time.Hour).Format(time.RFC3339)
 	expired := now.Add(-2 * time.Hour).Format(time.RFC3339)
 	fresh := now.Add(-1 * time.Minute).Format(time.RFC3339)
-	tsJSON := `{"version":2,"registry_base_url":"https://skills.sh","github_base_url":"https://api.github.com","searches":{` +
+	tsJSON := `{"version":3,"registry_base_url":"https://skills.sh","github_base_url":"https://api.github.com","searches":{` +
 		`"future":{"results":[{"source":"a/b","skillId":"f","name":"f","installs":1}],"saved_at":"` + future + `"},` +
 		`"expired":{"results":[{"source":"a/b","skillId":"e","name":"e","installs":1}],"saved_at":"` + expired + `"},` +
 		`"fresh":{"results":[{"source":"a/b","skillId":"ok","name":"ok","installs":1}],"saved_at":"` + fresh + `"}` +

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -771,12 +772,6 @@ func (m *Model) confirmInstall() {
 		fresh = loaded
 	}
 
-	selected := m.configuredAgents()
-	selectedIDs := make([]string, 0, len(selected))
-	for _, a := range selected {
-		selectedIDs = append(selectedIDs, a.Command)
-	}
-
 	var installedKeys []string
 	installedAgentsMap := make(map[string]bool)
 	var installedAgentList []agents.Agent
@@ -807,8 +802,10 @@ func (m *Model) confirmInstall() {
 		})
 		var rec store.SkillRecord
 		hadExisting := recIdx >= 0
+		origHash := ""
 		if hadExisting {
 			rec = fresh.Skills[recIdx]
+			origHash = rec.Hash
 			if rec.Hash != s.Hash {
 				if hasExistingOwnedCopy(rec) {
 					blockedTotal += max(1, len(entry.Targets))
@@ -816,28 +813,23 @@ func (m *Model) confirmInstall() {
 					continue
 				}
 				rec.Owned = nil
+				rec.Agents = nil
 				rec.Results = nil
 				rec.Depends = nil
 			}
 		} else {
 			rec = store.SkillRecord{Name: s.Name}
 		}
-		cacheApprovedCopy(m.cacheDir, s)
-		rec.Source = s.Source
-		rec.Hash = s.Hash
-		rec.Revision = s.Revision
+		rec.Owned = slices.Clone(rec.Owned)
+		rec.Agents = slices.Clone(rec.Agents)
 		rec.Depends = mergeDepNames(nil, s.Depends)
-		for _, id := range selectedIDs {
-			if !slices.Contains(rec.Agents, id) {
-				rec.Agents = append(rec.Agents, id)
-			}
-		}
-		if rec.Results == nil {
-			rec.Results = make(map[string]store.Result, len(selected))
-		}
+		results := make(map[string]store.Result, len(rec.Results)+len(entry.Targets))
+		maps.Copy(results, rec.Results)
+		rec.Results = results
 
 		skillCreated := 0
 		skillPresent := 0
+		presentChanged := false
 		for _, t := range entry.Targets {
 			dest := filepath.Join(t.Folder, s.Name)
 			st, reason := skills.Check(s, t.Folder)
@@ -859,6 +851,9 @@ func (m *Model) confirmInstall() {
 				}
 				for _, a := range t.Agents {
 					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+					if !slices.Contains(rec.Agents, a.Command) {
+						rec.Agents = append(rec.Agents, a.Command)
+					}
 					if !installedAgentsMap[a.Command] {
 						installedAgentsMap[a.Command] = true
 						installedAgentList = append(installedAgentList, a)
@@ -868,7 +863,12 @@ func (m *Model) confirmInstall() {
 				skillPresent++
 				presentTotal++
 				for _, a := range t.Agents {
-					rec.Results[a.Command] = store.Result{Path: dest, Installed: true}
+					want := store.Result{Path: dest, Installed: true}
+					presentChanged = presentChanged || rec.Results[a.Command] != want || !slices.Contains(rec.Agents, a.Command)
+					rec.Results[a.Command] = want
+					if !slices.Contains(rec.Agents, a.Command) {
+						rec.Agents = append(rec.Agents, a.Command)
+					}
 					if !installedAgentsMap[a.Command] {
 						installedAgentsMap[a.Command] = true
 						installedAgentList = append(installedAgentList, a)
@@ -882,13 +882,25 @@ func (m *Model) confirmInstall() {
 			}
 		}
 
-		if skillCreated > 0 || (hadExisting && fresh.Skills[recIdx].Hash == s.Hash) {
+		if skillCreated > 0 {
+			if !hadExisting || origHash != s.Hash || rec.Source == "" {
+				rec.Source = s.Source
+				rec.Hash = s.Hash
+				rec.Revision = s.Revision
+			}
+			cacheApprovedCopy(m.cacheDir, s)
 			if hadExisting {
 				fresh.Skills[recIdx] = rec
 			} else {
 				fresh.Skills = append(fresh.Skills, rec)
 			}
 			stateChanged = true
+		} else if hadExisting && origHash == s.Hash && skillPresent > 0 {
+			cacheApprovedCopy(m.cacheDir, s)
+			if presentChanged || !slices.Equal(fresh.Skills[recIdx].Depends, rec.Depends) {
+				fresh.Skills[recIdx] = rec
+				stateChanged = true
+			}
 		}
 		if skillCreated > 0 || skillPresent > 0 {
 			installedKeys = append(installedKeys, entry.Prepared.Item.Key)
@@ -900,6 +912,7 @@ func (m *Model) confirmInstall() {
 		saveErr = store.SaveState(m.statePath, fresh)
 	}
 	if stateChanged && saveErr == nil {
+		m.dropOldUpdateBadges(fresh)
 		m.state = fresh
 	}
 

@@ -51,3 +51,23 @@ func TestListFolderFilesFiltering(t *testing.T) {
 		t.Fatal("expected error for unsafe ref")
 	}
 }
+
+func TestFindSkillFilesSkipsSymlinks(t *testing.T) {
+	orig := BaseURL
+	t.Cleanup(func() { BaseURL = orig })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"tree": []map[string]any{
+			{"path": "skills/real/SKILL.md", "mode": "100644", "type": "blob"},
+			{"path": "skills/link/SKILL.md", "mode": "120000", "type": "blob"},
+		}})
+	}))
+	defer srv.Close()
+	BaseURL = srv.URL
+	files, _, err := FindSkillFiles(context.Background(), Repo{Owner: "acme", Name: "demo"}, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(files, []string{"skills/real/SKILL.md"}) {
+		t.Errorf("files = %v", files)
+	}
+}

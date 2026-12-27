@@ -210,16 +210,16 @@ func buildRemovePlan(rec store.SkillRecord, all []agents.Agent, state store.Stat
 func printRemovePreview(out io.Writer, home string, plan cliRemovePlan) {
 	fmt.Fprintln(out, plan.Name)
 	if plan.Source != "" {
-		fmt.Fprintf(out, "  Source: %s\n", shortPath(home, plan.Source))
+		fmt.Fprintf(out, "  Source: %s\n", sanitizeLine(shortPath(home, plan.Source)))
 	}
 	if len(plan.Dependents) > 0 {
-		fmt.Fprintf(out, "  Warning: required by installed %s: %s (%s will not be removed).\n", pluralize(len(plan.Dependents), "skill", "skills"), strings.Join(plan.Dependents, ", "), pluralize(len(plan.Dependents), "it", "they"))
+		fmt.Fprintf(out, "  Warning: required by installed %s: %s (%s will not be removed).\n", pluralize(len(plan.Dependents), "skill", "skills"), sanitizeLine(strings.Join(plan.Dependents, ", ")), pluralize(len(plan.Dependents), "it", "they"))
 	}
 	for _, c := range plan.Removable {
-		fmt.Fprintf(out, "  Remove: %s\n", shortPath(home, c.Path))
+		fmt.Fprintf(out, "  Remove: %s\n", sanitizeLine(shortPath(home, c.Path)))
 	}
 	for _, c := range plan.Kept {
-		fmt.Fprintf(out, "  Left untouched: %s (%s)\n", shortPath(home, c.Path), c.Reason)
+		fmt.Fprintf(out, "  Left untouched: %s (%s)\n", sanitizeLine(shortPath(home, c.Path)), sanitizeLine(c.Reason))
 	}
 	if len(plan.Removable) == 0 && len(plan.Kept) == 0 {
 		fmt.Fprintln(out, "  No managed copies remain on disk.")

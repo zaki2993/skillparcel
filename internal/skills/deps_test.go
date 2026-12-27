@@ -416,3 +416,20 @@ func TestResolveRepoDepsDetectsTstackStyleMentions(t *testing.T) {
 		t.Errorf("DepsBySkill[babysit-pr] = %v, want [leaving-pr-comments]", graph.DepsBySkill["babysit-pr"])
 	}
 }
+
+func TestSymlinkedSourceKeepsDeclaredDeps(t *testing.T) {
+	home := t.TempDir()
+	real := filepath.Join(t.TempDir(), "main-skill")
+	writeTestSkill(t, real, "main-skill", "Main.")
+	pack := filepath.Join(home, "pack")
+	if err := os.MkdirAll(pack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(pack, "main-skill")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	if g := ResolveLocalSiblingDeps(link, pack, home); g.DepsBySkill != nil {
+		t.Errorf("DepsBySkill = %v, want nil so callers keep declared names", g.DepsBySkill)
+	}
+}
