@@ -1,17 +1,31 @@
 // Package tui implements the full-screen Bubble Tea v2 interface.
 package tui
 
-import "charm.land/lipgloss/v2"
+import (
+	"image/color"
+
+	"charm.land/lipgloss/v2"
+)
+
+// palette holds the colors that every style uses.
+type palette struct {
+	text     color.Color
+	body     color.Color
+	dim      color.Color
+	line     color.Color
+	accent   color.Color
+	accentBg color.Color
+	rowBg    color.Color
+	buttonBg color.Color
+	onAccent color.Color
+	green    color.Color
+	amber    color.Color
+	red      color.Color
+}
 
 // theme holds Lip Gloss styles adapted to dark or light terminal backgrounds.
 type theme struct {
 	brand           lipgloss.Style
-	tabActive       lipgloss.Style
-	tabInactive     lipgloss.Style
-	pill            lipgloss.Style
-	pillEmpty       lipgloss.Style
-	panel           lipgloss.Style
-	inspector       lipgloss.Style
 	title           lipgloss.Style
 	sectionLabel    lipgloss.Style
 	accent          lipgloss.Style
@@ -19,9 +33,6 @@ type theme struct {
 	bodyBold        lipgloss.Style
 	muted           lipgloss.Style
 	rule            lipgloss.Style
-	banner          lipgloss.Style
-	bannerWarn      lipgloss.Style
-	rowActive       lipgloss.Style
 	checkOn         lipgloss.Style
 	checkOff        lipgloss.Style
 	statusInstalled lipgloss.Style
@@ -31,163 +42,78 @@ type theme struct {
 	statusOk        lipgloss.Style
 	statusErr       lipgloss.Style
 	statusWarn      lipgloss.Style
-	badgeBuiltin    lipgloss.Style
-	badgeCustom     lipgloss.Style
-	badgeLive       lipgloss.Style
-	badgeOfficial   lipgloss.Style
 	chipActive      lipgloss.Style
 	chipInactive    lipgloss.Style
 	link            lipgloss.Style
-	star            lipgloss.Style
 	modalBox        lipgloss.Style
 	btnActive       lipgloss.Style
 	btnInactive     lipgloss.Style
-	inputLabel      lipgloss.Style
 	footerKey       lipgloss.Style
 	footerText      lipgloss.Style
-	footerSep       lipgloss.Style
+	rowBg           color.Color
 	isDark          bool
 }
 
 func newTheme(isDark bool) theme {
 	ld := lipgloss.LightDark(isDark)
+	pick := func(light, dark string) color.Color {
+		return ld(lipgloss.Color(light), lipgloss.Color(dark))
+	}
+	return themeFrom(palette{
+		text:     pick("#1B222C", "#E8ECF1"),
+		body:     pick("#46505F", "#B4BDC9"),
+		dim:      pick("#626D7D", "#838E9C"),
+		line:     pick("#CDD4DC", "#38414C"),
+		accent:   pick("#0B6E84", "#5CC7DB"),
+		accentBg: pick("#D9EFF4", "#12343D"),
+		rowBg:    pick("#E6F1F4", "#1A2A31"),
+		buttonBg: pick("#E7EBF0", "#262E38"),
+		onAccent: pick("#FFFFFF", "#071519"),
+		green:    pick("#16794C", "#62D08F"),
+		amber:    pick("#8F5F00", "#EBB851"),
+		red:      pick("#B42318", "#F58080"),
+	}, isDark)
+}
 
-	accentColor := ld(lipgloss.Color("#4353B8"), lipgloss.Color("#8B9BFF"))
-	accentBg := ld(lipgloss.Color("#E8ECFB"), lipgloss.Color("#232940"))
-	borderColor := ld(lipgloss.Color("#CBD2DC"), lipgloss.Color("#3A4252"))
-	textColor := ld(lipgloss.Color("#1F2430"), lipgloss.Color("#E5E9F0"))
-	mutedColor := ld(lipgloss.Color("#525B6D"), lipgloss.Color("#9AA4B8"))
-	dimColor := ld(lipgloss.Color("#737D8F"), lipgloss.Color("#697387"))
-	pillBg := ld(lipgloss.Color("#EEF1F6"), lipgloss.Color("#1F2532"))
-	pillFg := ld(lipgloss.Color("#364052"), lipgloss.Color("#C2CAD9"))
-	keyFg := ld(lipgloss.Color("#2B3345"), lipgloss.Color("#D4DBE8"))
-	rowBg := ld(lipgloss.Color("#ECEFF5"), lipgloss.Color("#212736"))
-	bannerBg := ld(lipgloss.Color("#EEF1FC"), lipgloss.Color("#1E2438"))
-	bannerWarnBg := ld(lipgloss.Color("#FDF3E1"), lipgloss.Color("#332A18"))
-	greenColor := ld(lipgloss.Color("#16794C"), lipgloss.Color("#4ADE80"))
-	amberColor := ld(lipgloss.Color("#9A6700"), lipgloss.Color("#FBBF24"))
-	redColor := ld(lipgloss.Color("#B42318"), lipgloss.Color("#F87171"))
-	btnActiveFg := ld(lipgloss.Color("#FFFFFF"), lipgloss.Color("#12151E"))
+// backdropTheme draws every element in one quiet color, for the screen behind a dialog.
+func backdropTheme(isDark bool) theme {
+	c := lipgloss.LightDark(isDark)(lipgloss.Color("#B3BBC6"), lipgloss.Color("#48525E"))
+	none := lipgloss.NoColor{}
+	return themeFrom(palette{
+		text: c, body: c, dim: c, line: c, accent: c, green: c, amber: c, red: c, onAccent: c,
+		accentBg: none, rowBg: none, buttonBg: none,
+	}, isDark)
+}
 
+func themeFrom(p palette, isDark bool) theme {
+	fg := func(c color.Color) lipgloss.Style { return lipgloss.NewStyle().Foreground(c) }
 	return theme{
-		brand: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(textColor),
-		tabActive: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accentColor).
-			Background(accentBg).
-			Padding(0, 1),
-		tabInactive: lipgloss.NewStyle().
-			Foreground(mutedColor).
-			Padding(0, 1),
-		pill: lipgloss.NewStyle().
-			Foreground(pillFg).
-			Background(pillBg).
-			Padding(0, 1),
-		pillEmpty: lipgloss.NewStyle().
-			Foreground(mutedColor).
-			Background(pillBg).
-			Padding(0, 1),
-		panel: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(borderColor),
-		inspector: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(borderColor),
-		title: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(textColor),
-		sectionLabel: lipgloss.NewStyle().
-			Foreground(dimColor),
-		accent: lipgloss.NewStyle().
-			Foreground(accentColor),
-		body: lipgloss.NewStyle().
-			Foreground(mutedColor),
-		bodyBold: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(textColor),
-		muted: lipgloss.NewStyle().
-			Foreground(dimColor),
-		rule: lipgloss.NewStyle().
-			Foreground(borderColor),
-		banner: lipgloss.NewStyle().
-			Foreground(accentColor).
-			Background(bannerBg),
-		bannerWarn: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(amberColor).
-			Background(bannerWarnBg),
-		rowActive: lipgloss.NewStyle().
-			Background(rowBg),
-		checkOn: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(greenColor),
-		checkOff: lipgloss.NewStyle().
-			Foreground(dimColor),
-		statusInstalled: lipgloss.NewStyle().
-			Foreground(greenColor),
-		statusDetected: lipgloss.NewStyle().
-			Foreground(amberColor),
-		statusAbsent: lipgloss.NewStyle().
-			Foreground(dimColor),
-		statusCustom: lipgloss.NewStyle().
-			Foreground(accentColor),
-		statusOk: lipgloss.NewStyle().
-			Foreground(greenColor),
-		statusErr: lipgloss.NewStyle().
-			Foreground(redColor),
-		statusWarn: lipgloss.NewStyle().
-			Foreground(amberColor),
-		badgeBuiltin: lipgloss.NewStyle().
-			Foreground(mutedColor).
-			Background(pillBg).
-			Padding(0, 1),
-		badgeCustom: lipgloss.NewStyle().
-			Foreground(accentColor).
-			Background(accentBg).
-			Padding(0, 1),
-		badgeLive: lipgloss.NewStyle().
-			Foreground(accentColor),
-		badgeOfficial: lipgloss.NewStyle().
-			Foreground(greenColor).
-			Background(pillBg).
-			Padding(0, 1),
-		chipActive: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accentColor).
-			Background(accentBg).
-			Padding(0, 1),
-		chipInactive: lipgloss.NewStyle().
-			Foreground(mutedColor).
-			Padding(0, 1),
-		link: lipgloss.NewStyle().
-			Foreground(accentColor).
-			Underline(true),
-		star: lipgloss.NewStyle().
-			Foreground(amberColor),
-		modalBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(accentColor),
-		btnActive: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(btnActiveFg).
-			Background(accentColor).
-			Padding(0, 1),
-		btnInactive: lipgloss.NewStyle().
-			Foreground(mutedColor).
-			Background(pillBg).
-			Padding(0, 1),
-		inputLabel: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(textColor),
-		footerKey: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(keyFg),
-		footerText: lipgloss.NewStyle().
-			Foreground(dimColor),
-		footerSep: lipgloss.NewStyle().
-			Foreground(borderColor),
-		isDark: isDark,
+		brand:           fg(p.text).Bold(true),
+		title:           fg(p.text).Bold(true),
+		sectionLabel:    fg(p.dim),
+		accent:          fg(p.accent),
+		body:            fg(p.body),
+		bodyBold:        fg(p.text).Bold(true),
+		muted:           fg(p.dim),
+		rule:            fg(p.line),
+		checkOn:         fg(p.accent).Bold(true),
+		checkOff:        fg(p.dim),
+		statusInstalled: fg(p.green),
+		statusDetected:  fg(p.amber),
+		statusAbsent:    fg(p.dim),
+		statusCustom:    fg(p.accent),
+		statusOk:        fg(p.green),
+		statusErr:       fg(p.red),
+		statusWarn:      fg(p.amber),
+		chipActive:      fg(p.accent).Background(p.accentBg).Bold(true).Padding(0, 1),
+		chipInactive:    fg(p.body).Padding(0, 1),
+		link:            fg(p.accent).Underline(true),
+		modalBox:        lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(p.accent),
+		btnActive:       fg(p.onAccent).Background(p.accent).Bold(true).Padding(0, 2),
+		btnInactive:     fg(p.body).Background(p.buttonBg).Padding(0, 2),
+		footerKey:       fg(p.text).Bold(true),
+		footerText:      fg(p.dim),
+		rowBg:           p.rowBg,
+		isDark:          isDark,
 	}
 }

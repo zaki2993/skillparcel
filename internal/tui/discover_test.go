@@ -1409,7 +1409,7 @@ func TestDiscoverStacked80x24ShowsCompactAgents(t *testing.T) {
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	view := m.View().Content
 	assertBounds(t, "stacked-80x24-agents", view, 80, 24)
-	if !strings.Contains(view, "Agents:") || !strings.Contains(view, "● Codex") || !strings.Contains(view, "○ Claude Code") {
+	if !strings.Contains(squeeze(view), "Agents ✓ Codex ○ Claude Code") {
 		t.Errorf("expected compact per-agent status in 80x24 view:\n%s", view)
 	}
 }
@@ -1552,8 +1552,8 @@ func TestDiscoverAgentStatusFromStateAndDisk(t *testing.T) {
 		Catalog:    sampleDiscoverCatalog(),
 	})
 	emptyAgents, _ = updateModel(emptyAgents, tea.WindowSizeMsg{Width: 130, Height: 34})
-	if !strings.Contains(emptyAgents.View().Content, "No agents set · press 3 to choose") {
-		t.Error("expected 'No agents set · press 3 to choose' in inspector")
+	if !strings.Contains(emptyAgents.View().Content, "No agents set. Press 3 to choose.") {
+		t.Error("expected 'No agents set. Press 3 to choose.' in inspector")
 	}
 }
 

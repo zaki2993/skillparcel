@@ -218,7 +218,7 @@ func TestPersonalSkillInstallsMissingDepsFromItsFolder(t *testing.T) {
 	m.tab = TabInstalled
 	m.installedItems = []installedSkillItem{{Name: "main-skill", ReadableDir: mainDir, Deps: []skills.DepStatus{{Name: "helper-skill"}}}}
 	m, _ = pressKey(t, m, 'i')
-	if m.modal.kind != modalInstallPreview || !strings.Contains(stripStyles(m.renderInstallPreviewModal(100, 40)), "[x] helper-skill") {
+	if m.modal.kind != modalInstallPreview || !strings.Contains(stripStyles(m.renderModal(100, 40)), "[x] helper-skill") {
 		t.Fatalf("kind=%v status=%q", m.modal.kind, m.status)
 	}
 }

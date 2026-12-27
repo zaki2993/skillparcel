@@ -1056,16 +1056,16 @@ func TestAgentsBadgesInlinePathsCountsAndSharedFolders(t *testing.T) {
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
 	view := m.View().Content
 	for _, want := range []string{
-		"Selected agents receive skills you install.",
+		"Skills you install go to every checked agent.",
 		"~/.agents/skills",
 		"~/.claude/skills",
 		"● found",
-		"◐ folder only",
+		"○ folder only",
 		"○ not found",
 		"1 skill",
 		"2 skills",
-		"Shared folders",
-		"Codex, Pi, OpenCode, Antigravity CLI",
+		"Shared with",
+		"Pi, OpenCode, Antigravity CLI",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("120x30 Agents view missing %q:\n%s", want, view)
@@ -1116,7 +1116,7 @@ func TestAgentsUnsavedBannerDiscardAndTabSwitchFeedback(t *testing.T) {
 		t.Fatal("expected agentsDirty after toggle")
 	}
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 100, Height: 28})
-	if !strings.Contains(m.View().Content, "Unsaved changes — press Enter to save, Esc to discard") {
+	if !strings.Contains(m.View().Content, "Unsaved changes. Press enter to save or esc to discard.") {
 		t.Errorf("missing unsaved banner:\n%s", m.View().Content)
 	}
 

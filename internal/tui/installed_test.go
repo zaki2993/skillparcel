@@ -90,16 +90,16 @@ func TestInstalledShowsManagedAndPersonalWithoutDuplicates(t *testing.T) {
 	if len(m.installedItems) != 2 {
 		t.Fatalf("len(installedItems) = %d, want 2 (no duplicates)", len(m.installedItems))
 	}
-	view := m.View().Content
+	view := squeeze(m.View().Content)
 	for _, want := range []string{
 		"managed-one",
 		"personal-one",
 		"managed",
 		"personal",
 		"2/2",
-		"Codex ✓",
+		"✓ Codex",
 		"~/.agents/skills/managed-one",
-		"Claude Code ✓",
+		"✓ Claude Code",
 		"~/.claude/skills/managed-one",
 		"Reload",
 	} {
@@ -113,12 +113,12 @@ func TestInstalledShowsManagedAndPersonalWithoutDuplicates(t *testing.T) {
 
 	// Move to personal-one (installed only in ~/.claude/skills): Pi is not selected and must stay hidden.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
-	personalView := m.View().Content
+	personalView := squeeze(m.View().Content)
 	for _, want := range []string{
 		"My personal helper.",
-		"Claude Code ✓",
+		"✓ Claude Code",
 		"~/.claude/skills/personal-one",
-		"Codex ✗ missing",
+		"✗ Codex missing",
 	} {
 		if !strings.Contains(personalView, want) {
 			t.Errorf("installed view (personal-one) missing %q:\n%s", want, personalView)
@@ -906,11 +906,11 @@ func TestInstalledPersonalSymlinksAndUnselectedAgents(t *testing.T) {
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 120, Height: 30})
 
 	// Focused item is "council" (alphabetically first).
-	councilView := m.View().Content
-	if !strings.Contains(councilView, "Claude Code ✓") {
+	councilView := squeeze(m.View().Content)
+	if !strings.Contains(councilView, "✓ Claude Code") {
 		t.Errorf("council symlink on Claude Code should show ✓:\n%s", councilView)
 	}
-	if strings.Contains(councilView, "Claude Code ✗ missing") {
+	if strings.Contains(councilView, "✗ Claude Code missing") {
 		t.Errorf("council symlink falsely reported missing on Claude Code:\n%s", councilView)
 	}
 	if strings.Contains(councilView, "Pi ") {
@@ -925,11 +925,11 @@ func TestInstalledPersonalSymlinksAndUnselectedAgents(t *testing.T) {
 
 	// Move to "other": broken symlink must show ! link (not missing), and Share skips it.
 	m, _ = updateModel(m, keyPress('j', "j", 0))
-	otherView := m.View().Content
-	if !strings.Contains(otherView, "Claude Code ! link") {
+	otherView := squeeze(m.View().Content)
+	if !strings.Contains(otherView, "! Claude Code link") {
 		t.Errorf("broken symlink on Claude Code should show ! link:\n%s", otherView)
 	}
-	if strings.Contains(otherView, "Claude Code ✗ missing") {
+	if strings.Contains(otherView, "✗ Claude Code missing") {
 		t.Errorf("broken symlink falsely reported missing:\n%s", otherView)
 	}
 	m.startShareFocused()
@@ -952,8 +952,8 @@ func TestInstalledPersonalSymlinksAndUnselectedAgents(t *testing.T) {
 		t.Fatalf("expected share modal for missing custom agent, got %v (%s)", m.modal.kind, m.status)
 	}
 	m.confirmShare()
-	managedView := m.View().Content
-	if !strings.Contains(managedView, "Claude Code ✓") || strings.Contains(managedView, "Claude Code ! link") {
+	managedView := squeeze(m.View().Content)
+	if !strings.Contains(managedView, "✓ Claude Code") || strings.Contains(managedView, "! Claude Code link") {
 		t.Errorf("after Share, symlinked Claude Code should stay ✓:\n%s", managedView)
 	}
 	if !strings.Contains(managedView, "3/3") {
@@ -1053,9 +1053,9 @@ func TestManagedUnownedSymlinkToOwnedCopyShowsPresent(t *testing.T) {
 	if got := m.installedItems[0].Health; got != "2/2" {
 		t.Errorf("Health = %q, want 2/2", got)
 	}
-	view := m.View().Content
-	if !strings.Contains(view, "Codex ✓") || strings.Contains(view, "Codex ! link") {
-		t.Errorf("unowned symlink to owned copy should show Codex ✓:\n%s", view)
+	view := squeeze(m.View().Content)
+	if !strings.Contains(view, "✓ Codex") || strings.Contains(view, "! Codex link") {
+		t.Errorf("unowned symlink to owned copy should show ✓ Codex:\n%s", view)
 	}
 
 	// Replacing an actually owned copy with a symlink must still warn ! link (even under a symlinked parent dir).
@@ -1100,7 +1100,7 @@ func TestManagedUnownedSymlinkToOwnedCopyShowsPresent(t *testing.T) {
 		InitialTab: TabInstalled,
 	})
 	m2, _ = updateModel(m2, tea.WindowSizeMsg{Width: 120, Height: 30})
-	if !strings.Contains(m2.View().Content, "DotClaude ! link") {
+	if !strings.Contains(squeeze(m2.View().Content), "! DotClaude link") {
 		t.Errorf("owned copy replaced by symlink under symlinked parent should warn ! link:\n%s", m2.View().Content)
 	}
 }

@@ -58,11 +58,11 @@ func TestDiscoverInspectorShowsCompactStatusAndDependencies(t *testing.T) {
 	view := m.renderDiscoverInspector(52, 22)
 	for _, want := range []string{
 		"Dependencies",
-		"babysit-pr ✓",
-		"leaving-pr-comments ○",
+		"✓ babysit-pr",
+		"○ leaving-pr-comments",
 		"Status",
 		"○ Not installed",
-		"Enter installs to 4 agents",
+		"Press enter to install for all 4 agents.",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("Discover inspector missing %q:\n%s", want, view)
@@ -72,9 +72,9 @@ func TestDiscoverInspectorShowsCompactStatusAndDependencies(t *testing.T) {
 	if strings.Contains(view, "~/.agents/skills/full-stop") || strings.Contains(view, "~/.gemini/config/skills/full-stop") {
 		t.Errorf("Discover inspector still shows repetitive path wall:\n%s", view)
 	}
-	// Category line must start flush-left (no stray leading space inside box border).
-	for _, line := range strings.Split(view, "\n") {
-		if strings.Contains(line, "General") && strings.Contains(line, "│  General") {
+	// The category line must start flush left.
+	for _, line := range strings.Split(stripStyles(view), "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " "), "General") && strings.HasPrefix(line, " ") {
 			t.Errorf("category General has unexpected extra indent:\n%s", view)
 		}
 	}
@@ -175,7 +175,7 @@ func TestDiscoverDepStatusRespectsConfiguredAgents(t *testing.T) {
 	})
 	m.width, m.height = 120, 30
 	view := m.renderDiscoverInspector(52, 22)
-	if !strings.Contains(view, "babysit-pr ○") {
-		t.Errorf("expected babysit-pr ○ when installed only in unselected Codex:\n%s", view)
+	if !strings.Contains(view, "○ babysit-pr") {
+		t.Errorf("expected ○ babysit-pr when installed only in unselected Codex:\n%s", view)
 	}
 }
