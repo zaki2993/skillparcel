@@ -51,19 +51,6 @@ func (t Tab) Title() string {
 	}
 }
 
-func (t Tab) shortTitle() string {
-	switch t {
-	case TabDiscover:
-		return "Disc"
-	case TabInstalled:
-		return "Inst"
-	case TabAgents:
-		return "Agts"
-	default:
-		return "Disc"
-	}
-}
-
 func normalizeTab(t Tab) Tab {
 	if t < 0 || t >= tabCount {
 		return TabDiscover
@@ -302,7 +289,7 @@ func NewModel(opts Options) Model {
 	}
 
 	theme := newTheme(true)
-	searchInput := newSearchInput(len(cat.Entries), theme.isDark)
+	searchInput := newSearchInput(len(cat.Entries), theme)
 
 	m := Model{
 		tab:                  tab,
@@ -452,49 +439,30 @@ func (m Model) View() tea.View {
 }
 
 func (m Model) render() string {
-	w := m.width
-	if w <= 0 {
-		w = defaultWidth
-	}
+	f := m.screenFrame()
 	h := m.height
 	if h <= 0 {
 		h = defaultHeight
 	}
 
-	padX := 0
-	if w >= 60 {
-		padX = 1
+	lines := []string{m.renderHeader(f.innerW)}
+	if f.rule {
+		lines = append(lines, m.hairline(f.innerW))
 	}
-	innerW := max(1, w-2*padX)
-	prefix := strings.Repeat(" ", padX)
+	if f.gap {
+		lines = append(lines, "")
+	}
+	if h >= 3 {
+		lines = append(lines, strings.Split(m.renderBody(f.innerW, f.bodyH), "\n")...)
+	}
+	if f.status {
+		lines = append(lines, m.renderStatusLine(f.innerW))
+	}
+	if h >= 2 {
+		lines = append(lines, m.renderFooter(f.innerW))
+	}
 
-	if h == 1 {
-		return prefix + m.renderHeader(innerW)
-	}
-	if h == 2 {
-		return prefix + m.renderHeader(innerW) + "\n" + prefix + m.renderFooter(innerW)
-	}
-
-	header := m.renderHeader(innerW)
-	footer := m.renderFooter(innerW)
-	showStatus := m.status != "" && h >= 5
-	panelH := h - 2
-	if showStatus {
-		panelH = h - 3
-	}
-	panel := m.renderPanel(innerW, panelH)
-
-	parts := []string{header, panel}
-	if showStatus {
-		parts = append(parts, m.renderStatusLine(innerW))
-	}
-	parts = append(parts, footer)
-
-	raw := lipgloss.JoinVertical(lipgloss.Left, parts...)
-	if padX == 0 {
-		return raw
-	}
-	lines := strings.Split(raw, "\n")
+	prefix := strings.Repeat(" ", f.padX)
 	for i, line := range lines {
 		lines[i] = prefix + line
 	}
@@ -502,6 +470,10 @@ func (m Model) render() string {
 }
 
 func (m Model) renderStatusLine(width int) string {
+	// An old neutral message must not look like a part of an open dialog or file.
+	if m.statusTone == statusToneMuted && (m.modal.kind != modalNone || m.viewer != nil) {
+		return ""
+	}
 	var style lipgloss.Style
 	switch m.statusTone {
 	case statusToneOk:
@@ -518,50 +490,22 @@ func (m Model) renderStatusLine(width int) string {
 
 func (m Model) renderHeader(width int) string {
 	brand := m.theme.brand.Render(brandName)
-	brandW := lipgloss.Width(brand)
-
-	// Try progressive levels of detail so the header stays on one line within width.
 	fullTabs := m.renderTabs(tabModeFull)
-	shortTabs := m.renderTabs(tabModeShort)
-	numTabs := m.renderTabs(tabModeNumeric)
 
-	pillLabel := m.agentsPillText()
-	pillStyle := m.theme.pill
-	if len(m.activeAgents) == 0 {
-		pillStyle = m.theme.pillEmpty
+	left := brand + "   " + fullTabs
+	if room := width - lipgloss.Width(left) - 3; room >= 16 {
+		text := truncateWidth(m.agentsLabel(), room)
+		gap := width - lipgloss.Width(left) - lipgloss.Width(text)
+		return left + strings.Repeat(" ", gap) + m.theme.muted.Render(text)
 	}
-
-	left := brand + "  " + fullTabs
-	leftW := lipgloss.Width(left)
-	minPillSpace := width - leftW - 2
-	if minPillSpace >= 8 {
-		pillText := truncateWidth(pillLabel, minPillSpace-2) // Account for pill padding.
-		pill := pillStyle.Render(pillText)
-		gap := width - leftW - lipgloss.Width(pill)
-		if gap >= 1 {
-			return left + strings.Repeat(" ", gap) + pill
-		}
-	}
-
-	if leftW <= width {
+	if lipgloss.Width(left) <= width {
 		return left
 	}
-
-	compactLeft := brand + " " + shortTabs
-	if lipgloss.Width(compactLeft) <= width {
-		return compactLeft
-	}
-
-	if lipgloss.Width(shortTabs) <= width {
-		return shortTabs
-	}
-
-	if lipgloss.Width(numTabs) <= width {
-		return numTabs
-	}
-
-	if brandW <= width {
-		return brand
+	// Narrow screens lose the brand first, then the names of the other tabs.
+	for _, line := range []string{fullTabs, m.renderTabs(tabModeActive), m.renderTabs(tabModeNumeric), brand} {
+		if lipgloss.Width(line) <= width {
+			return line
+		}
 	}
 	return m.theme.brand.Render(truncateWidth(brandName, width))
 }
@@ -569,19 +513,19 @@ func (m Model) renderHeader(width int) string {
 type tabMode int
 
 const (
-	tabModeFull tabMode = iota
-	tabModeShort
+	tabModeFull   tabMode = iota
+	tabModeActive         // only the open tab shows its name
 	tabModeNumeric
 )
 
 func (m Model) renderTabs(mode tabMode) string {
 	parts := make([]string, 0, tabCount)
 	for i := range tabCount {
-		label := tabLabel(i, mode)
+		label := tabLabel(i, mode, i == m.tab)
 		if i == m.tab {
-			parts = append(parts, m.theme.tabActive.Render(label))
+			parts = append(parts, m.theme.chipActive.Render(label))
 		} else {
-			parts = append(parts, m.theme.tabInactive.Render(label))
+			parts = append(parts, m.theme.chipInactive.Render(label))
 		}
 	}
 	sep := " "
@@ -591,686 +535,126 @@ func (m Model) renderTabs(mode tabMode) string {
 	return strings.Join(parts, sep)
 }
 
-func tabLabel(t Tab, mode tabMode) string {
-	num := int(t) + 1
-	switch mode {
-	case tabModeFull:
-		return fmt.Sprintf("%d %s", num, t.Title())
-	case tabModeShort:
-		return fmt.Sprintf("%d %s", num, t.shortTitle())
-	default:
-		return fmt.Sprintf("%d", num)
+func tabLabel(t Tab, mode tabMode, active bool) string {
+	if mode == tabModeFull || (mode == tabModeActive && active) {
+		return fmt.Sprintf("%d %s", int(t)+1, t.Title())
 	}
+	return fmt.Sprintf("%d", int(t)+1)
 }
 
-func (m Model) agentsPillText() string {
+func (m Model) agentsLabel() string {
 	if len(m.activeAgents) == 0 {
 		return "No agents set"
 	}
-	return strings.Join(m.activeAgents, ", ")
+	return "Installs to " + strings.Join(m.activeAgents, ", ")
 }
 
 func (m Model) panelContentSize() (contentW, contentH int) {
-	w := m.width
-	if w <= 0 {
-		w = defaultWidth
-	}
-	h := m.height
-	if h <= 0 {
-		h = defaultHeight
-	}
-	padX := 0
-	if w >= 60 {
-		padX = 1
-	}
-	innerW := max(1, w-2*padX)
-	if h <= 2 {
-		return innerW, 1
-	}
-	showStatus := m.status != "" && h >= 5
-	panelH := h - 2
-	if showStatus {
-		panelH = h - 3
-	}
-	if innerW < 6 || panelH < 3 {
-		return innerW, panelH
-	}
-	pPadX, pPadY := 2, 1
-	if innerW < 52 || panelH < 9 {
-		pPadX, pPadY = 1, 0
-	}
-	return max(1, innerW-2-2*pPadX), max(1, panelH-2-2*pPadY)
+	f := m.screenFrame()
+	return f.innerW, f.bodyH
 }
 
-func (m Model) renderPanel(width, height int) string {
-	// Drop the frame when the terminal is too small for borders plus a body line.
-	if width < 6 || height < 3 {
-		if m.viewer != nil {
-			return m.renderViewer(width, height)
-		}
-		if m.modal.kind != modalNone {
-			return m.renderModal(width, height)
-		}
-		if m.tab == TabAgents {
-			return m.renderAgents(width, height)
-		}
-		if m.tab == TabInstalled {
-			return m.renderInstalled(width, height)
-		}
-		if m.tab == TabDiscover {
-			return m.renderDiscover(width, height)
-		}
-		lines := m.placeholderLines(width, height)
-		return fitLines(lines, height)
-	}
-
-	padX, padY := 2, 1
-	if width < 52 || height < 9 {
-		padX, padY = 1, 0
-	}
-
-	contentW := max(1, width-2-2*padX)
-	contentH := max(1, height-2-2*padY)
-
-	var body string
+func (m Model) renderBody(width, height int) string {
 	switch {
 	case m.viewer != nil:
-		body = m.renderViewer(contentW, contentH)
+		return m.renderViewer(width, height)
 	case m.modal.kind != modalNone:
-		body = m.renderModal(contentW, contentH)
-	case m.tab == TabAgents:
-		body = m.renderAgents(contentW, contentH)
-	case m.tab == TabInstalled:
-		body = m.renderInstalled(contentW, contentH)
-	case m.tab == TabDiscover:
-		body = m.renderDiscover(contentW, contentH)
+		return m.renderModal(width, height)
 	default:
-		body = fitLines(m.placeholderLines(contentW, contentH), contentH)
+		return m.renderTab(width, height)
 	}
-
-	// Lip Gloss v2 Width and Height include border and padding.
-	return m.theme.panel.
-		Padding(padY, padX).
-		Width(width).
-		Height(height).
-		Render(body)
 }
 
-type tabContent struct {
-	title   string
-	summary string
-	detail  string
-	status  string
-}
-
-func (m Model) currentContent() tabContent {
+func (m Model) renderTab(width, height int) string {
 	switch m.tab {
-	case TabInstalled:
-		return tabContent{
-			title:   "Installed",
-			summary: "Your managed and pre-existing agent skills appear here.",
-			detail:  "Inspect per-agent status, destination folders, and reload hints.",
-			status:  "Skill listing, sharing, repair, and removal arrive in Phase 5.",
-		}
 	case TabAgents:
-		summary := "Choose the coding agents that receive your skills."
-		if len(m.activeAgents) > 0 {
-			summary = "Active agents: " + strings.Join(m.activeAgents, ", ") + "."
-		}
-		return tabContent{
-			title:   "Agents",
-			summary: summary,
-			detail:  "Manage built-in agents and custom skill folders from one view.",
-			status:  "Use ↑↓ to move, Space to toggle, and Enter to save.",
-		}
+		return m.renderAgents(width, height)
+	case TabInstalled:
+		return m.renderInstalled(width, height)
 	default:
-		return tabContent{
-			title:   "Discover",
-			summary: "Browse skills by category, GitHub stars, and keyword.",
-			detail:  "Search unlisted skills live from skills.sh or paste an owner/repo link.",
-			status:  "Catalog search arrives in Phase 2. The full browser arrives in Phase 4.",
-		}
+		return m.renderDiscover(width, height)
 	}
-}
-
-func (m Model) placeholderLines(width, height int) []string {
-	c := m.currentContent()
-	lines := make([]string, 0, height)
-
-	push := func(text string, style lipgloss.Style) {
-		for _, wrapped := range wrapWords(text, width) {
-			lines = append(lines, style.Render(truncateWidth(wrapped, width)))
-		}
-	}
-
-	push(c.title, m.theme.title)
-	if height >= 4 {
-		ruleLen := min(width, max(12, min(48, width/2)))
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", ruleLen)))
-	}
-	if height >= 6 {
-		lines = append(lines, "")
-	}
-	push(c.summary, m.theme.body)
-	if height >= 7 {
-		push(c.detail, m.theme.muted)
-	}
-	if height >= 9 {
-		lines = append(lines, "")
-		push(c.status, m.theme.accent)
-	}
-
-	return lines
 }
 
 func (m Model) renderFooter(width int) string {
-	type hint struct {
-		key  string
-		desc string
-	}
+	return m.renderHints(m.footerHints(), width)
+}
 
-	var hints []hint
-	var fallback string
+func (m Model) footerHints() []keyHint {
+	choose := keyHint{"←→", "choose", 3}
+	confirm := keyHint{"enter", "confirm", 0}
+	cancel := keyHint{"esc", "cancel", 1}
+	tabs := keyHint{"1-3", "tabs", 7}
+	quit := keyHint{"q", "quit", 2}
+	move := keyHint{"↑↓", "move", 6}
+	view := keyHint{"v", "view", 3}
+
 	switch {
 	case m.viewer != nil:
-		multiSkill := len(m.viewer.skills) > 1
-		switch {
-		case width >= 92 && multiSkill:
-			hints = []hint{
-				{"[/]", "skill"},
-				{"←→/tab", "file"},
-				{"↑↓/j/k", "scroll"},
-				{"g/G", "top/end"},
-				{"v/esc", "close"},
-			}
-		case width >= 72:
-			hints = []hint{
-				{"←→/tab", "file"},
-				{"↑↓/j/k", "scroll"},
-				{"g/G", "top/end"},
-				{"v/esc", "close"},
-			}
-		case width >= 46:
-			hints = []hint{
-				{"tab", "file"},
-				{"↑↓", "scroll"},
-				{"v/esc", "close"},
-			}
-		default:
-			hints = []hint{
-				{"tab", ""},
-				{"↑↓", ""},
-				{"esc", ""},
-			}
+		hints := []keyHint{{"tab", "next file", 1}, {"↑↓", "scroll", 2}, {"g/G", "top/end", 4}, {"esc", "close", 0}}
+		if len(m.viewer.skills) > 1 {
+			hints = append([]keyHint{{"[/]", "skill", 3}}, hints...)
 		}
-		fallback = "tab ↑↓ v esc"
+		return hints
 	case m.modal.kind == modalAddCustom:
 		action := "add"
 		if m.modal.editAgentID != "" {
 			action = "save"
 		}
-		if width >= 40 {
-			hints = []hint{
-				{"tab", "switch"},
-				{"enter", action},
-				{"esc", "cancel"},
-			}
-		} else {
-			hints = []hint{
-				{"tab", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		}
-		fallback = "tab enter esc"
-	case m.modal.kind == modalDeleteCustom:
-		if width >= 42 {
-			hints = []hint{
-				{"←→", "choose"},
-				{"enter", "confirm"},
-				{"esc", "cancel"},
-			}
-		} else {
-			hints = []hint{
-				{"←→", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		}
-		fallback = "←→ enter esc"
-	case m.modal.kind == modalSyncSkills:
-		if width >= 42 {
-			hints = []hint{
-				{"←→", "choose"},
-				{"enter", "confirm"},
-				{"esc", "cancel"},
-			}
-		} else {
-			hints = []hint{
-				{"←→", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		}
-		fallback = "←→ enter esc"
+		return []keyHint{{"tab", "next field", 2}, {"enter", action, 0}, cancel}
+	case m.modal.kind == modalDeleteCustom, m.modal.kind == modalSyncSkills:
+		return []keyHint{choose, confirm, cancel}
 	case m.modal.kind == modalInstallLoading, m.modal.kind == modalUpdateLoading:
-		if width >= 30 {
-			hints = []hint{
-				{"esc", "cancel"},
-				{"ctrl+c", "quit"},
-			}
-		} else {
-			hints = []hint{
-				{"esc", ""},
-				{"^c", ""},
-			}
-		}
-		fallback = "esc ^c"
+		return []keyHint{{"esc", "cancel", 0}, {"ctrl+c", "quit", 1}}
 	case m.modal.kind == modalInstallPreview && len(m.installDepIndices()) > 0:
-		switch {
-		case width >= 104:
-			hints = []hint{
-				{"↑↓", "deps"},
-				{"space", "toggle"},
-				{"a", "all"},
-				{"v", "view"},
-				{"←→", "choose"},
-				{"enter", "confirm"},
-				{"esc", "cancel"},
-			}
-		case width >= 72:
-			hints = []hint{
-				{"↑↓", ""},
-				{"space", "toggle"},
-				{"a", "all"},
-				{"v", "view"},
-				{"←→", ""},
-				{"enter", "confirm"},
-				{"esc", ""},
-			}
-		case width >= 42:
-			hints = []hint{
-				{"↑↓", ""},
-				{"space", ""},
-				{"a", ""},
-				{"v", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		default:
-			hints = []hint{
-				{"space", ""},
-				{"v", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
+		return []keyHint{
+			{"↑↓", "move", 5}, {"space", "toggle", 2}, {"a", "all or none", 2}, view,
+			{"←→", "choose", 5}, confirm, cancel,
 		}
-		fallback = "space a v enter esc"
 	case m.modal.kind == modalInstallPreview, m.modal.kind == modalUpdatePreview:
-		if width >= 64 {
-			hints = []hint{
-				{"←→", "choose"},
-				{"↑↓", "scroll"},
-				{"v", "view"},
-				{"enter", "confirm"},
-				{"esc", "cancel"},
-			}
-		} else if width >= 40 {
-			hints = []hint{
-				{"←→", ""},
-				{"↑↓", ""},
-				{"v", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		} else {
-			hints = []hint{
-				{"v", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		}
-		fallback = "←→ v enter esc"
-	case m.modal.kind == modalShareConfirm, m.modal.kind == modalRepairConfirm, m.modal.kind == modalRemoveConfirm:
-		if width >= 54 {
-			hints = []hint{
-				{"←→", "choose"},
-				{"↑↓", "scroll"},
-				{"enter", "confirm"},
-				{"esc", "cancel"},
-			}
-		} else if width >= 36 {
-			hints = []hint{
-				{"←→", ""},
-				{"↑↓", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		} else {
-			hints = []hint{
-				{"←→", ""},
-				{"enter", ""},
-				{"esc", ""},
-			}
-		}
-		fallback = "←→ enter esc"
+		return []keyHint{choose, {"↑↓", "scroll", 4}, view, confirm, cancel}
+	case m.modal.kind != modalNone:
+		return []keyHint{choose, {"↑↓", "scroll", 4}, confirm, cancel}
 	case m.tab == TabDiscover && m.searchFocused:
-		switch {
-		case width >= 46:
-			hints = []hint{
-				{"enter/↓", "list"},
-				{"esc", "done"},
-				{"ctrl+c", "quit"},
-			}
-		case width >= 28:
-			hints = []hint{
-				{"enter/↓", ""},
-				{"esc", ""},
-				{"ctrl+c", ""},
-			}
-		default:
-			hints = []hint{
-				{"enter", ""},
-				{"esc", ""},
-				{"^c", ""},
-			}
-		}
-		fallback = "enter esc ^c"
+		return []keyHint{{"enter", "go to list", 0}, {"esc", "leave search", 1}, {"ctrl+c", "quit", 2}}
 	case m.tab == TabDiscover && m.discoverRepoMode:
-		switch {
-		case width >= 102:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"a", "select all"},
-				{"space", "select"},
-				{"s", "sort"},
-				{"/", "search"},
-				{"esc", "clear"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 72:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"a", "select all"},
-				{"space", "sel"},
-				{"s", "sort"},
-				{"esc", "clear"},
-				{"1-3", ""},
-				{"q", "quit"},
-			}
-		case width >= 44:
-			hints = []hint{
-				{"a", "select all"},
-				{"esc", "clear"},
-				{"space", ""},
-				{"s", ""},
-				{"q", ""},
-			}
-		default:
-			hints = []hint{
-				{"↑↓", ""},
-				{"a", ""},
-				{"esc", ""},
-				{"q", ""},
-			}
+		return []keyHint{
+			move, {"space", "select", 3}, {"a", "select all", 0}, {"enter", "install", 2}, view,
+			{"s", "sort", 5}, {"/", "search", 4}, {"esc", "clear", 1}, tabs, quit,
 		}
-		fallback = "a esc q"
 	case m.tab == TabDiscover:
-		switch {
-		case width >= 112:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"←→", "category"},
-				{"/", "search"},
-				{"s", "sort"},
-				{"v", "view"},
-				{"space", "select"},
-				{"enter", "install"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 72:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"←→", "cat"},
-				{"/", "search"},
-				{"v", "view"},
-				{"space", "sel"},
-				{"enter", "inst"},
-				{"1-3", ""},
-				{"q", "quit"},
-			}
-		case width >= 44:
-			hints = []hint{
-				{"↑↓", ""},
-				{"/", "find"},
-				{"s", "sort"},
-				{"v", "view"},
-				{"space", ""},
-				{"enter", ""},
-				{"q", ""},
-			}
-		default:
-			hints = []hint{
-				{"↑↓", ""},
-				{"/", ""},
-				{"v", ""},
-				{"s", ""},
-				{"q", ""},
-			}
+		hints := []keyHint{
+			move, {"←→", "category", 5}, {"/", "search", 1}, {"s", "sort", 4}, view,
+			{"space", "select", 2}, {"enter", "install", 0},
 		}
-		fallback = "↑↓ / v s q"
-	case m.tab == TabInstalled && m.focusedHasMissingDeps():
-		switch {
-		case width >= 116:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"v", "view"},
-				{"u/U", "upd"},
-				{"i", "install deps"},
-				{"s", "share"},
-				{"r", "repair"},
-				{"d", "remove"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 88:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"v", "view"},
-				{"u/U", "upd"},
-				{"i", "deps"},
-				{"s", "share"},
-				{"r", "repair"},
-				{"d", "del"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 46:
-			hints = []hint{
-				{"↑↓", ""},
-				{"v", ""},
-				{"u/U", ""},
-				{"i", "deps"},
-				{"s", ""},
-				{"r", ""},
-				{"d", ""},
-				{"q", ""},
-			}
-		default:
-			hints = []hint{
-				{"v", ""},
-				{"u/U", ""},
-				{"i", ""},
-				{"d", ""},
-				{"q", ""},
-			}
+		if strings.TrimSpace(m.searchInput.Value()) != "" {
+			hints = append(hints, keyHint{"esc", "clear search", 3})
 		}
-		fallback = "v u/U i s r d q"
+		return append(hints, tabs, quit)
 	case m.tab == TabInstalled:
-		switch {
-		case width >= 114:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"v", "view"},
-				{"u", "update"},
-				{"U", "check all"},
-				{"s", "share"},
-				{"r", "repair"},
-				{"d", "remove"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 80:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"v", "view"},
-				{"u/U", "update"},
-				{"s", "share"},
-				{"r", "repair"},
-				{"d", "del"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 42:
-			hints = []hint{
-				{"↑↓", ""},
-				{"v", ""},
-				{"u", ""},
-				{"s", ""},
-				{"r", ""},
-				{"d", ""},
-				{"q", ""},
-			}
-		default:
-			hints = []hint{
-				{"v", ""},
-				{"u", ""},
-				{"s", ""},
-				{"d", ""},
-				{"q", ""},
-			}
+		hints := []keyHint{move, view}
+		if m.focusedHasMissingDeps() {
+			hints = append(hints, keyHint{"i", "install deps", 0}, keyHint{"u/U", "update/all", 1})
+		} else {
+			hints = append(hints, keyHint{"u/U", "update/all", 0})
 		}
-		fallback = "v u s r d q"
-	case m.tab == TabAgents:
-		dirty := m.agentsDirty()
-		escDesc := "discard"
-		if m.firstRun {
-			escDesc = "reset"
-		}
-		switch {
-		case width >= 104 && dirty:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"space", "toggle"},
-				{"enter", "save"},
-				{"esc", escDesc},
-				{"a", "add"},
-				{"e", "edit"},
-				{"d", "del"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 94 && dirty:
-			hints = []hint{
-				{"space", "toggle"},
-				{"enter", "save"},
-				{"esc", escDesc},
-				{"a", "add"},
-				{"e", "edit"},
-				{"d", "del"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 94:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"space", "toggle"},
-				{"enter", "save"},
-				{"a", "add"},
-				{"e", "edit"},
-				{"d", "del"},
-				{"1-3", "tabs"},
-				{"q", "quit"},
-			}
-		case width >= 68 && dirty:
-			hints = []hint{
-				{"space", "toggle"},
-				{"enter", "save"},
-				{"esc", escDesc},
-				{"a/e/d", "custom"},
-				{"q", "quit"},
-			}
-		case width >= 68:
-			hints = []hint{
-				{"↑↓", "move"},
-				{"space", "toggle"},
-				{"enter", "save"},
-				{"a", "add"},
-				{"e", "edit"},
-				{"d", "del"},
-				{"q", "quit"},
-			}
-		case width >= 40:
-			hints = []hint{
-				{"↑↓", ""},
-				{"space", ""},
-				{"enter", ""},
-				{"a/e/d", ""},
-				{"1-3", ""},
-				{"q", ""},
-			}
-		default:
-			hints = []hint{
-				{"space", ""},
-				{"enter", ""},
-				{"a", ""},
-				{"e", ""},
-				{"d", ""},
-				{"q", ""},
-			}
-		}
-		fallback = "space enter a e d q"
+		return append(hints,
+			keyHint{"s", "share", 3}, keyHint{"r", "repair", 4}, keyHint{"d", "remove", 1}, tabs, quit)
 	default:
-		switch {
-		case width >= 56:
-			hints = []hint{
-				{"1-3", "tabs"},
-				{"tab", "next"},
-				{"shift+tab", "prev"},
-				{"q", "quit"},
+		hints := []keyHint{move, {"space", "check", 1}, {"enter", "save", 0}}
+		if m.agentsDirty() {
+			desc := "discard"
+			if m.firstRun {
+				desc = "reset"
 			}
-		case width >= 34:
-			hints = []hint{
-				{"1-3", "tabs"},
-				{"tab", "next"},
-				{"q", "quit"},
-			}
-		default:
-			hints = []hint{
-				{"1-3", ""},
-				{"tab", ""},
-				{"q", ""},
-			}
+			hints = append(hints, keyHint{"esc", desc, 1})
 		}
-		fallback = "1-3 tab q"
-	}
-
-	sep := m.theme.footerSep.Render(" · ")
-	parts := make([]string, 0, len(hints))
-	for _, h := range hints {
-		part := m.theme.footerKey.Render(h.key)
-		if h.desc != "" {
-			part += " " + m.theme.footerText.Render(h.desc)
+		hints = append(hints, keyHint{"a", "add custom", 3})
+		if a := m.agentCursor; a >= 0 && a < len(m.allAgents) && m.allAgents[a].Custom {
+			hints = append(hints, keyHint{"e", "edit", 4}, keyHint{"d", "delete", 4})
 		}
-		parts = append(parts, part)
+		return append(hints, tabs, quit)
 	}
-	line := strings.Join(parts, sep)
-	if lipgloss.Width(line) <= width {
-		return line
-	}
-	return m.theme.footerText.Render(truncateWidth(fallback, width))
 }
 
 func fitLines(lines []string, height int) string {

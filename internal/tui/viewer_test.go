@@ -133,7 +133,7 @@ func TestInstallPreviewHighRiskDepOptInAndViewerPreservesSelection(t *testing.T)
 	}
 
 	rendered := stripStyles(m.render())
-	for _, want := range []string{"scripts/build.sh", "! high risk — opt-in", "U+200B"} {
+	for _, want := range []string{"scripts/build.sh", "! High risk, off by default", "U+200B"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("expected %q in install preview:\n%s", want, rendered)
 		}

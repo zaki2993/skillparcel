@@ -105,35 +105,36 @@ type discoverLookupResultMsg struct {
 
 type discoverWarmUpDoneMsg struct{}
 
-func newSearchInput(catalogCount int, isDark bool) textinput.Model {
+func newSearchInput(catalogCount int, t theme) textinput.Model {
 	in := textinput.New()
 	in.Placeholder = searchPlaceholder(catalogCount)
 	in.CharLimit = 200
 	in.Prompt = ""
-	in.SetStyles(searchInputStyles(isDark))
+	in.SetStyles(inputStyles(t))
 	in.Blur()
 	return in
 }
 
 func searchPlaceholder(catalogCount int) string {
 	if catalogCount > 0 {
-		return fmt.Sprintf("Search %s skills, or paste owner/repo...", formatComma(catalogCount))
+		return fmt.Sprintf("Search %s skills, or paste owner/repo", formatComma(catalogCount))
 	}
-	return "Search skills, or paste owner/repo..."
+	return "Search skills, or paste owner/repo"
 }
 
-func searchInputStyles(isDark bool) textinput.Styles {
-	styles := textinput.DefaultStyles(isDark)
-	ld := lipgloss.LightDark(isDark)
-	styles.Focused.Text = lipgloss.NewStyle().Foreground(ld(lipgloss.Color("#1F2430"), lipgloss.Color("#E5E9F0")))
-	styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(ld(lipgloss.Color("#737D8F"), lipgloss.Color("#697387")))
-	styles.Blurred.Text = lipgloss.NewStyle().Foreground(ld(lipgloss.Color("#364052"), lipgloss.Color("#C2CAD9")))
-	styles.Blurred.Placeholder = lipgloss.NewStyle().Foreground(ld(lipgloss.Color("#737D8F"), lipgloss.Color("#697387")))
+// inputStyles makes every text field use the theme colors.
+func inputStyles(t theme) textinput.Styles {
+	styles := textinput.DefaultStyles(t.isDark)
+	styles.Focused.Text = t.title.Bold(false)
+	styles.Focused.Placeholder = t.muted
+	styles.Blurred.Text = t.body
+	styles.Blurred.Placeholder = t.muted
+	styles.Cursor.Color = t.accent.GetForeground()
 	return styles
 }
 
 func (m *Model) refreshSearchTheme() {
-	m.searchInput.SetStyles(searchInputStyles(m.theme.isDark))
+	m.searchInput.SetStyles(inputStyles(m.theme))
 }
 
 func catalogKey(repo, skillPath string) string {
@@ -1311,35 +1312,14 @@ func nextDiscoverSort(s catalog.SortBy) catalog.SortBy {
 	}
 }
 
-func sortPillLabel(s catalog.SortBy, compact bool) string {
-	if compact {
-		switch s {
-		case catalog.SortInstalls:
-			return "↓ Inst"
-		case catalog.SortName:
-			return "A-Z"
-		default:
-			return "★ Stars"
-		}
-	}
-	switch s {
-	case catalog.SortInstalls:
-		return "Sort: ↓ Installs"
-	case catalog.SortName:
-		return "Sort: A-Z Name"
-	default:
-		return "Sort: ★ Stars"
-	}
-}
-
 func sortSummaryLabel(s catalog.SortBy) string {
 	switch s {
 	case catalog.SortInstalls:
-		return "↓ Installs"
+		return "most installs first"
 	case catalog.SortName:
-		return "A-Z Name"
+		return "sorted by name"
 	default:
-		return "★ Stars"
+		return "most stars first"
 	}
 }
 
@@ -1505,23 +1485,22 @@ func (m Model) renderDiscover(width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
-	lines := make([]string, 0, height)
-	lines = append(lines, m.renderDiscoverTopBar(width))
-	used := 1
-
+	lines := []string{m.renderDiscoverSearchLine(width)}
 	if height >= 6 {
+		if height >= 16 {
+			lines = append(lines, "")
+		}
 		lines = append(lines, m.renderCategoryChips(width))
-		used++
 	}
-	if height >= 12 {
+	if height >= 10 {
 		lines = append(lines, "")
-		used++
 	}
 
-	bodyH := max(1, height-used)
+	bodyH := max(1, height-len(lines))
 	var body string
-	if m.width >= 90 && width >= 68 {
-		body = m.renderDiscoverSplit(width, bodyH)
+	if m.width >= 90 && width >= 68 && len(m.discoverItems) > 0 {
+		leftW := min(96, (width-paneGap)*58/100)
+		body = m.joinPanes(m.renderDiscoverListPane(leftW, bodyH), m.renderDiscoverInspector(width-paneGap-leftW, bodyH), leftW, bodyH)
 	} else {
 		body = m.renderDiscoverStacked(width, bodyH)
 	}
@@ -1538,48 +1517,16 @@ func fitTextInput(in *textinput.Model, width int) {
 	in.SetCursor(pos)
 }
 
-func (m Model) renderDiscoverTopBar(width int) string {
-	showSort := width >= 30
-	compactSort := width < 58
-	var sortPill string
-	sortW := 0
-	gap := 0
-	if showSort {
-		sortPill = m.theme.pill.Render(sortPillLabel(m.discoverSort, compactSort))
-		sortW = lipgloss.Width(sortPill)
-		gap = 1
-		if width-sortW-gap < 10 {
-			showSort = false
-			sortPill = ""
-			sortW = 0
-			gap = 0
-		}
-	}
-
-	searchW := max(1, width-sortW-gap)
-	prefixPlain := "/ "
-	if searchW < 8 {
-		prefixPlain = "/"
-	}
-	prefixStyle := m.theme.muted
+func (m Model) renderDiscoverSearchLine(width int) string {
+	style := m.theme.muted
 	if m.searchFocused {
-		prefixStyle = m.theme.accent
+		style = m.theme.accent.Bold(true)
 	}
-	prefix := prefixStyle.Render(prefixPlain)
-	inputW := max(1, searchW-lipgloss.Width(prefixPlain))
-
+	inputW := max(1, width-2)
 	in := m.searchInput
 	in.Placeholder = truncateWidth(searchPlaceholder(len(m.catalog.Entries)), inputW)
 	fitTextInput(&in, max(1, inputW-1))
-	inputView := truncateStyledLine(in.View(), inputW)
-	if !showSort {
-		return truncateStyledLine(prefix+inputView, width)
-	}
-
-	left := prefix + inputView
-	pad := max(1, width-lipgloss.Width(left)-sortW)
-	row := left + strings.Repeat(" ", pad) + sortPill
-	return truncateStyledLine(row, width)
+	return truncateStyledLine(style.Render("/ ")+in.View(), width)
 }
 
 func (m Model) renderCategoryChips(width int) string {
@@ -1667,18 +1614,8 @@ func (m Model) renderCategoryChips(width int) string {
 	return truncateStyledLine(strings.Join(parts, ""), width)
 }
 
-func (m Model) renderDiscoverSplit(width, height int) string {
-	gap := 2
-	leftW := max(30, (width-gap)*56/100)
-	rightW := max(24, width-gap-leftW)
-
-	left := m.renderDiscoverListPane(leftW, height)
-	right := m.renderDiscoverInspector(rightW, height)
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
-}
-
 func (m Model) renderDiscoverStacked(width, height int) string {
-	if height <= 6 {
+	if height <= 6 || len(m.discoverItems) == 0 {
 		return m.renderDiscoverListPane(width, height)
 	}
 	detailH := 4
@@ -1689,9 +1626,8 @@ func (m Model) renderDiscoverStacked(width, height int) string {
 	}
 	listPaneH := max(2, height-detailH-1)
 	listPane := m.renderDiscoverListPane(width, listPaneH)
-	rule := m.theme.rule.Render(strings.Repeat("─", width))
 	detail := m.renderDiscoverDetailCompact(width, detailH)
-	return lipgloss.JoinVertical(lipgloss.Left, listPane, rule, detail)
+	return lipgloss.JoinVertical(lipgloss.Left, listPane, m.hairline(width), detail)
 }
 
 func (m Model) renderDiscoverListPane(width, height int) string {
@@ -1718,33 +1654,24 @@ func (m Model) renderDiscoverListPane(width, height int) string {
 
 func (m Model) renderDiscoverSummary(width int) string {
 	count := len(m.discoverItems)
-	parts := make([]string, 0, 5)
-	if m.width < 46 {
-		parts = append(parts, "Discover")
-		parts = append(parts, formatComma(count))
-	} else {
-		parts = append(parts, fmt.Sprintf("%s %s", formatComma(count), pluralize(count, "skill", "skills")))
-		if m.discoverRepoMode && m.discoverRepoQuery != "" {
-			parts = append(parts, m.discoverRepoQuery)
-		} else {
-			parts = append(parts, m.activeDiscoverCategory())
-		}
-		parts = append(parts, sortSummaryLabel(m.discoverSort))
+	title := fmt.Sprintf("%s %s", formatComma(count), pluralize(count, "skill", "skills"))
+	if m.discoverRepoMode && m.discoverRepoQuery != "" {
+		title += " in " + sanitizeOneLine(m.discoverRepoQuery)
 	}
+	var parts []string
 	if checked := m.checkedCount(); checked > 0 {
 		parts = append(parts, fmt.Sprintf("%d checked", checked))
 	}
+	parts = append(parts, sortSummaryLabel(m.discoverSort))
 	switch {
 	case m.discoverSearching && m.discoverRepoMode:
-		parts = append(parts, "loading "+m.discoverRepoQuery+"…")
+		parts = append(parts, "loading…")
 	case m.discoverSearching:
 		parts = append(parts, "searching skills.sh…")
 	case m.discoverLiveCount > 0:
-		parts = append(parts, fmt.Sprintf("+%d live", m.discoverLiveCount))
-	case m.discoverRepoMode && len(m.discoverRepoItems) > 0:
-		parts = append(parts, "repo")
+		parts = append(parts, fmt.Sprintf("%d from skills.sh", m.discoverLiveCount))
 	}
-	return m.theme.muted.Render(truncateWidth(strings.Join(parts, " · "), width))
+	return m.heading(title, strings.Join(parts, " · "), width)
 }
 
 func (m Model) renderDiscoverEmptyLines(width, height int) []string {
@@ -1789,336 +1716,149 @@ func (m Model) renderDiscoverEmptyLines(width, height int) []string {
 	return lines
 }
 
-func (m Model) renderDiscoverRow(idx, width int) string {
-	item := m.discoverItems[idx]
-	focused := idx == m.discoverCursor
-
-	pointer := "  "
-	if focused {
-		pointer = "▸ "
-	}
-	checkPlain := "[ ]"
-	checkStyle := m.theme.checkOff
-	if m.discoverChecked[item.Key] {
-		checkPlain = "[x]"
-		checkStyle = m.theme.checkOn
-	}
-
-	// Metric and installed checkmark.
-	var metricPlain string
-	var metricStyle lipgloss.Style
+// itemMetric is the popularity number of a skill.
+func itemMetric(item DiscoverItem) string {
 	switch {
 	case item.Stars > 0:
-		metricPlain = "★ " + formatCount(item.Stars)
-		metricStyle = m.theme.star
+		return "★ " + formatCount(item.Stars)
 	case item.Installs > 0:
-		metricPlain = "↓ " + formatCount(item.Installs)
-		metricStyle = m.theme.muted
-	}
-	instPlain := ""
-	if m.isSkillInstalled(item.Name) {
-		instPlain = " ✓"
-	}
-
-	// Origin / primary category badge.
-	var badgePlain string
-	var badgeStyle lipgloss.Style
-	switch item.Origin {
-	case "live":
-		badgePlain = "live"
-		badgeStyle = m.theme.badgeLive
-	case "github":
-		badgePlain = "repo"
-		badgeStyle = m.theme.statusCustom
+		return "↓ " + formatCount(item.Installs)
 	default:
-		if len(item.Categories) > 0 {
-			badgePlain = item.Categories[0]
-			badgeStyle = m.theme.muted
-		}
+		return ""
+	}
+}
+
+func (m Model) renderDiscoverRow(idx, width int) string {
+	item := m.discoverItems[idx]
+	r := m.theme.newRow(width, idx == m.discoverCursor)
+
+	const metricW, markW, groupW = 6, 2, 9
+	nameW := width - 6 - markW
+	showMetric := width >= 28
+	if showMetric {
+		nameW -= metricW + 2
+	}
+	showGroup := width >= 84
+	if showGroup {
+		nameW -= groupW + 2
+	}
+	repoW := 0
+	if nameW >= 36 {
+		full := nameW - 2
+		nameW = min(36, full*54/100)
+		repoW = full - nameW
 	}
 
-	prefixW := lipgloss.Width(pointer) + lipgloss.Width(checkPlain) + 1
-	rightPlainW := lipgloss.Width(metricPlain) + lipgloss.Width(instPlain)
-	showMetric := metricPlain != "" && width >= 28
-	if !showMetric {
-		metricPlain = ""
-		rightPlainW = lipgloss.Width(instPlain)
+	r.checkbox(m.discoverChecked[item.Key])
+	r.name(item.Name, max(1, nameW))
+	if repoW > 0 {
+		r.space(2)
+		r.cell(r.quiet(), item.Repo, repoW)
 	}
-
-	showBadge := badgePlain != "" && width >= 44
-	badgeGap := 0
-	if showBadge {
-		badgeGap = 2
-		if width-prefixW-rightPlainW-lipgloss.Width(badgePlain)-badgeGap-1 < 10 {
-			showBadge = false
-			badgeGap = 0
+	if showGroup {
+		group := ""
+		switch {
+		case item.Origin == "live":
+			group = "skills.sh"
+		case item.Origin == "github":
+			group = "GitHub"
+		case len(item.Categories) > 0:
+			group = item.Categories[0]
 		}
+		r.space(2)
+		r.cell(r.quiet(), group, groupW)
 	}
-	badgeW := 0
-	if showBadge {
-		badgeW = lipgloss.Width(badgePlain)
+	if showMetric {
+		r.space(2)
+		r.cellRight(r.quiet(), itemMetric(item), metricW)
 	}
-
-	rightReserve := rightPlainW
-	if rightReserve > 0 {
-		rightReserve += 1
+	if m.isSkillInstalled(item.Name) {
+		r.cellRight(m.theme.statusInstalled, "✓", markW)
+	} else {
+		r.space(markW)
 	}
-	maxNameW := width - prefixW - rightReserve - badgeW - badgeGap
-	if maxNameW < 1 {
-		maxNameW = 1
-	}
-	namePlain := truncateWidth(item.Name, maxNameW)
-
-	repoPlain := ""
-	repoGap := 0
-	if item.Repo != "" {
-		if slack := maxNameW - lipgloss.Width(namePlain); slack >= 10 {
-			repoPlain = truncateWidth(item.Repo, slack-2)
-			repoGap = 2
-		}
-	}
-
-	used := prefixW + lipgloss.Width(namePlain) + repoGap + lipgloss.Width(repoPlain) + badgeW + rightPlainW
-	gap := max(0, width-used)
-	leftGap := 0
-	rightGap := gap
-	if showBadge {
-		rightGap = 1
-		if rightPlainW == 0 {
-			rightGap = 0
-		}
-		leftGap = max(1, width-prefixW-lipgloss.Width(namePlain)-repoGap-lipgloss.Width(repoPlain)-badgeW-rightPlainW-rightGap)
-	}
-
-	var b strings.Builder
-	if focused {
-		b.WriteString(m.theme.accent.Render(pointer))
-		b.WriteString(checkStyle.Render(checkPlain))
-		b.WriteString(m.theme.rowActive.Render(" "))
-		b.WriteString(m.theme.bodyBold.Render(namePlain))
-		if repoPlain != "" {
-			b.WriteString(m.theme.rowActive.Render("  "))
-			b.WriteString(m.theme.muted.Render(repoPlain))
-		}
-		if showBadge {
-			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", leftGap)))
-			b.WriteString(badgeStyle.Render(badgePlain))
-		}
-		if rightGap > 0 {
-			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", rightGap)))
-		}
-		if metricPlain != "" {
-			b.WriteString(metricStyle.Render(metricPlain))
-		}
-		if instPlain != "" {
-			b.WriteString(m.theme.statusInstalled.Render(instPlain))
-		}
-		return truncateStyledLine(m.theme.rowActive.Width(width).Render(b.String()), width)
-	}
-
-	b.WriteString(pointer)
-	b.WriteString(checkStyle.Render(checkPlain))
-	b.WriteByte(' ')
-	b.WriteString(m.theme.body.Render(namePlain))
-	if repoPlain != "" {
-		b.WriteString("  ")
-		b.WriteString(m.theme.muted.Render(repoPlain))
-	}
-	if showBadge {
-		b.WriteString(strings.Repeat(" ", leftGap))
-		b.WriteString(badgeStyle.Render(badgePlain))
-	}
-	if rightGap > 0 {
-		b.WriteString(strings.Repeat(" ", rightGap))
-	}
-	if metricPlain != "" {
-		b.WriteString(metricStyle.Render(metricPlain))
-	}
-	if instPlain != "" {
-		b.WriteString(m.theme.statusInstalled.Render(instPlain))
-	}
-	return truncateStyledLine(b.String(), width)
+	return r.String()
 }
 
 func (m Model) renderDiscoverInspector(width, height int) string {
-	if width < 14 || height < 5 || len(m.discoverItems) == 0 {
-		return m.theme.inspector.
-			Width(width).
-			Height(height).
-			Render(m.renderDiscoverInspectorEmpty(max(1, width-2), max(1, height-2)))
+	d := m.newDetail(width, height)
+	if len(m.discoverItems) == 0 {
+		return d.String()
 	}
-	padX, padY := 2, 1
-	if width < 32 || height < 10 {
-		padX, padY = 1, 0
-	}
-	innerW := max(1, width-2-2*padX)
-	innerH := max(1, height-2-2*padY)
-
 	item := m.discoverItems[m.discoverCursor]
-	lines := make([]string, 0, innerH)
+	d.add(m.theme.title.Render(truncateWidth(item.Name, d.w)))
 
-	// Header: skill name + origin/official badge.
-	badgeText, badgeStyle := m.originBadge(item)
-	badge := badgeStyle.Render(badgeText)
-	titleSpace := max(1, innerW-lipgloss.Width(badge)-1)
-	nameStr := m.theme.title.Render(truncateWidth(item.Name, titleSpace))
-	gap := max(1, innerW-lipgloss.Width(nameStr)-lipgloss.Width(badge))
-	if lipgloss.Width(nameStr)+gap+lipgloss.Width(badge) <= innerW {
-		lines = append(lines, nameStr+strings.Repeat(" ", gap)+badge)
-	} else {
-		lines = append(lines, nameStr)
+	// Popularity and license, or the state of the live lookup.
+	var stats []string
+	if item.Stars > 0 {
+		stats = append(stats, "★ "+formatCountDetail(item.Stars)+" stars")
 	}
-	lines = append(lines, m.theme.rule.Render(strings.Repeat("─", innerW)))
-
-	// Stats line.
+	if item.Installs > 0 {
+		stats = append(stats, "↓ "+formatCountDetail(item.Installs)+" installs")
+	}
+	if item.License != "" {
+		stats = append(stats, sanitizeOneLine(item.License))
+	}
+	if len(stats) > 0 {
+		d.add(m.theme.body.Render(truncateWidth(strings.Join(stats, "   "), d.w)))
+	}
 	if item.Origin == "live" && !item.Enriched {
 		if errMsg, failed := m.lookupFailed[item.Key]; failed {
-			if item.Installs > 0 {
-				lines = append(lines, m.theme.muted.Render(truncateWidth("↓ "+formatCountDetail(item.Installs)+" installs", innerW)))
-			}
-			lines = append(lines, m.theme.statusWarn.Render(truncateWidth("Could not load GitHub details.", innerW)))
-			if errMsg != "" && len(lines) < innerH {
-				lines = append(lines, m.theme.muted.Render(truncateWidth(errMsg, innerW)))
+			d.text(m.theme.statusWarn, "Could not load GitHub details.")
+			if errMsg != "" {
+				d.text(m.theme.muted, errMsg)
 			}
 		} else {
-			stat := "Loading GitHub details…"
-			if item.Installs > 0 {
-				stat = "↓ " + formatCountDetail(item.Installs) + " installs · " + stat
-			}
-			lines = append(lines, m.theme.accent.Render(truncateWidth(stat, innerW)))
+			d.text(m.theme.accent, "Loading GitHub details…")
 		}
-	} else {
-		var stats []string
-		if item.Stars > 0 {
-			stats = append(stats, m.theme.star.Render("★ "+formatCountDetail(item.Stars)+" stars"))
-		}
-		if item.Installs > 0 {
-			stats = append(stats, m.theme.muted.Render("↓ "+formatCountDetail(item.Installs)+" installs"))
-		}
-		if item.License != "" {
-			stats = append(stats, m.theme.muted.Render(item.License))
-		}
-		if len(stats) > 0 {
-			sep := m.theme.footerSep.Render(" · ")
-			lines = append(lines, truncateStyledLine(strings.Join(stats, sep), innerW))
+	}
+	origin, originStyle := m.originLabel(item)
+	groups := originStyle.Render(origin)
+	if cats := strings.Join(item.Categories, ", "); cats != "" {
+		groups += m.theme.muted.Render("   " + sanitizeOneLine(cats))
+	}
+	d.add(groups)
+
+	blocks := [][]string{
+		m.buildInspectorAgentLines(item, d.w),
+		m.buildInspectorDepLines(item, d.w),
+		m.buildInspectorLinkLines(item, d.w),
+	}
+	gap := 0
+	if d.h >= roomyH {
+		gap = 1
+	}
+	reserve := gap
+	for _, block := range blocks {
+		if len(block) > 0 {
+			reserve += len(block) + gap
 		}
 	}
 
-	// Category pills.
-	if len(item.Categories) > 0 && len(lines) < innerH {
-		for _, pl := range m.renderCategoryPillLines(item.Categories, innerW) {
-			if len(lines) >= innerH {
-				break
-			}
-			lines = append(lines, pl)
+	desc, descStyle := sanitizeOneLine(item.Description), m.theme.body
+	if desc == "" {
+		desc, descStyle = "No description available.", m.theme.muted
+		if item.Origin == "live" && !item.Enriched {
+			desc = "Loading SKILL.md description…"
 		}
 	}
+	avail := max(1, d.room()-reserve)
+	wrapped := wrapWordsHard(desc, d.w)
+	if len(wrapped) > avail {
+		wrapped = wrapped[:avail]
+		wrapped[avail-1] = truncateWidth(wrapped[avail-1], max(1, d.w-1)) + "…"
+	}
+	if gap == 1 {
+		d.add("")
+	}
+	d.add(styledLines(descStyle, wrapped)...)
 
-	// Reserve space at bottom for GitHub link, Dependencies, and Status.
-	linkLines := m.buildInspectorLinkLines(item, innerW)
-	depLines := m.buildInspectorDepLines(item, innerW)
-	agentLines := m.buildInspectorAgentLines(item, innerW)
-	reserve := 0
-	if len(linkLines) > 0 {
-		reserve += len(linkLines)
-		if innerH >= 14 {
-			reserve++
+	for _, block := range blocks {
+		if len(block) > 0 {
+			d.section(block[0], block[1:]...)
 		}
 	}
-	if len(depLines) > 0 {
-		reserve += len(depLines)
-		if innerH >= 14 {
-			reserve++
-		}
-	}
-	if len(agentLines) > 0 {
-		reserve += len(agentLines)
-		if innerH >= 14 {
-			reserve++
-		}
-	}
-
-	// Description.
-	if len(lines) < innerH {
-		if innerH >= 12 && len(lines)+1 < innerH-reserve {
-			lines = append(lines, "")
-		}
-		desc := item.Description
-		if desc == "" {
-			if item.Origin == "live" && !item.Enriched {
-				desc = "Loading SKILL.md description…"
-			} else {
-				desc = "No description available."
-			}
-		}
-		avail := max(1, innerH-len(lines)-reserve)
-		wrapped := wrapWordsHard(desc, innerW)
-		if len(wrapped) > avail {
-			wrapped = wrapped[:avail]
-			wrapped[avail-1] = truncateWidth(wrapped[avail-1], max(1, innerW-1)) + "…"
-		}
-		descStyle := m.theme.body
-		if item.Description == "" {
-			descStyle = m.theme.muted
-		}
-		for _, w := range wrapped {
-			if len(lines) >= innerH {
-				break
-			}
-			lines = append(lines, descStyle.Render(truncateWidth(w, innerW)))
-		}
-	}
-
-	// GitHub link section.
-	if len(linkLines) > 0 && len(lines) < innerH {
-		if innerH >= 14 && len(lines)+len(linkLines) < innerH {
-			lines = append(lines, "")
-		}
-		for _, ll := range linkLines {
-			if len(lines) >= innerH {
-				break
-			}
-			lines = append(lines, ll)
-		}
-	}
-
-	// Related skills / dependencies section.
-	if len(depLines) > 0 && len(lines) < innerH {
-		if innerH >= 14 && len(lines)+len(depLines) < innerH {
-			lines = append(lines, "")
-		}
-		for _, dl := range depLines {
-			if len(lines) >= innerH {
-				break
-			}
-			lines = append(lines, dl)
-		}
-	}
-
-	// Per-agent status section.
-	if len(agentLines) > 0 && len(lines) < innerH {
-		if innerH >= 14 && len(lines)+1 < innerH {
-			lines = append(lines, "")
-		}
-		for _, al := range agentLines {
-			if len(lines) >= innerH {
-				break
-			}
-			lines = append(lines, al)
-		}
-	}
-
-	body := fitLines(lines, innerH)
-	return m.theme.inspector.
-		Padding(padY, padX).
-		Width(width).
-		Height(height).
-		Render(body)
-}
-
-func (m Model) renderDiscoverInspectorEmpty(width, height int) string {
-	lines := []string{m.theme.muted.Render(truncateWidth("Select a skill to inspect details.", width))}
-	return fitLines(lines, height)
+	return d.String()
 }
 
 func (m Model) renderDiscoverDetailCompact(width, height int) string {
@@ -2144,18 +1884,14 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 		if item.Installs > 0 {
 			parts = append(parts, "↓ "+formatCountDetail(item.Installs))
 		}
-		stat = strings.Join(parts, " · ")
+		stat = strings.Join(parts, "   ")
 	}
 	if stat != "" {
 		statW := lipgloss.Width(stat)
 		nameMax := max(1, width-statW-2)
 		namePart := m.theme.bodyBold.Render(truncateWidth(item.Name, nameMax))
 		pad := max(1, width-lipgloss.Width(namePart)-statW)
-		statStyle := m.theme.muted
-		if item.Stars > 0 && item.Enriched {
-			statStyle = m.theme.star
-		}
-		lines = append(lines, truncateStyledLine(namePart+strings.Repeat(" ", pad)+statStyle.Render(stat), width))
+		lines = append(lines, truncateStyledLine(namePart+strings.Repeat(" ", pad)+m.theme.muted.Render(stat), width))
 	} else {
 		lines = append(lines, m.theme.bodyBold.Render(truncateWidth(item.Name, width)))
 	}
@@ -2223,230 +1959,142 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 }
 
 func (m Model) renderCompactDepLine(deps []string, width int) string {
-	label := m.theme.sectionLabel.Render("Deps: ")
-	labelW := lipgloss.Width(label)
-	if labelW >= width {
-		return ""
-	}
-	sep := m.theme.footerSep.Render(" · ")
-	var parts []string
-	for _, d := range deps {
-		if m.isSkillInstalled(d) {
-			parts = append(parts, m.theme.statusInstalled.Render(d+" ✓"))
-		} else {
-			parts = append(parts, m.theme.statusWarn.Render(d+" ○"))
-		}
-	}
-	return truncateStyledLine(label+strings.Join(parts, sep), width)
+	return m.compactLine("Needs ", m.depTokens(deps), width)
 }
 
 func (m Model) renderCompactAgentLine(skillName string, width int) string {
-	label := m.theme.sectionLabel.Render("Agents: ")
-	labelW := lipgloss.Width(label)
-	if labelW >= width {
-		return ""
-	}
 	configured := m.configuredAgents()
 	if len(configured) == 0 {
-		return truncateStyledLine(label+m.theme.muted.Render(truncateWidth("none (press 3)", width-labelW)), width)
+		return m.theme.muted.Render(truncateWidth("No agents set. Press 3 to choose.", width))
 	}
-	sep := m.theme.footerSep.Render(" · ")
-	parts := make([]string, 0, len(configured))
-	for _, a := range configured {
-		symbol := "○ "
-		style := m.theme.statusAbsent
-		if m.isAgentSkillInstalled(a.Command, skillName) {
-			symbol = "● "
-			style = m.theme.statusInstalled
-		}
-		parts = append(parts, style.Render(symbol+a.Name))
-	}
-	return truncateStyledLine(label+strings.Join(parts, sep), width)
+	return m.compactLine("Agents ", m.agentTokens(configured, skillName), width)
 }
 
-func (m Model) originBadge(item DiscoverItem) (string, lipgloss.Style) {
+func (m Model) compactLine(label string, tokens []string, width int) string {
+	line := m.theme.muted.Render(label) + strings.Join(tokens, "  ")
+	for shown := len(tokens) - 1; shown > 0 && lipgloss.Width(line) > width; shown-- {
+		line = m.theme.muted.Render(label) + strings.Join(tokens[:shown], "  ") +
+			m.theme.muted.Render(fmt.Sprintf("  +%d more", len(tokens)-shown))
+	}
+	return truncateStyledLine(line, width)
+}
+
+// mark shows a check for present items and a hollow dot for the rest.
+func (m Model) mark(on bool, off lipgloss.Style, name string) string {
+	if on {
+		return m.theme.statusInstalled.Render("✓ " + name)
+	}
+	return off.Render("○ " + name)
+}
+
+func (m Model) depTokens(deps []string) []string {
+	out := make([]string, len(deps))
+	for i, name := range deps {
+		out[i] = m.mark(m.isSkillInstalled(name), m.theme.statusWarn, name)
+	}
+	return out
+}
+
+func (m Model) agentTokens(list []agents.Agent, skillName string) []string {
+	out := make([]string, len(list))
+	for i, a := range list {
+		out[i] = m.mark(m.isAgentSkillInstalled(a.Command, skillName), m.theme.muted, a.Name)
+	}
+	return out
+}
+
+// flowTokens puts styled tokens on as few lines as possible.
+func flowTokens(tokens []string, width int) []string {
+	var lines []string
+	cur := ""
+	for _, token := range tokens {
+		if cur != "" && lipgloss.Width(cur)+2+lipgloss.Width(token) > width {
+			lines = append(lines, cur)
+			cur = ""
+		}
+		if cur != "" {
+			cur += "  "
+		}
+		cur += token
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
+}
+
+func (m Model) originLabel(item DiscoverItem) (string, lipgloss.Style) {
 	if item.Official {
-		return "Official", m.theme.badgeOfficial
+		return "Official", m.theme.statusInstalled
 	}
 	switch item.Origin {
 	case "live":
-		return "skills.sh", m.theme.badgeCustom
+		return "From skills.sh", m.theme.muted
 	case "github":
-		return "GitHub", m.theme.badgeCustom
+		return "From GitHub", m.theme.muted
 	default:
-		return "Catalog", m.theme.badgeBuiltin
+		return "Catalog", m.theme.muted
 	}
 }
 
-func (m Model) renderCategoryPillLines(cats []string, maxW int) []string {
-	if len(cats) == 0 {
-		return nil
-	}
-	// Render flush-left with no stray pill padding so it aligns with the header and stats line.
-	clean := make([]string, 0, len(cats))
-	for _, c := range cats {
-		if s := strings.TrimSpace(c); s != "" {
-			clean = append(clean, s)
-		}
-	}
-	if len(clean) == 0 {
-		return nil
-	}
-	wrapped := wrapWordsHard(strings.Join(clean, " · "), maxW)
-	lines := make([]string, 0, len(wrapped))
-	for _, w := range wrapped {
-		lines = append(lines, m.theme.muted.Render(truncateWidth(w, maxW)))
-	}
-	return lines
-}
+// The inspector blocks below return a label followed by its lines.
 
 func (m Model) buildInspectorLinkLines(item DiscoverItem, innerW int) []string {
-	var lines []string
 	if item.GitHubURL != "" {
-		lines = append(lines, m.theme.sectionLabel.Render("GitHub"))
-		display := formatGitHubDisplay(item.GitHubURL, innerW)
-		lines = append(lines, osc8Link(item.GitHubURL, display, m.theme.link))
-		return lines
+		return []string{"GitHub", osc8Link(item.GitHubURL, formatGitHubDisplay(item.GitHubURL, innerW), m.theme.link)}
 	}
 	if item.Repo != "" {
-		lines = append(lines, m.theme.sectionLabel.Render("Repository"))
-		lines = append(lines, m.theme.muted.Render(truncateWidth(item.Repo, innerW)))
+		return []string{"Repository", m.theme.body.Render(truncateWidth(item.Repo, innerW))}
 	}
-	return lines
+	return nil
 }
 
 func (m Model) buildInspectorDepLines(item DiscoverItem, innerW int) []string {
 	if len(item.Depends) == 0 {
 		return nil
 	}
-	lines := []string{m.theme.sectionLabel.Render("Dependencies")}
-	sepPlain := " · "
-	sep := m.theme.footerSep.Render(sepPlain)
-
-	var curParts []string
-	curW := 0
-	rows := 0
-	const maxRows = 2
-	for i, d := range item.Depends {
-		installed := m.isSkillInstalled(d)
-		tokenPlain := d + " ○"
-		tokenStyled := m.theme.statusWarn.Render(tokenPlain)
-		if installed {
-			tokenPlain = d + " ✓"
-			tokenStyled = m.theme.statusInstalled.Render(tokenPlain)
+	const maxRows = 3
+	tokens := m.depTokens(item.Depends)
+	rows := flowTokens(tokens, innerW)
+	if len(rows) > maxRows {
+		shown := len(tokens)
+		for shown > 1 && len(flowTokens(tokens[:shown], innerW)) >= maxRows {
+			shown--
 		}
-		tw := lipgloss.Width(tokenPlain)
-		need := tw
-		if curW > 0 {
-			need += lipgloss.Width(sepPlain)
-		}
-		if len(curParts) > 0 && curW+need > innerW {
-			lines = append(lines, strings.Join(curParts, sep))
-			rows++
-			if rows >= maxRows {
-				rem := len(item.Depends) - i
-				if rem > 0 {
-					lines[len(lines)-1] = truncateStyledLine(lines[len(lines)-1]+m.theme.muted.Render(fmt.Sprintf(" +%d more", rem)), innerW)
-				}
-				return lines
-			}
-			curParts = nil
-			curW = 0
-		}
-		curParts = append(curParts, tokenStyled)
-		if curW > 0 {
-			curW += lipgloss.Width(sepPlain) + tw
-		} else {
-			curW = tw
-		}
+		rows = append(flowTokens(tokens[:shown], innerW), m.theme.muted.Render(fmt.Sprintf("and %d more", len(tokens)-shown)))
 	}
-	if len(curParts) > 0 {
-		lines = append(lines, truncateStyledLine(strings.Join(curParts, sep), innerW))
-	}
-	return lines
+	return append([]string{"Dependencies"}, rows...)
 }
 
 func (m Model) buildInspectorAgentLines(item DiscoverItem, innerW int) []string {
 	configured := m.configuredAgents()
 	if len(configured) == 0 {
-		lines := []string{m.theme.sectionLabel.Render("Status")}
-		for _, w := range wrapWords("No agents set · press 3 to choose", innerW) {
-			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
-		}
-		return lines
+		return append([]string{"Status"}, styledLines(m.theme.body, wrapWords("No agents set. Press 3 to choose.", innerW))...)
 	}
 
-	var installedAgents []agents.Agent
+	var installed []agents.Agent
 	for _, a := range configured {
 		if m.isAgentSkillInstalled(a.Command, item.Name) {
-			installedAgents = append(installedAgents, a)
+			installed = append(installed, a)
 		}
+	}
+	target := fmt.Sprintf("all %d agents", len(configured))
+	if len(configured) == 1 {
+		target = configured[0].Name
 	}
 
-	// Clean summary when none or all agents have this skill — no repetitive path wall.
-	if len(installedAgents) == 0 {
-		lines := []string{
-			m.theme.sectionLabel.Render("Status"),
-			m.theme.statusAbsent.Render(truncateWidth("○ Not installed", innerW)),
+	var lines []string
+	switch len(installed) {
+	case 0:
+		return []string{"Status",
+			m.theme.body.Render(truncateWidth("○ Not installed", innerW)),
+			m.theme.muted.Render(truncateWidth("Press enter to install for "+target+".", innerW)),
 		}
-		target := fmt.Sprintf("Enter installs to %d agents", len(configured))
-		if len(configured) == 1 {
-			target = "Enter installs to " + configured[0].Name
-		}
-		lines = append(lines, m.theme.muted.Render(truncateWidth(target, innerW)))
-		return lines
-	}
-	if len(installedAgents) == len(configured) {
-		summary := fmt.Sprintf("✓ Installed for all %d agents", len(configured))
-		if len(configured) == 1 {
-			summary = "✓ Installed for " + configured[0].Name
-		}
-		lines := []string{
-			m.theme.sectionLabel.Render("Status"),
-			m.theme.statusInstalled.Render(truncateWidth(summary, innerW)),
-		}
-		if hints := collectReloadHints(installedAgents); hints != "" {
-			lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+hints, innerW)))
-		}
-		return lines
-	}
-
-	// Partial install: compact wrapped badges without repeating every folder path.
-	lines := []string{m.theme.sectionLabel.Render(fmt.Sprintf("Status (%d/%d installed)", len(installedAgents), len(configured)))}
-	sepPlain := " · "
-	sep := m.theme.footerSep.Render(sepPlain)
-	var curParts []string
-	curW := 0
-	for _, a := range configured {
-		installed := m.isAgentSkillInstalled(a.Command, item.Name)
-		plain := "○ " + a.Name
-		styled := m.theme.statusAbsent.Render(plain)
-		if installed {
-			plain = "✓ " + a.Name
-			styled = m.theme.statusInstalled.Render(plain)
-		}
-		pw := lipgloss.Width(plain)
-		need := pw
-		if curW > 0 {
-			need += lipgloss.Width(sepPlain)
-		}
-		if len(curParts) > 0 && curW+need > innerW {
-			lines = append(lines, strings.Join(curParts, sep))
-			curParts = nil
-			curW = 0
-		}
-		curParts = append(curParts, styled)
-		if curW > 0 {
-			curW += lipgloss.Width(sepPlain) + pw
-		} else {
-			curW = pw
-		}
-	}
-	if len(curParts) > 0 {
-		lines = append(lines, truncateStyledLine(strings.Join(curParts, sep), innerW))
-	}
-	if hints := collectReloadHints(installedAgents); hints != "" {
-		lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+hints, innerW)))
+	case len(configured):
+		lines = []string{"Status", m.theme.statusInstalled.Render(truncateWidth("✓ Installed for "+target, innerW))}
+	default:
+		label := fmt.Sprintf("Status (%d/%d installed)", len(installed), len(configured))
+		lines = append([]string{label}, flowTokens(m.agentTokens(configured, item.Name), innerW)...)
 	}
 	return lines
 }
@@ -2472,7 +2120,7 @@ func safeGitHubURL(raw string) bool {
 }
 
 func formatGitHubDisplay(rawURL string, maxW int) string {
-	display := strings.TrimPrefix(sanitizeOneLine(rawURL), "https://")
+	display := strings.TrimPrefix(sanitizeOneLine(rawURL), "https://github.com/")
 	return truncateWidth(display, maxW)
 }
 

@@ -84,7 +84,7 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	entries := m.buildInstallPreview(prepared)
 	m.openInstallPreviewModal(entries)
 
-	rendered := stripStyles(m.renderInstallPreviewModal(96, 40))
+	rendered := stripStyles(m.renderModal(96, 40))
 	for _, want := range []string{
 		"phase-loop",
 		"Unresolved dependency: ext/missing-repo",
@@ -95,7 +95,7 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 		"[x] shared-tool",
 		"needed by phase-loop",
 		"needed by full-stop",
-		"! 1 script — opt-in",
+		"! 1 script, off by default",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("preview modal missing %q:\n%s", want, rendered)
@@ -108,24 +108,24 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	// "a" selects every dep when one is unchecked, then clears them all.
 	next, _ := m.updateInstallPreviewModal(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m = next.(Model)
-	if v := stripStyles(m.renderInstallPreviewModal(96, 40)); !strings.Contains(v, "Dependencies (3 of 3 selected)") || !strings.Contains(v, "[x] full-send") {
+	if v := stripStyles(m.renderModal(96, 40)); !strings.Contains(v, "Dependencies (3 of 3 selected)") || !strings.Contains(v, "[x] full-send") {
 		t.Fatalf("after a expected all deps selected:\n%s", v)
 	}
 	next, _ = m.updateInstallPreviewModal(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m = next.(Model)
-	if v := stripStyles(m.renderInstallPreviewModal(96, 40)); !strings.Contains(v, "Dependencies (0 of 3 selected)") || !strings.Contains(v, "[ ] full-stop") {
+	if v := stripStyles(m.renderModal(96, 40)); !strings.Contains(v, "Dependencies (0 of 3 selected)") || !strings.Contains(v, "[ ] full-stop") {
 		t.Fatalf("after second a expected no deps selected:\n%s", v)
 	}
 
 	// Check full-stop: its clean helper shared-tool follows; scripted full-send stays unchecked.
 	next, _ = m.updateInstallPreviewModal(tea.KeyPressMsg{Code: tea.KeySpace})
 	m = next.(Model)
-	afterToggle := stripStyles(m.renderInstallPreviewModal(96, 28))
+	afterToggle := stripStyles(m.renderModal(96, 28))
 	if !strings.Contains(afterToggle, "[x] full-stop") || !strings.Contains(afterToggle, "[ ] full-send") || !strings.Contains(afterToggle, "[x] shared-tool") {
 		t.Fatalf("after Space toggle expected full-stop and shared-tool checked, full-send unchecked:\n%s", afterToggle)
 	}
-	if !strings.Contains(afterToggle, "Install 1 skill + 2 deps?") {
-		t.Errorf("expected updated modal title with + 2 deps:\n%s", afterToggle)
+	if !strings.Contains(afterToggle, "Install 1 skill + 2 dependencies?") {
+		t.Errorf("expected updated modal title with + 2 dependencies:\n%s", afterToggle)
 	}
 
 	// Confirm install with Enter.
@@ -171,14 +171,14 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	}
 	m.installedCursor = fsIdx
 	inspector := m.renderInstalledInspector(60, 24)
-	if !strings.Contains(inspector, "Dependencies") || !strings.Contains(inspector, "full-send ✗ missing") {
+	if !strings.Contains(inspector, "Dependencies") || !strings.Contains(squeeze(inspector), "✗ full-send missing") {
 		t.Errorf("inspector missing dep warning for full-stop:\n%s", inspector)
 	}
 	plIdx := slices.IndexFunc(m.installedItems, func(it installedSkillItem) bool { return it.Name == "phase-loop" })
 	m.installedCursor = plIdx
 	plInspector := m.renderInstalledInspector(60, 24)
-	if !strings.Contains(plInspector, "full-stop ✓") {
-		t.Errorf("inspector missing present dep full-stop ✓:\n%s", plInspector)
+	if !strings.Contains(squeeze(plInspector), "✓ full-stop") {
+		t.Errorf("inspector missing present dep ✓ full-stop:\n%s", plInspector)
 	}
 
 	// Remove modal on full-stop warns that phase-loop depends on it and defaults to Cancel.
@@ -187,7 +187,7 @@ func TestPrepareInstallAndPreviewToggleDependencies(t *testing.T) {
 	if m.modal.kind != modalRemoveConfirm || m.modal.removeChoice != 1 {
 		t.Fatalf("expected remove modal defaulting to Cancel, got kind=%d choice=%d", m.modal.kind, m.modal.removeChoice)
 	}
-	removeView := m.renderRemoveConfirmModal(76, 20)
+	removeView := m.renderModal(76, 20)
 	if !strings.Contains(removeView, "Required by installed skill: phase-loop") {
 		t.Errorf("remove modal missing dependent warning:\n%s", removeView)
 	}
@@ -242,7 +242,7 @@ func TestShareModalWarnsOnMissingDepsAndRespectsUnselectedAgents(t *testing.T) {
 	if m.modal.kind != modalShareConfirm {
 		t.Fatalf("expected share modal, got %d (status: %s)", m.modal.kind, m.status)
 	}
-	shareView := m.renderShareConfirmModal(76, 20)
+	shareView := m.renderModal(76, 20)
 	if !strings.Contains(shareView, "Missing dependencies: helper-pi, missing-x") {
 		t.Errorf("share modal missing dependency warning:\n%s", shareView)
 	}

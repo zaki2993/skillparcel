@@ -62,6 +62,10 @@ func (m Model) switchTab(target Tab) (tea.Model, tea.Cmd) {
 		m.cancelDiscoverPrefetch()
 	}
 	leavingAgentsDirty := m.tab == TabAgents && target != TabAgents && m.agentsDirty()
+	// A neutral message such as "Install canceled." belongs to the tab it came from.
+	if target != m.tab && m.statusTone == statusToneMuted && !m.discoverStatusOwned {
+		m.setStatus("", statusToneMuted)
+	}
 	m.tab = target
 	if target == TabAgents {
 		m.refreshAgentSkillCounts()
@@ -542,200 +546,130 @@ func appendNote(base, note string) string {
 }
 
 func (m Model) renderAgents(width, height int) string {
-	lines := make([]string, 0, height)
-
-	headerText := "Agents"
+	title := "Agents"
 	if m.firstRun {
-		headerText = "Agents — First-run setup"
+		title = "Choose your agents"
 	}
-	lines = append(lines, m.theme.title.Render(truncateWidth(headerText, width)))
-
-	used := 1
-	if m.firstRun && height >= 4 {
-		bannerText := "Choose the agents that receive your skills, then press Enter to save."
-		bannerLine := " " + truncateWidth(bannerText, max(1, width-2)) + " "
-		lines = append(lines, m.theme.banner.Width(width).Render(bannerLine))
-		used++
-	} else if !m.firstRun && m.agentsDirty() && height >= 4 {
-		bannerText := "Unsaved changes — press Enter to save, Esc to discard"
-		bannerLine := " " + truncateWidth(bannerText, max(1, width-2)) + " "
-		lines = append(lines, m.theme.bannerWarn.Width(width).Render(bannerLine))
-		used++
-	} else if height >= 5 {
-		summaryText := "Selected agents receive skills you install."
-		lines = append(lines, m.theme.muted.Render(truncateWidth(summaryText, width)))
-		used++
-	}
-
-	if height-used >= 6 {
-		lines = append(lines, "")
-		used++
-	}
-
-	bodyH := max(1, height-used)
-	if len(m.allAgents) == 0 {
-		msg := "No agents available yet."
-		if m.modal.kind == modalNone {
-			msg = "No agents configured. Press a to add a custom folder."
+	checked := 0
+	for _, a := range m.allAgents {
+		if m.selected[a.Command] {
+			checked++
 		}
-		lines = append(lines, m.theme.muted.Render(truncateWidth(msg, width)))
-		return fitLines(lines, height)
+	}
+	meta := ""
+	if len(m.allAgents) > 0 {
+		meta = fmt.Sprintf("%d of %d checked", checked, len(m.allAgents))
+	}
+	lines := []string{m.heading(title, meta, width)}
+
+	if height >= 4 {
+		note, style := "Skills you install go to every checked agent.", m.theme.body
+		if width < lipgloss.Width(note) {
+			note = "Skills go to every checked agent."
+		}
+		switch {
+		case m.firstRun:
+			if save := note + " Press enter to save."; lipgloss.Width(save) <= width {
+				note = save
+			}
+		case m.agentsDirty():
+			note, style = "Unsaved changes. Press enter to save or esc to discard.", m.theme.statusWarn
+			if width < lipgloss.Width(note) {
+				note = "Unsaved changes."
+			}
+		}
+		lines = append(lines, style.Render(truncateWidth(note, width)))
+	}
+	if height-len(lines) >= 6 {
+		lines = append(lines, "")
 	}
 
+	bodyH := max(1, height-len(lines))
 	var body string
-	if m.width >= 90 && width >= 60 {
-		body = m.renderAgentsSplit(width, bodyH)
-	} else {
+	switch {
+	case len(m.allAgents) == 0:
+		body = m.theme.muted.Render(truncateWidth("No agents yet. Press a to add one.", width))
+	case m.width >= 100 && width >= 60:
+		leftW := min(m.agentRowNaturalWidth(), width-paneGap-34)
+		body = m.joinPanes(m.renderAgentList(leftW, bodyH), m.renderAgentInspector(width-paneGap-leftW, bodyH), leftW, bodyH)
+	default:
 		body = m.renderAgentsStacked(width, bodyH)
 	}
 	lines = append(lines, strings.Split(body, "\n")...)
 	return fitLines(lines, height)
 }
 
-func (m Model) renderAgentsSplit(width, height int) string {
-	gap := 2
-	leftW := max(32, (width-gap)*68/100)
-	if width-gap-leftW < 30 {
-		leftW = max(28, width-gap-30)
-	}
-	rightW := max(20, width-gap-leftW)
-
-	left := m.renderAgentListPane(leftW, height)
-	right := m.renderAgentInspector(rightW, height)
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
-}
-
 func (m Model) renderAgentsStacked(width, height int) string {
-	if height <= 3 {
+	if height < min(len(m.allAgents), 5)+5 {
 		return m.renderAgentList(width, height)
 	}
-	// Reserve room below the list for compact selected-agent details.
-	detailH := 3
-	if height >= 12 {
-		detailH = 5
-	} else if height >= 9 {
-		detailH = 4
-	}
-	listH := max(1, height-detailH-1)
-	sharedLines := m.sharedFolderLines(width)
-	// Include shared-folder summary below list rows only when it fits comfortably.
-	if len(sharedLines) > 0 && listH >= len(m.allAgents)+1+len(sharedLines) {
-		list := m.renderAgentListPane(width, listH)
-		rule := m.theme.rule.Render(strings.Repeat("─", width))
-		detail := m.renderAgentDetailCompact(width, detailH)
-		return lipgloss.JoinVertical(lipgloss.Left, list, rule, detail)
-	}
-	if len(m.allAgents) < listH {
-		listH = max(1, len(m.allAgents))
-		detailH = max(1, height-listH-1)
-	}
-
-	list := m.renderAgentList(width, listH)
-	rule := m.theme.rule.Render(strings.Repeat("─", width))
-	detail := m.renderAgentDetailCompact(width, detailH)
-	return lipgloss.JoinVertical(lipgloss.Left, list, rule, detail)
-}
-
-func (m Model) renderAgentListPane(width, height int) string {
-	shared := m.sharedFolderLines(width)
-	listH := height
-	showShared := false
-	if len(shared) > 0 && height >= len(m.allAgents)+1+len(shared) {
-		showShared = true
-		listH = len(m.allAgents)
-	}
-
-	rows := strings.Split(m.renderAgentList(width, listH), "\n")
-	if showShared {
-		if len(rows)+1+len(shared) <= height {
-			rows = append(rows, "")
-		}
-		rows = append(rows, shared...)
-	}
-	return fitLines(rows, height)
-}
-
-func (m Model) sharedFolderLines(width int) []string {
-	type group struct {
-		folder  string
-		readers []string
-	}
-	var groups []group
-	idxByResolved := make(map[string]int)
-	for _, a := range m.allAgents {
-		for _, f := range a.Folders {
-			if f == "" {
-				continue
-			}
-			key := agents.ResolvePath(f)
-			if i, ok := idxByResolved[key]; ok {
-				if !slices.Contains(groups[i].readers, a.Name) {
-					groups[i].readers = append(groups[i].readers, a.Name)
-				}
-				continue
-			}
-			idxByResolved[key] = len(groups)
-			groups = append(groups, group{folder: f, readers: []string{a.Name}})
-		}
-	}
-
-	var lines []string
-	for _, g := range groups {
-		if len(g.readers) < 2 {
-			continue
-		}
-		if len(lines) == 0 {
-			lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Shared folders", width)))
-		}
-		p := shortPath(m.home, g.folder)
-		text := p + ": " + strings.Join(g.readers, ", ")
-		lines = append(lines, m.theme.muted.Render(truncateWidth(text, width)))
-	}
-	return lines
+	listH := min(len(m.allAgents), max(1, height-6))
+	return lipgloss.JoinVertical(lipgloss.Left,
+		m.renderAgentList(width, listH),
+		m.hairline(width),
+		m.renderAgentInspector(width, height-listH-1),
+	)
 }
 
 type agentRowLayout struct {
-	prefixW   int
-	nameColW  int
-	pathColW  int
-	countColW int
-	badgeColW int
-	showBadge bool
-	showPath  bool
-	showCount bool
+	nameW   int
+	pathW   int
+	countW  int
+	statusW int
 }
 
-func (m Model) computeAgentRowLayout(width int) agentRowLayout {
-	l := agentRowLayout{prefixW: 6} // "▸ [x] "
+const (
+	agentRowPrefixW = 6 // focus bar and checkbox
+	agentColGap     = 3
+)
+
+func (m Model) agentRowContent() agentRowLayout {
+	var l agentRowLayout
 	for i, a := range m.allAgents {
-		l.nameColW = max(l.nameColW, lipgloss.Width(a.Name))
-		badge, _ := m.agentRowBadge(a, m.detectionFor(i))
-		l.badgeColW = max(l.badgeColW, lipgloss.Width(badge))
-		cnt := m.agentSkillCounts[a.Command]
-		cntStr := fmt.Sprintf("%d %s", cnt, pluralize(cnt, "skill", "skills"))
-		l.countColW = max(l.countColW, lipgloss.Width(cntStr))
+		status, _ := m.agentStatus(i)
+		l.nameW = max(l.nameW, lipgloss.Width(a.Name))
+		l.pathW = max(l.pathW, lipgloss.Width(m.agentFolder(a)))
+		l.countW = max(l.countW, lipgloss.Width(m.agentCountText(a)))
+		l.statusW = max(l.statusW, lipgloss.Width(status))
 	}
-	l.nameColW = min(l.nameColW, 18)
-	l.showBadge = width >= 34 && width-l.prefixW-l.badgeColW-2 >= 8
-	if !l.showBadge {
-		l.nameColW = min(l.nameColW, max(1, width-l.prefixW))
+	l.nameW = min(l.nameW, 20)
+	return l
+}
+
+func (m Model) agentRowNaturalWidth() int {
+	l := m.agentRowContent()
+	return agentRowPrefixW + l.nameW + l.pathW + l.countW + l.statusW + 3*agentColGap
+}
+
+// computeAgentRowLayout drops the skill count first, then the path, then the status.
+func (m Model) computeAgentRowLayout(width int) agentRowLayout {
+	l := m.agentRowContent()
+	room := width - agentRowPrefixW - l.nameW
+	if room < agentColGap+l.statusW {
+		l.pathW, l.countW, l.statusW = 0, 0, 0
+		l.nameW = min(l.nameW, max(1, width-agentRowPrefixW))
 		return l
 	}
-	maxName := width - l.prefixW - l.badgeColW - 2
-	if l.nameColW > maxName {
-		l.nameColW = max(8, maxName)
-	}
-	remaining := width - l.prefixW - l.nameColW - l.badgeColW - 2
-	if remaining >= 14 {
-		l.showPath = true
-		if remaining-l.countColW-4 >= 16 {
-			l.showCount = true
-			l.pathColW = remaining - l.countColW - 4
-		} else {
-			l.pathColW = remaining - 2
-		}
+	room -= agentColGap + l.statusW
+	switch {
+	case room >= agentColGap*2+l.countW+min(l.pathW, 16):
+		l.pathW = min(l.pathW, room-agentColGap*2-l.countW)
+	case room >= agentColGap+min(l.pathW, 12):
+		l.countW = 0
+		l.pathW = min(l.pathW, room-agentColGap)
+	default:
+		l.pathW, l.countW = 0, 0
 	}
 	return l
+}
+
+func (m Model) agentFolder(a agents.Agent) string {
+	return shortPath(m.home, agents.Destination(a, m.allAgents))
+}
+
+func (m Model) agentCountText(a agents.Agent) string {
+	n := m.agentSkillCounts[a.Command]
+	return fmt.Sprintf("%d %s", n, pluralize(n, "skill", "skills"))
 }
 
 func (m Model) renderAgentList(width, height int) string {
@@ -751,281 +685,78 @@ func (m Model) renderAgentList(width, height int) string {
 	return fitLines(rows, height)
 }
 
-func (m Model) renderAgentRow(idx, width int, layout agentRowLayout) string {
+func (m Model) renderAgentRow(idx, width int, l agentRowLayout) string {
 	a := m.allAgents[idx]
-	det := m.detectionFor(idx)
-	focused := idx == m.agentCursor
-
-	pointer := "  "
-	if focused {
-		pointer = "▸ "
+	r := m.theme.newRow(width, idx == m.agentCursor)
+	r.checkbox(m.selected[a.Command])
+	r.name(a.Name, l.nameW)
+	if l.pathW > 0 {
+		r.space(agentColGap)
+		r.cell(r.quiet(), truncateLeft(m.agentFolder(a), l.pathW), l.pathW)
 	}
-	checkPlain := "[ ]"
-	checkStyle := m.theme.checkOff
-	if m.selected[a.Command] {
-		checkPlain = "[x]"
-		checkStyle = m.theme.checkOn
+	if l.countW > 0 {
+		r.space(agentColGap)
+		r.cellRight(r.quiet(), m.agentCountText(a), l.countW)
 	}
-
-	badgePlain, badgeStyle := m.agentRowBadge(a, det)
-	namePlain := truncateWidth(a.Name, max(1, layout.nameColW))
-	namePad := max(0, layout.nameColW-lipgloss.Width(namePlain))
-
-	var b strings.Builder
-	if focused {
-		b.WriteString(m.theme.accent.Render(pointer))
-		b.WriteString(checkStyle.Render(checkPlain))
-		b.WriteString(m.theme.rowActive.Render(" "))
-		b.WriteString(m.theme.bodyBold.Render(namePlain))
-		if namePad > 0 {
-			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", namePad)))
-		}
-	} else {
-		b.WriteString(pointer)
-		b.WriteString(checkStyle.Render(checkPlain))
-		b.WriteString(" ")
-		b.WriteString(m.theme.body.Render(namePlain))
-		if namePad > 0 {
-			b.WriteString(strings.Repeat(" ", namePad))
-		}
+	if l.statusW > 0 {
+		status, style := m.agentStatus(idx)
+		r.space(agentColGap)
+		r.cell(style, status, l.statusW)
 	}
-
-	used := layout.prefixW + layout.nameColW
-	if layout.showPath {
-		dest := agents.Destination(a, m.allAgents)
-		pathText := shortPath(m.home, dest)
-		if len(agents.Readers(dest, a.Name, m.allAgents)) > 0 {
-			withShared := pathText + " (shared)"
-			if lipgloss.Width(withShared) <= layout.pathColW {
-				pathText = withShared
-			}
-		}
-		pathText = truncateLeft(pathText, layout.pathColW)
-		pathPad := max(0, layout.pathColW-lipgloss.Width(pathText))
-		if focused {
-			b.WriteString(m.theme.rowActive.Render("  "))
-			b.WriteString(m.theme.muted.Render(pathText))
-			if pathPad > 0 {
-				b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", pathPad)))
-			}
-		} else {
-			b.WriteString("  ")
-			b.WriteString(m.theme.muted.Render(pathText))
-			if pathPad > 0 {
-				b.WriteString(strings.Repeat(" ", pathPad))
-			}
-		}
-		used += 2 + layout.pathColW
-	}
-
-	if layout.showCount {
-		cnt := m.agentSkillCounts[a.Command]
-		cntPlain := fmt.Sprintf("%d %s", cnt, pluralize(cnt, "skill", "skills"))
-		cntLead := max(0, layout.countColW-lipgloss.Width(cntPlain))
-		if focused {
-			b.WriteString(m.theme.rowActive.Render("  " + strings.Repeat(" ", cntLead)))
-			b.WriteString(m.theme.body.Render(cntPlain))
-		} else {
-			b.WriteString("  " + strings.Repeat(" ", cntLead))
-			b.WriteString(m.theme.muted.Render(cntPlain))
-		}
-		used += 2 + layout.countColW
-	}
-
-	if layout.showBadge {
-		badgeW := lipgloss.Width(badgePlain)
-		gap := max(2, width-used-badgeW)
-		if focused {
-			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", gap)))
-			b.WriteString(badgeStyle.Render(badgePlain))
-		} else {
-			b.WriteString(strings.Repeat(" ", gap))
-			b.WriteString(badgeStyle.Render(badgePlain))
-		}
-	}
-
-	row := b.String()
-	if focused {
-		row = m.theme.rowActive.Width(width).Render(row)
-	}
-	return truncateStyledLine(row, width)
+	return r.String()
 }
 
-func (m Model) agentRowBadge(a agents.Agent, det agents.Detection) (string, lipgloss.Style) {
-	if a.Custom {
+func (m Model) agentStatus(idx int) (string, lipgloss.Style) {
+	if m.allAgents[idx].Custom {
 		return "◆ custom", m.theme.statusCustom
 	}
-	switch det.State {
+	switch m.detectionFor(idx).State {
 	case agents.Installed:
 		return "● found", m.theme.statusInstalled
 	case agents.Unknown:
-		return "◐ folder only", m.theme.statusDetected
+		return "○ folder only", m.theme.statusDetected
 	default:
 		return "○ not found", m.theme.statusAbsent
 	}
 }
 
 func (m Model) renderAgentInspector(width, height int) string {
-	if width < 10 || height < 4 {
-		return m.renderAgentDetailCompact(width, height)
-	}
-	padX, padY := 2, 1
-	if width < 30 || height < 10 {
-		padX, padY = 1, 0
-	}
-	innerW := max(1, width-2-2*padX)
-	innerH := max(1, height-2-2*padY)
-
 	a := m.allAgents[m.agentCursor]
-	det := m.detectionFor(m.agentCursor)
 	dest := agents.Destination(a, m.allAgents)
-	shortDest := shortPath(m.home, dest)
-	readers := agents.Readers(dest, a.Name, m.allAgents)
-	sharedNotes := m.agentSharedNotes(a, dest, readers)
+	status, statusStyle := m.agentStatus(m.agentCursor)
 
-	lines := make([]string, 0, innerH)
+	d := m.newDetail(width, height)
+	d.add(m.theme.title.Render(truncateWidth(a.Name, d.w)))
+	d.add(statusStyle.Render(status) + m.theme.muted.Render("  "+m.agentCountText(a)))
 
-	// Title + type badge.
-	typeBadge := m.theme.badgeBuiltin.Render("Built-in")
-	if a.Custom {
-		typeBadge = m.theme.badgeCustom.Render("Custom")
+	d.section("Skills folder", styledLines(m.theme.body, wrapPath(shortPath(m.home, dest), d.w))...)
+	if readers := agents.Readers(dest, a.Name, m.allAgents); len(readers) > 0 {
+		d.section("Shared with", styledLines(m.theme.body, wrapWordsHard(strings.Join(readers, ", "), d.w))...)
 	}
-	titleSpace := max(1, innerW-lipgloss.Width(typeBadge)-1)
-	nameStr := m.theme.title.Render(truncateWidth(a.Name, titleSpace))
-	gap := max(1, innerW-lipgloss.Width(nameStr)-lipgloss.Width(typeBadge))
-	if lipgloss.Width(nameStr)+gap+lipgloss.Width(typeBadge) <= innerW {
-		lines = append(lines, nameStr+strings.Repeat(" ", gap)+typeBadge)
-	} else {
-		lines = append(lines, nameStr)
-	}
-	lines = append(lines, m.theme.rule.Render(strings.Repeat("─", innerW)))
-
-	pushSection := func(label, value string, style lipgloss.Style) {
-		if len(lines) >= innerH {
-			return
-		}
-		if len(lines) > 2 && innerH >= 12 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth(label, innerW)))
-		for _, w := range wrapWordsHard(value, innerW) {
-			lines = append(lines, style.Render(w))
-		}
-	}
-
-	pushSection("Skills folder", shortDest, m.theme.bodyBold)
-
-	cnt := m.agentSkillCounts[a.Command]
-	skillSummary := fmt.Sprintf("%d %s readable", cnt, pluralize(cnt, "skill", "skills"))
-	if len(a.Folders) > 1 {
-		skillSummary += fmt.Sprintf(" across %d folders", len(a.Folders))
-	}
-	pushSection("Skills", skillSummary+".", m.theme.body)
-
-	statusText, statusStyle := m.detailStatus(det)
-	pushSection("Detection", statusText, statusStyle)
-
-	if len(sharedNotes) > 0 {
-		pushSection("Shared access", strings.Join(sharedNotes, " "), m.theme.statusWarn)
-	}
-
-	if a.Reload != "" {
-		pushSection("Reload hint", a.Reload, m.theme.muted)
-	}
-
-	body := fitLines(lines, innerH)
-	return m.theme.inspector.
-		Padding(padY, padX).
-		Width(width).
-		Height(height).
-		Render(body)
-}
-
-func (m Model) agentSharedNotes(a agents.Agent, dest string, readers []string) []string {
-	var notes []string
-	if len(readers) > 0 {
-		notes = append(notes, "Also read by "+strings.Join(readers, ", ")+".")
-	}
-	destResolved := agents.ResolvePath(dest)
+	var extra []string
 	for _, f := range a.Folders {
-		if f == "" || agents.ResolvePath(f) == destResolved {
+		if f == "" || agents.ResolvePath(f) == agents.ResolvePath(dest) {
 			continue
 		}
-		other := agents.Readers(f, a.Name, m.allAgents)
-		if len(other) == 0 {
-			continue
-		}
-		notes = append(notes, "Also reads "+shortPath(m.home, f)+" with "+strings.Join(other, ", ")+".")
-	}
-	return notes
-}
-
-func (m Model) renderAgentDetailCompact(width, height int) string {
-	a := m.allAgents[m.agentCursor]
-	det := m.detectionFor(m.agentCursor)
-	dest := agents.Destination(a, m.allAgents)
-	shortDest := shortPath(m.home, dest)
-	readers := agents.Readers(dest, a.Name, m.allAgents)
-	sharedNotes := m.agentSharedNotes(a, dest, readers)
-	cnt := m.agentSkillCounts[a.Command]
-
-	lines := make([]string, 0, height)
-	kind := "Built-in"
-	kindStyle := m.theme.muted
-	if a.Custom {
-		kind = "Custom"
-		kindStyle = m.theme.statusCustom
-	}
-	countText := fmt.Sprintf("%d %s", cnt, pluralize(cnt, "skill", "skills"))
-	rightMeta := countText + " · " + kind
-	head := m.theme.bodyBold.Render(truncateWidth(a.Name, max(1, width-lipgloss.Width(rightMeta)-2))) +
-		"  " + m.theme.muted.Render(countText+" · ") + kindStyle.Render(kind)
-	lines = append(lines, truncateStyledLine(head, width))
-
-	lines = append(lines, truncateStyledLine(
-		m.theme.sectionLabel.Render("Folder: ")+m.theme.body.Render(truncateWidth(shortDest, max(1, width-8))),
-		width,
-	))
-
-	if height >= 3 {
-		statusText, statusStyle := m.detailStatus(det)
-		lines = append(lines, truncateStyledLine(
-			m.theme.sectionLabel.Render("Status: ")+statusStyle.Render(truncateWidth(statusText, max(1, width-8))),
-			width,
-		))
-	}
-	if height >= 4 {
-		if len(sharedNotes) > 0 {
-			lines = append(lines, m.theme.statusWarn.Render(truncateWidth(strings.Join(sharedNotes, " "), width)))
-		} else if a.Reload != "" {
-			lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+a.Reload, width)))
+		extra = append(extra, styledLines(m.theme.body, wrapPath(shortPath(m.home, f), d.w))...)
+		if readers := agents.Readers(f, a.Name, m.allAgents); len(readers) > 0 {
+			extra = append(extra, styledLines(m.theme.muted, wrapWordsHard("with "+strings.Join(readers, ", "), d.w))...)
 		}
 	}
-	if height >= 5 && len(sharedNotes) > 0 && a.Reload != "" {
-		lines = append(lines, m.theme.muted.Render(truncateWidth("Reload: "+a.Reload, width)))
-	}
-	return fitLines(lines, height)
-}
+	d.section("Also reads", extra...)
 
-func (m Model) detailStatus(det agents.Detection) (string, lipgloss.Style) {
-	detail := shortPath(m.home, det.Detail)
-	switch det.State {
-	case agents.Installed:
-		if detail != "" {
-			return "● found — " + detail, m.theme.statusInstalled
+	if det := m.detectionFor(m.agentCursor); det.Detail != "" {
+		detail := shortPath(m.home, det.Detail)
+		if det.State == agents.Installed && !a.Custom {
+			d.section("Program", styledLines(m.theme.body, wrapPath(detail, d.w))...)
+		} else {
+			d.section("Check result", styledLines(m.theme.body, wrapWordsHard(detail, d.w))...)
 		}
-		return "● found", m.theme.statusInstalled
-	case agents.Unknown:
-		if detail != "" {
-			return "◐ folder only — " + detail, m.theme.statusDetected
-		}
-		return "◐ folder only", m.theme.statusDetected
-	default:
-		if detail != "" {
-			return "○ not found — " + detail, m.theme.statusAbsent
-		}
-		return "○ not found", m.theme.statusAbsent
 	}
+	if a.Reload != "" {
+		d.section("After an install", styledLines(m.theme.body, wrapWordsHard(a.Reload, d.w))...)
+	}
+	return d.String()
 }
 
 func truncateLeft(s string, maxWidth int) string {

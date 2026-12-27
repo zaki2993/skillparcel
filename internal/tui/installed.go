@@ -1562,47 +1562,39 @@ func (m Model) renderInstalled(width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
-	lines := make([]string, 0, height)
-	lines = append(lines, m.theme.title.Render(truncateWidth("Installed", width)))
-	used := 1
-
-	if height >= 5 {
-		ruleLen := min(width, max(12, min(48, width/2)))
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", ruleLen)))
-		used++
-	}
-	if height-used >= 6 {
-		lines = append(lines, "")
-		used++
-	}
-
-	bodyH := max(1, height-used)
-	if len(m.installedItems) == 0 {
-		lines = append(lines, m.theme.muted.Render(truncateWidth("No skills installed yet.", width)))
-		if bodyH >= 2 {
-			lines = append(lines, m.theme.accent.Render(truncateWidth("Press 1 to discover and install skills.", width)))
+	count := len(m.installedItems)
+	meta := ""
+	if count > 0 {
+		managed := 0
+		for _, item := range m.installedItems {
+			if item.Managed {
+				managed++
+			}
 		}
+		meta = fmt.Sprintf("%d %s, %d managed by Skillparcel", count, pluralize(count, "skill", "skills"), managed)
+	}
+	lines := []string{m.heading("Installed", meta, width)}
+	if height >= 7 {
+		lines = append(lines, "")
+	}
+
+	bodyH := max(1, height-len(lines))
+	if count == 0 {
+		lines = append(lines,
+			m.theme.body.Render(truncateWidth("No skills yet.", width)),
+			m.theme.accent.Render(truncateWidth("Press 1 to discover and install skills.", width)))
 		return fitLines(lines, height)
 	}
 
 	var body string
-	if m.width >= 80 && width >= 62 {
-		body = m.renderInstalledSplit(width, bodyH)
+	if m.width >= 84 && width >= 62 {
+		leftW := min(m.installedRowNaturalWidth(), (width-paneGap)*48/100)
+		body = m.joinPanes(m.renderInstalledList(leftW, bodyH), m.renderInstalledInspector(width-paneGap-leftW, bodyH), leftW, bodyH)
 	} else {
 		body = m.renderInstalledStacked(width, bodyH)
 	}
 	lines = append(lines, strings.Split(body, "\n")...)
 	return fitLines(lines, height)
-}
-
-func (m Model) renderInstalledSplit(width, height int) string {
-	gap := 2
-	leftW := max(26, (width-gap)*46/100)
-	rightW := max(24, width-gap-leftW)
-
-	left := m.renderInstalledList(leftW, height)
-	right := m.renderInstalledInspector(rightW, height)
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
 }
 
 func (m Model) renderInstalledStacked(width, height int) string {
@@ -1611,19 +1603,17 @@ func (m Model) renderInstalledStacked(width, height int) string {
 	}
 	detailH := 4
 	if height >= 13 {
-		detailH = 6
+		detailH = 7
 	} else if height >= 10 {
 		detailH = 5
 	}
-	listH := max(2, height-detailH-1)
-	if len(m.installedItems) < listH {
-		listH = max(1, len(m.installedItems))
-		detailH = max(1, height-listH-1)
-	}
-	list := m.renderInstalledList(width, listH)
-	rule := m.theme.rule.Render(strings.Repeat("─", width))
+	listH := min(len(m.installedItems), max(2, height-detailH-1))
+	detailH = max(1, height-listH-1)
 	detail := m.renderInstalledDetailCompact(width, detailH)
-	return lipgloss.JoinVertical(lipgloss.Left, list, rule, detail)
+	if detailH >= 12 {
+		detail = m.renderInstalledInspector(width, detailH)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, m.renderInstalledList(width, listH), m.hairline(width), detail)
 }
 
 func (m Model) renderInstalledList(width, height int) string {
@@ -1638,288 +1628,224 @@ func (m Model) renderInstalledList(width, height int) string {
 	return fitLines(rows, height)
 }
 
-func (m Model) renderInstalledRow(idx, width int) string {
-	item := m.installedItems[idx]
-	focused := idx == m.installedCursor
+const installedKindW = 8 // "personal"
 
-	pointer := "  "
-	if focused {
-		pointer = "▸ "
-	}
-
-	badgePlain := "personal"
-	badgeStyle := m.theme.muted
-	if item.Managed {
-		badgePlain = "managed"
-		badgeStyle = m.theme.statusCustom
-	}
-
-	healthPlain := item.Health
-	healthStyle := m.installedHealthStyle(item)
-	if item.Managed && m.updateAvailable[strings.ToLower(item.Name)] {
-		healthPlain = "↑ update"
-		healthStyle = m.theme.statusWarn
-	}
-
-	showHealth := healthPlain != "" && width >= 28 && !(healthPlain == "personal" && badgePlain == "personal")
-	showBadge := width >= 36
-	if showBadge && width-lipgloss.Width(pointer)-lipgloss.Width(badgePlain)-lipgloss.Width(healthPlain)-4 < 8 {
-		showBadge = false
-	}
-
-	rightPartsW := 0
-	if showBadge {
-		rightPartsW += lipgloss.Width(badgePlain) + 2
-	}
-	if showHealth {
-		rightPartsW += lipgloss.Width(healthPlain) + 2
-	}
-	maxNameW := max(1, width-lipgloss.Width(pointer)-rightPartsW)
-	namePlain := truncateWidth(item.Name, maxNameW)
-
-	used := lipgloss.Width(pointer) + lipgloss.Width(namePlain)
-	if showBadge {
-		used += lipgloss.Width(badgePlain)
-	}
-	if showHealth {
-		used += lipgloss.Width(healthPlain)
-		if showBadge {
-			used += 2
+// installedHealth is the short per-agent result shown at the end of a row.
+func (m Model) installedHealth(item installedSkillItem) (string, lipgloss.Style) {
+	switch {
+	case !item.Managed:
+		return "", m.theme.muted
+	case m.updateAvailable[strings.ToLower(item.Name)]:
+		return "↑ update", m.theme.statusWarn
+	case item.Health == "unassigned":
+		return "no agents", m.theme.muted
+	case strings.Contains(item.Health, "/"):
+		_, total, _ := strings.Cut(item.Health, "/")
+		if total == "1" {
+			return item.Health + " agent", m.theme.statusInstalled
 		}
+		return item.Health + " agents", m.theme.statusInstalled
+	default:
+		return item.Health, m.theme.statusWarn
 	}
-	gap := max(1, width-used)
-	if !showBadge && !showHealth {
-		gap = 0
-	}
-
-	var b strings.Builder
-	if focused {
-		b.WriteString(m.theme.accent.Render(pointer))
-		b.WriteString(m.theme.bodyBold.Render(namePlain))
-		if gap > 0 {
-			b.WriteString(m.theme.rowActive.Render(strings.Repeat(" ", gap)))
-		}
-		if showBadge {
-			b.WriteString(badgeStyle.Render(badgePlain))
-		}
-		if showHealth {
-			if showBadge {
-				b.WriteString(m.theme.rowActive.Render("  "))
-			}
-			b.WriteString(healthStyle.Render(healthPlain))
-		}
-		return truncateStyledLine(m.theme.rowActive.Width(width).Render(b.String()), width)
-	}
-
-	b.WriteString(pointer)
-	b.WriteString(m.theme.body.Render(namePlain))
-	if gap > 0 {
-		b.WriteString(strings.Repeat(" ", gap))
-	}
-	if showBadge {
-		b.WriteString(badgeStyle.Render(badgePlain))
-	}
-	if showHealth {
-		if showBadge {
-			b.WriteString("  ")
-		}
-		b.WriteString(healthStyle.Render(healthPlain))
-	}
-	return truncateStyledLine(b.String(), width)
 }
 
-func (m Model) installedHealthStyle(item installedSkillItem) lipgloss.Style {
-	if !item.Managed {
-		return m.theme.muted
+func (m Model) installedHealthWidth() int {
+	w := 0
+	for _, item := range m.installedItems {
+		health, _ := m.installedHealth(item)
+		w = max(w, lipgloss.Width(health))
 	}
-	switch {
-	case strings.Contains(item.Health, "missing"), strings.Contains(item.Health, "error"):
-		return m.theme.statusWarn
-	case strings.Contains(item.Health, "edited"), strings.Contains(item.Health, "link"):
-		return m.theme.statusDetected
-	case item.Health == "unassigned":
-		return m.theme.muted
-	default:
-		return m.theme.statusInstalled
+	return min(w, 24)
+}
+
+func (m Model) installedRowNaturalWidth() int {
+	nameW := 0
+	for _, item := range m.installedItems {
+		nameW = max(nameW, lipgloss.Width(item.Name))
 	}
+	return max(36, 2+nameW+3+installedKindW+3+m.installedHealthWidth())
+}
+
+func (m Model) renderInstalledRow(idx, width int) string {
+	item := m.installedItems[idx]
+	r := m.theme.newRow(width, idx == m.installedCursor)
+
+	healthW := m.installedHealthWidth()
+	showHealth := healthW > 0 && width >= 2+10+2+healthW
+	nameW := width - 2
+	if showHealth {
+		nameW -= 2 + healthW
+	}
+	showKind := nameW-2-installedKindW >= 14
+	if showKind {
+		nameW -= 2 + installedKindW
+	}
+
+	r.name(item.Name, max(1, nameW))
+	if showKind {
+		kind, style := "personal", r.quiet()
+		if item.Managed {
+			kind, style = "managed", m.theme.statusCustom
+		}
+		r.space(2)
+		r.cell(style, kind, installedKindW)
+	}
+	if showHealth {
+		health, style := m.installedHealth(item)
+		r.space(2)
+		r.cell(style, health, healthW)
+	}
+	return r.String()
 }
 
 func (m Model) renderInstalledInspector(width, height int) string {
-	if width < 14 || height < 5 || len(m.installedItems) == 0 {
-		return m.renderInstalledDetailCompact(width, height)
+	d := m.newDetail(width, height)
+	if len(m.installedItems) == 0 {
+		return d.String()
 	}
-	padX, padY := 2, 1
-	if width < 32 || height < 10 {
-		padX, padY = 1, 0
-	}
-	innerW := max(1, width-2-2*padX)
-	innerH := max(1, height-2-2*padY)
-
 	item := m.installedItems[m.installedCursor]
-	lines := make([]string, 0, innerH)
-
-	// Title + managed/personal badge.
-	badge := m.theme.badgeBuiltin.Render("personal")
+	d.add(m.theme.title.Render(truncateWidth(item.Name, d.w)))
 	if item.Managed {
-		badge = m.theme.badgeCustom.Render("managed")
-	}
-	titleSpace := max(1, innerW-lipgloss.Width(badge)-1)
-	nameStr := m.theme.title.Render(truncateWidth(item.Name, titleSpace))
-	gap := max(1, innerW-lipgloss.Width(nameStr)-lipgloss.Width(badge))
-	if lipgloss.Width(nameStr)+gap+lipgloss.Width(badge) <= innerW {
-		lines = append(lines, nameStr+strings.Repeat(" ", gap)+badge)
+		health, style := m.installedHealth(item)
+		d.add(m.theme.statusCustom.Render("managed") + "  " + style.Render(health))
 	} else {
-		lines = append(lines, nameStr)
-	}
-	lines = append(lines, m.theme.rule.Render(strings.Repeat("─", innerW)))
-
-	// Description.
-	if item.Description != "" && len(lines) < innerH {
-		wrapped := wrapWordsHard(item.Description, innerW)
-		maxDesc := min(len(wrapped), 3)
-		for i := 0; i < maxDesc && len(lines) < innerH; i++ {
-			line := wrapped[i]
-			if i == maxDesc-1 && len(wrapped) > maxDesc {
-				line = truncateWidth(line, max(1, innerW-1)) + "…"
-			}
-			lines = append(lines, m.theme.body.Render(truncateWidth(line, innerW)))
-		}
+		d.add(m.theme.muted.Render("personal, Skillparcel never changes it"))
 	}
 
-	// Source / revision or disk location.
-	if item.Source != "" && len(lines) < innerH {
-		if innerH >= 14 {
-			lines = append(lines, "")
+	if item.Description != "" {
+		if d.h >= roomyH {
+			d.add("")
 		}
-		label := "Location"
-		val := item.Source
+		wrapped := wrapWordsHard(item.Description, d.w)
+		limit := 3
+		if d.h >= 24 {
+			limit = 6
+		}
+		if len(wrapped) > limit {
+			wrapped = wrapped[:limit]
+			wrapped[limit-1] = truncateWidth(wrapped[limit-1], max(1, d.w-1)) + "…"
+		}
+		d.add(styledLines(m.theme.body, wrapped)...)
+	}
+
+	var deps []string
+	for _, dep := range item.Deps {
+		if dep.Present {
+			deps = append(deps, m.theme.statusInstalled.Render("✓ ")+m.theme.body.Render(dep.Name)+m.theme.muted.Render("  "+shortPath(m.home, dep.Path)))
+		} else {
+			deps = append(deps, m.theme.statusWarn.Render("✗ "+dep.Name+"  missing"))
+		}
+	}
+	agentLines := m.installedAgentLines(item, d.w)
+	if len(missingDepNames(item)) > 0 {
+		// A missing dependency needs an action, so it must not fall off a short screen.
+		d.section("Dependencies", append(deps, m.theme.accent.Render("Press i to install missing dependencies."))...)
+		d.section("Agents", agentLines...)
+	} else {
+		d.section("Agents", agentLines...)
+		d.section("Dependencies", deps...)
+	}
+
+	if item.Source != "" {
+		label, val := "Location", sanitizeOneLine(shortPath(m.home, item.Source))
 		if item.Managed {
 			label = "Source"
-			if item.Revision != "" {
-				val = item.Source + " (" + shortSHA(item.Revision) + ")"
-			}
 		}
-		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth(label, innerW)))
-		for _, w := range wrapWordsHard(sanitizeOneLine(val), innerW) {
-			if len(lines) >= innerH {
-				break
-			}
-			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
+		lines := styledLines(m.theme.body, wrapPath(val, d.w))
+		if item.Managed && item.Revision != "" {
+			lines = append(lines, m.theme.muted.Render("commit "+sanitizeOneLine(shortSHA(item.Revision))))
 		}
+		d.section(label, lines...)
 	}
 
-	// Per-agent status and exact paths.
-	if len(lines) < innerH {
-		if innerH >= 14 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Agents", innerW)))
-		for _, row := range item.AgentRows {
-			if len(lines) >= innerH {
-				break
-			}
-			sym, text, style := m.installedAgentDisplay(row)
-			var line string
-			switch row.Status {
-			case agentStatusPresent:
-				line = fmt.Sprintf("%s %s  %s", row.Agent.Name, sym, shortPath(m.home, row.Path))
-			case agentStatusNotSelected:
-				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
-			case agentStatusBlocked:
-				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
-				if row.Detail != "" {
-					line += " (" + row.Detail + ")"
-				}
-				if row.Path != "" {
-					line += "  " + shortPath(m.home, row.Path)
-				}
-			default:
-				line = fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
-				if row.Path != "" {
-					line += "  " + shortPath(m.home, row.Path)
-				}
-			}
-			if lipgloss.Width(line) <= innerW || row.Status == agentStatusNotSelected || row.Path == "" {
-				lines = append(lines, style.Render(truncateWidth(line, innerW)))
-				continue
-			}
-			head := fmt.Sprintf("%s %s %s", row.Agent.Name, sym, text)
-			if row.Status == agentStatusBlocked && row.Detail != "" {
-				head += " (" + row.Detail + ")"
-			}
-			lines = append(lines, style.Render(truncateWidth(head, innerW)))
-			if len(lines) < innerH {
-				lines = append(lines, m.theme.muted.Render(truncateWidth("  "+shortPath(m.home, row.Path), innerW)))
-			}
-		}
-	}
+	m.addReloadHints(d, item)
+	return d.String()
+}
 
-	// Dependencies status.
-	if len(item.Deps) > 0 && len(lines) < innerH {
-		if innerH >= 14 && len(lines)+2 < innerH {
-			lines = append(lines, "")
-		}
-		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Dependencies", innerW)))
-		for _, d := range item.Deps {
-			if len(lines) >= innerH {
-				break
-			}
-			if d.Present {
-				line := fmt.Sprintf("%s ✓  %s", d.Name, shortPath(m.home, d.Path))
-				lines = append(lines, m.theme.statusInstalled.Render(truncateWidth(line, innerW)))
-			} else {
-				line := fmt.Sprintf("%s ✗ missing", d.Name)
-				lines = append(lines, m.theme.statusWarn.Render(truncateWidth(line, innerW)))
-			}
-		}
-		if len(missingDepNames(item)) > 0 && len(lines) < innerH {
-			lines = append(lines, m.theme.muted.Render(truncateWidth("Press i to install missing dependencies.", innerW)))
-		}
-	}
-
-	// Reload hints for present selected agents (or all present agents if none selected).
-	var presentAgents []agents.Agent
+// installedAgentLines lists one agent per line. Long paths move to their own line.
+func (m Model) installedAgentLines(item installedSkillItem, width int) []string {
+	nameW, wide := 0, false
 	for _, row := range item.AgentRows {
-		if row.Selected && (row.Status == agentStatusPresent || row.Status == agentStatusModified) {
-			presentAgents = append(presentAgents, row.Agent)
+		nameW = max(nameW, lipgloss.Width(row.Agent.Name))
+	}
+	labels := make([]string, len(item.AgentRows))
+	paths := make([]string, len(item.AgentRows))
+	for i, row := range item.AgentRows {
+		_, label, _ := m.installedAgentDisplay(row)
+		if row.Status == agentStatusBlocked && row.Detail != "" {
+			label += " (" + sanitizeOneLine(row.Detail) + ")"
+		}
+		labels[i] = label
+		if row.Path != "" && row.Status != agentStatusNotSelected {
+			paths[i] = shortPath(m.home, row.Path)
+		}
+		w := 2 + nameW + 2 + lipgloss.Width(paths[i])
+		if label != "" {
+			w += lipgloss.Width(label) + 2
+		}
+		wide = wide || w > width
+	}
+	var out []string
+	for i, row := range item.AgentRows {
+		sym, _, style := m.installedAgentDisplay(row)
+		line := style.Render(sym+" ") + m.theme.body.Render(row.Agent.Name)
+		pad := strings.Repeat(" ", nameW-lipgloss.Width(row.Agent.Name)+2)
+		if labels[i] != "" {
+			line += pad + style.Render(labels[i])
+			pad = "  "
+		}
+		if paths[i] != "" && !wide {
+			line += pad + m.theme.muted.Render(paths[i])
+		}
+		out = append(out, line)
+		if paths[i] != "" && wide {
+			out = append(out, "  "+m.theme.muted.Render(truncateLeft(paths[i], width-2)))
 		}
 	}
-	if len(presentAgents) == 0 {
-		for _, row := range item.AgentRows {
-			if row.Status == agentStatusPresent || row.Status == agentStatusModified {
-				presentAgents = append(presentAgents, row.Agent)
-			}
-		}
-	}
-	if hints := collectReloadHints(presentAgents); hints != "" && len(lines) < innerH {
-		if innerH >= 14 && len(lines)+2 < innerH {
-			lines = append(lines, "")
-		}
-		lines = append(lines, m.theme.sectionLabel.Render(truncateWidth("Reload", innerW)))
-		for _, w := range wrapWordsHard(hints, innerW) {
-			if len(lines) >= innerH {
-				break
-			}
-			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
-		}
-	}
+	return out
+}
 
-	body := fitLines(lines, innerH)
-	return m.theme.inspector.
-		Padding(padY, padX).
-		Width(width).
-		Height(height).
-		Render(body)
+// addReloadHints lists only the hints that fit completely.
+func (m Model) addReloadHints(d *detailPane, item installedSkillItem) {
+	var selected, present []agents.Agent
+	for _, row := range item.AgentRows {
+		if row.Status == agentStatusPresent || row.Status == agentStatusModified {
+			present = append(present, row.Agent)
+			if row.Selected {
+				selected = append(selected, row.Agent)
+			}
+		}
+	}
+	if len(selected) == 0 {
+		selected = present
+	}
+	var lines []string
+	for _, a := range selected {
+		if a.Reload == "" {
+			continue
+		}
+		hint := a.Reload
+		if !strings.HasPrefix(hint, a.Name+" ") {
+			hint = a.Name + ": " + hint
+		}
+		wrapped := wrapWordsHard(hint, d.w)
+		if len(lines)+len(wrapped) > d.room()-2 {
+			break
+		}
+		lines = append(lines, styledLines(m.theme.muted, wrapped)...)
+	}
+	d.section("Reload", lines...)
 }
 
 func (m Model) installedAgentDisplay(row installedAgentRow) (symbol, label string, style lipgloss.Style) {
 	switch row.Status {
 	case agentStatusPresent:
-		return "✓", "installed", m.theme.statusInstalled
+		return "✓", "", m.theme.statusInstalled
 	case agentStatusMissing:
 		return "✗", "missing", m.theme.statusWarn
 	case agentStatusModified:
-		return "~", "modified", m.theme.statusDetected
+		return "~", "edited", m.theme.statusDetected
 	case agentStatusLink:
 		return "!", "link", m.theme.statusWarn
 	case agentStatusBlocked:
@@ -1930,45 +1856,39 @@ func (m Model) installedAgentDisplay(row installedAgentRow) (symbol, label strin
 }
 
 func (m Model) renderInstalledDetailCompact(width, height int) string {
-	if height <= 0 || len(m.installedItems) == 0 {
-		return fitLines([]string{m.theme.muted.Render(truncateWidth("No skill selected.", width))}, height)
+	d := m.newDetail(width, height)
+	if len(m.installedItems) == 0 {
+		return d.String()
 	}
 	item := m.installedItems[m.installedCursor]
-	lines := make([]string, 0, height)
-
-	kind := "personal"
-	kindStyle := m.theme.muted
-	if item.Managed {
-		kind = "managed"
-		kindStyle = m.theme.statusCustom
-	}
-	head := m.theme.bodyBold.Render(truncateWidth(item.Name, max(1, width-len(kind)-2))) + "  " + kindStyle.Render(kind)
-	lines = append(lines, truncateStyledLine(head, width))
-
+	d.add(m.theme.title.Render(truncateWidth(item.Name, d.w)))
 	if item.Description != "" && height >= 4 {
-		lines = append(lines, m.theme.body.Render(truncateWidth(item.Description, width)))
+		d.add(m.theme.body.Render(truncateWidth(item.Description, d.w)))
+	}
+	var deps string
+	if len(item.Deps) > 0 {
+		parts := make([]string, 0, len(item.Deps))
+		for _, dep := range item.Deps {
+			if dep.Present {
+				parts = append(parts, m.theme.statusInstalled.Render("✓ "+dep.Name))
+			} else {
+				parts = append(parts, m.theme.statusWarn.Render("✗ "+dep.Name))
+			}
+		}
+		deps = m.theme.muted.Render("Needs ") + strings.Join(parts, "  ")
 	}
 	for _, row := range item.AgentRows {
-		if len(lines) >= height {
-			break
-		}
-		if row.Status == agentStatusNotSelected {
+		if row.Status == agentStatusNotSelected || (deps != "" && d.room() <= 1) {
 			continue
 		}
-		sym, _, style := m.installedAgentDisplay(row)
-		text := fmt.Sprintf("%s %s %s", row.Agent.Name, sym, shortPath(m.home, row.Path))
-		lines = append(lines, style.Render(truncateWidth(text, width)))
-	}
-	if len(item.Deps) > 0 && len(lines) < height {
-		parts := make([]string, 0, len(item.Deps))
-		for _, d := range item.Deps {
-			sym := "✗"
-			if d.Present {
-				sym = "✓"
-			}
-			parts = append(parts, d.Name+" "+sym)
+		sym, label, style := m.installedAgentDisplay(row)
+		if label != "" {
+			label += "  "
 		}
-		lines = append(lines, m.theme.muted.Render(truncateWidth("Deps: "+strings.Join(parts, ", "), width)))
+		d.add(style.Render(sym+" ") + m.theme.body.Render(row.Agent.Name) + "  " + style.Render(label) + m.theme.muted.Render(shortPath(m.home, row.Path)))
 	}
-	return fitLines(lines, height)
+	if deps != "" {
+		d.add(deps)
+	}
+	return d.String()
 }

@@ -33,6 +33,9 @@ var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;:]*[A-Za-z]`)
 
 func stripStyles(s string) string { return ansiSeq.ReplaceAllString(s, "") }
 
+// squeeze removes styles and column padding, so a test can match row text.
+func squeeze(s string) string { return strings.Join(strings.Fields(stripStyles(s)), " ") }
+
 func newDepsTestModel(t *testing.T, prep func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)) Model {
 	t.Helper()
 	home, cfgPath, statePath, cacheDir, all, dets, lookPath := newInstallTestEnv(t, []string{"codex"})
@@ -99,8 +102,8 @@ func TestPreviewConflictDepStartsUnchecked(t *testing.T) {
 		{Item: DiscoverItem{Name: "conflict-dep"}, Skill: read(conflictDir), IsDep: true, RequiredBy: []string{"main-skill"}},
 	})
 	m.openInstallPreviewModal(entries)
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
-	for _, want := range []string{"[x] clean-dep", "[ ] conflict-dep", "! conflict — opt-in", "Dependencies (1 of 2 selected)"} {
+	view := stripStyles(m.renderModal(100, 40))
+	for _, want := range []string{"[x] clean-dep", "[ ] conflict-dep", "! Conflict, off by default", "Dependencies (1 of 2 selected)"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
 		}
@@ -154,7 +157,7 @@ func TestInstalledInstallMissingDepsFromGitHub(t *testing.T) {
 	if m.modal.kind != modalInstallPreview {
 		t.Fatalf("expected install preview, got kind=%d status=%q", m.modal.kind, m.status)
 	}
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	for _, want := range []string{"Install 1 dependency?", "[x] babysit-pr", "needed by full-stop", "~/.agents/skills/babysit-pr"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
@@ -212,7 +215,7 @@ func TestInstalledInstallMissingDepsFromLocalParent(t *testing.T) {
 	if m.modal.kind != modalInstallPreview {
 		t.Fatalf("expected install preview, got kind=%d status=%q", m.modal.kind, m.status)
 	}
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	for _, want := range []string{"[x] helper-skill", "[x] deep-skill", "needed by helper-skill"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
@@ -276,7 +279,7 @@ func TestInstalledInstallMissingDepsPartialRepoMatch(t *testing.T) {
 	if m.modal.kind != modalInstallPreview {
 		t.Fatalf("expected preview, got kind=%d tab=%d status=%q", m.modal.kind, m.tab, m.status)
 	}
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	for _, want := range []string{"[x] helper", "! Not found in the source repo: ext-tool."} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
@@ -341,7 +344,7 @@ func TestInstalledInstallMissingDepsLocalPartial(t *testing.T) {
 	if !strings.Contains(m.status, "gone-skill") {
 		t.Errorf("status should name the unfound dep: %q", m.status)
 	}
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	if !strings.Contains(view, "[x] helper-skill") || strings.Contains(view, "unrelated") {
 		t.Errorf("preview should list only the missing dep:\n%s", view)
 	}
@@ -365,7 +368,7 @@ func TestPreviewUnchecksOrphanAndShowsAllPaths(t *testing.T) {
 		{Item: DiscoverItem{Name: "deep"}, Skill: readDepSkill(t, deepDir), IsDep: true, RequiredBy: []string{"risky"}},
 	})
 	m.openInstallPreviewModal(entries)
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	for _, want := range []string{"[ ] risky", "[ ] deep", "Folders", "~/.agents/skills/<skill>"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
@@ -433,7 +436,7 @@ func TestInstalledInstallMissingDepsFetchesAllInOneCall(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("expected one fetch for all names, got %d", calls)
 	}
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	for _, want := range []string{"[x] helper", "[x] tool", "Dependencies (2 of 2 selected)"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
@@ -478,14 +481,14 @@ func TestPreviewSpaceUnchecksHelpersOfUncheckedDep(t *testing.T) {
 	m.tab = TabInstalled
 
 	m, _ = pressKey(t, m, ' ')
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	if !strings.Contains(view, "[ ] helper") || !strings.Contains(view, "[ ] deep") {
 		t.Fatalf("unchecking helper should uncheck deep:\n%s", view)
 	}
 	// A user can still check a helper on its own.
 	m.modal.depCursor = 1
 	m, _ = pressKey(t, m, ' ')
-	view = stripStyles(m.renderInstallPreviewModal(100, 40))
+	view = stripStyles(m.renderModal(100, 40))
 	if !strings.Contains(view, "[x] deep") {
 		t.Errorf("Space should check deep on its own:\n%s", view)
 	}
@@ -505,11 +508,11 @@ func TestPreviewSelectAllSkipsFullyBlockedDep(t *testing.T) {
 
 	// clean-dep is the only dep that can install, so a clears it, then selects it again.
 	m, _ = pressKey(t, m, 'a')
-	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 2 selected)") {
+	if view := stripStyles(m.renderModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 2 selected)") {
 		t.Fatalf("a should clear all:\n%s", view)
 	}
 	m, _ = pressKey(t, m, 'a')
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	if !strings.Contains(view, "[x] clean-dep") || !strings.Contains(view, "[ ] conflict-dep") {
 		t.Errorf("a should skip a dep blocked for every agent:\n%s", view)
 	}
@@ -522,7 +525,7 @@ func TestDepOnlyPreviewShowsDependencyLimit(t *testing.T) {
 		{Item: DiscoverItem{Name: "helper"}, Skill: readDepSkill(t, helperDir), IsDep: true, RequiredBy: []string{"main"}, DepCapped: true},
 	}, nil, nil, "Not found")
 	m = next.(Model)
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	if !strings.Contains(view, "Dependency limit") {
 		t.Errorf("dep-only preview should show the limit note:\n%s", view)
 	}
@@ -560,7 +563,7 @@ func TestInstalledInstallMissingDepsLocalBadSibling(t *testing.T) {
 	if m.modal.kind != modalInstallPreview {
 		t.Fatalf("expected preview, got kind=%d status=%q", m.modal.kind, m.status)
 	}
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	if !strings.Contains(view, "[x] helper") || !strings.Contains(view, "! Invalid SKILL.md: bad.") {
 		t.Errorf("preview missing helper or invalid note:\n%s", view)
 	}
@@ -639,7 +642,7 @@ func TestPreviewBlockedDepAndItsHelper(t *testing.T) {
 	m.openInstallPreviewModal(entries)
 
 	m, _ = pressKey(t, m, 'a')
-	view := stripStyles(m.renderInstallPreviewModal(100, 40))
+	view := stripStyles(m.renderModal(100, 40))
 	if !strings.Contains(view, "[ ] conflict-dep") || !strings.Contains(view, "[ ] child") {
 		t.Errorf("a must not select a helper of a blocked dep:\n%s", view)
 	}
@@ -648,7 +651,7 @@ func TestPreviewBlockedDepAndItsHelper(t *testing.T) {
 	if m.modal.installEntries[0].Selected || !strings.Contains(m.status, "cannot install") {
 		t.Errorf("Space on a blocked dep: selected=%v status=%q", m.modal.installEntries[0].Selected, m.status)
 	}
-	if title := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(title, "Choose dependencies to install") {
+	if title := stripStyles(m.renderModal(100, 40)); !strings.Contains(title, "Choose dependencies to install") {
 		t.Errorf("title with nothing selected:\n%s", title)
 	}
 }
@@ -668,15 +671,15 @@ func TestPreviewSelectAllClearsWithBlockedHelper(t *testing.T) {
 	m.openInstallPreviewModal(entries)
 
 	m, _ = pressKey(t, m, 'a')
-	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 3 selected)") {
+	if view := stripStyles(m.renderModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 3 selected)") {
 		t.Fatalf("first a should clear x-clean (nothing else can install):\n%s", view)
 	}
 	m, _ = pressKey(t, m, 'a')
-	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (1 of 3 selected)") || !strings.Contains(view, "[x] x-clean") {
+	if view := stripStyles(m.renderModal(100, 40)); !strings.Contains(view, "Dependencies (1 of 3 selected)") || !strings.Contains(view, "[x] x-clean") {
 		t.Fatalf("second a should select x-clean only:\n%s", view)
 	}
 	m, _ = pressKey(t, m, 'a')
-	if view := stripStyles(m.renderInstallPreviewModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 3 selected)") {
+	if view := stripStyles(m.renderModal(100, 40)); !strings.Contains(view, "Dependencies (0 of 3 selected)") {
 		t.Errorf("third a should clear again:\n%s", view)
 	}
 }

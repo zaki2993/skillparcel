@@ -753,13 +753,13 @@ func (m Model) layoutViewerBody(width, height int) (header []string, bodyLines [
 
 	titleParts := []string{safeName}
 	if len(m.viewer.skills) > 1 {
-		titleParts = append(titleParts, fmt.Sprintf("skill %d/%d", m.viewer.skillIdx+1, len(m.viewer.skills)))
+		titleParts = append(titleParts, fmt.Sprintf("skill %d of %d", m.viewer.skillIdx+1, len(m.viewer.skills)))
 	}
 	titleText := strings.Join(titleParts, " · ")
 	leftTitle := m.theme.title.Render(titleText)
 	var rightInfo string
 	if len(vs.Files) > 0 {
-		rightInfo = fmt.Sprintf("[%d/%d]", vs.FileIdx+1, len(vs.Files))
+		rightInfo = fmt.Sprintf("file %d of %d", vs.FileIdx+1, len(vs.Files))
 	}
 	if rightInfo != "" && lipgloss.Width(leftTitle)+2+lipgloss.Width(rightInfo) <= width {
 		gap := width - lipgloss.Width(leftTitle) - lipgloss.Width(rightInfo)
@@ -782,7 +782,7 @@ func (m Model) layoutViewerBody(width, height int) (header []string, bodyLines [
 		header = append(header, m.renderViewerFileBar(*vs, width))
 	}
 	if height >= 5 {
-		header = append(header, m.theme.rule.Render(strings.Repeat("─", width)))
+		header = append(header, m.hairline(width))
 	}
 
 	var vf *viewerFile
@@ -1016,28 +1016,31 @@ func (m Model) renderViewerCodeLines(vf viewerFile, width int) []string {
 	return out
 }
 
+// softWrapWidth splits a line after a space when it can. It keeps every character.
 func softWrapWidth(s string, maxW int) []string {
-	if maxW <= 0 || s == "" {
-		return []string{s}
-	}
-	if lipgloss.Width(s) <= maxW {
+	if maxW <= 0 || s == "" || lipgloss.Width(s) <= maxW {
 		return []string{s}
 	}
 	var out []string
-	var b strings.Builder
-	w := 0
-	for _, r := range s {
-		rw := lipgloss.Width(string(r))
-		if w > 0 && w+rw > maxW {
-			out = append(out, b.String())
-			b.Reset()
-			w = 0
+	runes := []rune(s)
+	for len(runes) > 0 {
+		w, end, space := 0, 0, 0
+		for end < len(runes) {
+			rw := lipgloss.Width(string(runes[end]))
+			if end > 0 && w+rw > maxW {
+				break
+			}
+			w += rw
+			end++
+			if runes[end-1] == ' ' && w > maxW/3 {
+				space = end
+			}
 		}
-		b.WriteRune(r)
-		w += rw
-	}
-	if b.Len() > 0 {
-		out = append(out, b.String())
+		if end < len(runes) && space > 0 {
+			end = space
+		}
+		out = append(out, string(runes[:end]))
+		runes = runes[end:]
 	}
 	return out
 }

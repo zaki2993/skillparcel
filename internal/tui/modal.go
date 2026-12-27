@@ -92,13 +92,13 @@ func (m *Model) openAddCustomModal() tea.Cmd {
 	name.Placeholder = "e.g. Cursor"
 	name.CharLimit = 64
 	name.Prompt = ""
-	name.SetStyles(textinput.DefaultStyles(m.theme.isDark))
+	name.SetStyles(inputStyles(m.theme))
 
 	folder := textinput.New()
 	folder.Placeholder = "e.g. ~/.cursor/skills"
 	folder.CharLimit = 256
 	folder.Prompt = ""
-	folder.SetStyles(textinput.DefaultStyles(m.theme.isDark))
+	folder.SetStyles(inputStyles(m.theme))
 
 	cmd := name.Focus()
 	folder.Blur()
@@ -225,7 +225,7 @@ func (m *Model) refreshModalTheme() {
 	if m.modal.kind != modalAddCustom {
 		return
 	}
-	styles := textinput.DefaultStyles(m.theme.isDark)
+	styles := inputStyles(m.theme)
 	m.modal.nameInput.SetStyles(styles)
 	m.modal.folderInput.SetStyles(styles)
 }
@@ -388,29 +388,18 @@ func (m *Model) keepInstallDepVisible() {
 	}
 	targetIdx := deps[m.modal.depCursor]
 	contentW, contentH := m.panelContentSize()
-	lay := computeChoiceModalLayout(contentW, contentH, 84)
+	d := m.choiceDialog()
+	lay := d.layout(contentW, contentH)
 	_, depLines := m.installPreviewLinesWithOffsets(lay.innerW)
 	lineIdx, ok := depLines[targetIdx]
 	if !ok {
 		return
 	}
-	headerLines := 1
-	if lay.innerH >= 6 {
-		headerLines++
+	winH := lay.contentH
+	if winH >= 3 {
+		winH-- // the scroll position line
 	}
-	if lay.innerH >= 9 {
-		headerLines++
-	}
-	btnLines := m.choiceButtonLines(lay.innerW, "Install", "Cancel", m.modal.installChoice)
-	reserveBottom := len(btnLines)
-	if lay.innerH >= 7 && headerLines+1+reserveBottom < lay.innerH {
-		reserveBottom++
-	}
-	avail := max(1, lay.innerH-headerLines-reserveBottom)
-	winH := avail
-	if avail >= 3 {
-		winH = max(1, avail-1)
-	}
+	winH = max(1, winH)
 	if lineIdx < m.modal.previewScroll {
 		m.modal.previewScroll = lineIdx
 	} else if lineIdx >= m.modal.previewScroll+winH {
@@ -732,455 +721,298 @@ func (m Model) updateUpdatePreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// dialog describes a centered box: a title, text, and up to two buttons.
+type dialog struct {
+	maxW    int
+	title   string
+	content func(innerW int) []string
+	buttons []string
+	short   []string // shorter button labels for narrow boxes
+	choice  int
+	scroll  int
+}
+
+type dialogLayout struct {
+	boxW, padX, padY int
+	border           bool
+	innerW, innerH   int
+	contentH         int
+	titleGap         bool
+	buttonGap        bool
+	labels           []string
+	buttonRows       int
+}
+
+func (d dialog) layout(width, height int) dialogLayout {
+	l := dialogLayout{boxW: min(width, d.maxW), padX: 2, padY: 1}
+	if l.boxW < 24 {
+		l.boxW = width
+	}
+	if l.boxW < 40 || height < 12 {
+		l.padX, l.padY = 1, 0
+	}
+	l.border = l.boxW >= 10 && height >= 6
+	borderW := 0
+	if l.border {
+		borderW = 2
+	}
+	l.innerW = max(1, l.boxW-borderW-2*l.padX)
+	l.innerH = max(1, height-borderW-2*l.padY)
+
+	l.labels = d.buttons
+	if len(d.short) > 0 && buttonsWidth(l.labels) > l.innerW {
+		l.labels = d.short
+	}
+	if len(l.labels) > 0 {
+		l.buttonRows = 1
+		if buttonsWidth(l.labels) > l.innerW {
+			l.buttonRows = len(l.labels)
+		}
+	}
+
+	rest := l.innerH - 1 - l.buttonRows
+	if rest >= 4 {
+		l.titleGap = true
+		rest--
+	}
+	if rest >= 4 && l.buttonRows > 0 {
+		l.buttonGap = true
+		rest--
+	}
+	l.contentH = max(0, rest)
+	return l
+}
+
+func buttonsWidth(labels []string) int {
+	w := 2 * (len(labels) - 1)
+	for _, label := range labels {
+		w += lipgloss.Width(label) + 4
+	}
+	return w
+}
+
+func (l dialogLayout) maxScroll(contentLen int) int {
+	if l.contentH <= 0 || contentLen <= l.contentH {
+		return 0
+	}
+	winH := l.contentH
+	if winH >= 3 {
+		winH--
+	}
+	return contentLen - winH
+}
+
+func (m Model) buttonLines(l dialogLayout, choice int) []string {
+	out := make([]string, len(l.labels))
+	for i, label := range l.labels {
+		style := m.theme.btnInactive
+		if i == choice {
+			style = m.theme.btnActive
+		}
+		if l.innerW < lipgloss.Width(label)+4 {
+			style = style.Padding(0)
+		}
+		out[i] = style.Render(truncateWidth(label, l.innerW))
+	}
+	if l.buttonRows == 1 {
+		return []string{strings.Join(out, "  ")}
+	}
+	return out
+}
+
+func (m Model) renderDialog(width, height int, d dialog) string {
+	l := d.layout(width, height)
+	lines := []string{m.theme.title.Render(truncateWidth(d.title, l.innerW))}
+	if l.titleGap {
+		lines = append(lines, "")
+	}
+	content := d.content(l.innerW)
+	if len(content) <= l.contentH {
+		lines = append(lines, content...)
+	} else if l.contentH > 0 {
+		maxScroll := l.maxScroll(len(content))
+		scroll := min(maxScroll, max(0, d.scroll))
+		end := len(content) - (maxScroll - scroll)
+		lines = append(lines, content[scroll:end]...)
+		if l.contentH >= 3 {
+			pos := fmt.Sprintf("lines %d–%d of %d, ↑↓ to scroll", scroll+1, end, len(content))
+			lines = append(lines, m.theme.muted.Render(truncateWidth(pos, l.innerW)))
+		}
+	}
+	if l.buttonRows > 0 {
+		if l.buttonGap {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.buttonLines(l, d.choice)...)
+	}
+
+	box := fitLines(lines, min(len(lines), l.innerH))
+	if l.border {
+		box = m.theme.modalBox.Padding(l.padY, l.padX).Width(l.boxW).Render(box)
+	}
+	return m.placeOverTab(box, width, height)
+}
+
+// placeOverTab centers the box over a dimmed copy of the tab below it.
+func (m Model) placeOverTab(box string, width, height int) string {
+	if width < 70 || height < 14 {
+		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+	}
+	below := m
+	below.modal = modalState{}
+	below.theme = backdropTheme(m.theme.isDark)
+	below.refreshSearchTheme()
+	x := max(0, (width-lipgloss.Width(box))/2)
+	y := max(0, (height-lipgloss.Height(box))/2)
+	return lipgloss.NewCompositor(
+		lipgloss.NewLayer(below.renderTab(width, height)),
+		lipgloss.NewLayer(box).X(x).Y(y).Z(1),
+	).Render()
+}
+
 func (m Model) renderModal(width, height int) string {
 	switch m.modal.kind {
 	case modalAddCustom:
-		return m.renderAddCustomModal(width, height)
+		return m.renderDialog(width, height, m.customAgentDialog(height))
 	case modalDeleteCustom:
-		return m.renderDeleteCustomModal(width, height)
+		return m.renderDialog(width, height, m.deleteCustomDialog())
 	case modalSyncSkills:
-		return m.renderSyncModal(width, height)
+		return m.renderDialog(width, height, m.syncDialog())
 	case modalInstallLoading:
-		return m.renderInstallLoadingModal(width, height)
-	case modalInstallPreview:
-		return m.renderInstallPreviewModal(width, height)
-	case modalShareConfirm:
-		return m.renderShareConfirmModal(width, height)
-	case modalRepairConfirm:
-		return m.renderRepairConfirmModal(width, height)
-	case modalRemoveConfirm:
-		return m.renderRemoveConfirmModal(width, height)
+		count := len(m.modal.loadingNames)
+		return m.renderDialog(width, height, m.loadingDialog("Preparing install…",
+			fmt.Sprintf("Downloading and checking %d %s.", count, pluralize(count, "skill", "skills")),
+			strings.Join(m.modal.loadingNames, ", ")))
 	case modalUpdateLoading:
-		return m.renderUpdateLoadingModal(width, height)
-	case modalUpdatePreview:
-		return m.renderUpdatePreviewModal(width, height)
-	default:
+		return m.renderDialog(width, height, m.loadingDialog("Checking for updates…",
+			fmt.Sprintf("Comparing %s with its source.", sanitizeOneLine(m.modal.updateLoadingName)), ""))
+	case modalNone:
 		return ""
+	default:
+		return m.renderDialog(width, height, m.choiceDialog())
 	}
 }
 
-func (m Model) renderAddCustomModal(width, height int) string {
-	boxW := min(width, 58)
-	if boxW < 24 {
-		boxW = width
-	}
-	padX, padY := 2, 1
-	if boxW < 36 || height < 10 {
-		padX, padY = 1, 0
-	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
-
-	nameInput := m.modal.nameInput
-	folderInput := m.modal.folderInput
-	inputW := max(1, innerW-1)
-	fitTextInput(&nameInput, inputW)
-	fitTextInput(&folderInput, inputW)
-
-	modalTitle := "Add custom agent"
-	modalHint := "Press Enter to add or Esc to cancel."
+func (m Model) customAgentDialog(height int) dialog {
+	title := "Add custom agent"
+	note := "Skills you install will also go to this folder."
 	if m.modal.editAgentID != "" {
-		modalTitle = "Edit custom agent"
-		modalHint = "Enter updates (folder changes never move files). Esc cancels."
+		title = "Edit custom agent"
+		note = "A new folder does not move files that are already installed."
 	}
-	lines := make([]string, 0, innerH)
-	lines = append(lines, m.theme.title.Render(truncateWidth(modalTitle, innerW)))
-	if innerH >= 8 {
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
-	}
-	if innerH >= 10 {
-		lines = append(lines, "")
-	}
-
-	nameLabel := "Name"
-	folderLabel := "Skills folder"
-	if m.modal.focusField == 0 {
-		nameLabel = "▸ Name"
-	} else {
-		folderLabel = "▸ Skills folder"
-	}
-	lines = append(lines, m.theme.inputLabel.Render(truncateWidth(nameLabel, innerW)))
-	lines = append(lines, truncateStyledLine(nameInput.View(), innerW))
-	if innerH >= 7 {
-		lines = append(lines, "")
-	}
-	lines = append(lines, m.theme.inputLabel.Render(truncateWidth(folderLabel, innerW)))
-	lines = append(lines, truncateStyledLine(folderInput.View(), innerW))
-
-	if m.modal.errMsg != "" {
-		if innerH >= 9 {
+	return dialog{maxW: 62, title: title, content: func(innerW int) []string {
+		field := func(label string, in textinput.Model, focused bool) []string {
+			bar, labelStyle := "  ", m.theme.body
+			if focused {
+				bar, labelStyle = m.theme.accent.Render("▌ "), m.theme.bodyBold
+			}
+			fitTextInput(&in, max(1, innerW-3))
+			return []string{
+				truncateStyledLine(bar+labelStyle.Render(label), innerW),
+				truncateStyledLine(bar+in.View(), innerW),
+			}
+		}
+		lines := field("Name", m.modal.nameInput, m.modal.focusField == 0)
+		if height >= 12 {
 			lines = append(lines, "")
 		}
-		for _, wrapped := range wrapWords(m.modal.errMsg, innerW) {
-			lines = append(lines, m.theme.statusErr.Render(truncateWidth(wrapped, innerW)))
+		lines = append(lines, field("Skills folder", m.modal.folderInput, m.modal.focusField == 1)...)
+		if height >= 14 {
+			lines = append(lines, "")
 		}
-	} else if innerH >= 11 {
-		lines = append(lines, "")
-		for _, wrapped := range wrapWords(modalHint, innerW) {
-			if len(lines) >= innerH {
-				break
+		if m.modal.errMsg != "" {
+			// The error stays first in view when the box is too small for everything.
+			errLines := styledLines(m.theme.statusErr, wrapWords(m.modal.errMsg, innerW))
+			if height < 12 {
+				return append(errLines, lines...)
 			}
-			lines = append(lines, m.theme.muted.Render(truncateWidth(wrapped, innerW)))
+			return append(lines, errLines...)
 		}
-	}
-
-	body := fitLines(lines, min(len(lines), innerH))
-	if !hasBorder {
-		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
-	}
-	box := m.theme.modalBox.
-		Padding(padY, padX).
-		Width(boxW).
-		Render(body)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+		if height >= 14 {
+			lines = append(lines, styledLines(m.theme.muted, wrapWords(note, innerW))...)
+		}
+		return lines
+	}}
 }
 
-func (m Model) renderDeleteCustomModal(width, height int) string {
-	boxW := min(width, 60)
-	if boxW < 24 {
-		boxW = width
-	}
-	padX, padY := 2, 1
-	if boxW < 36 || height < 10 {
-		padX, padY = 1, 0
-	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
-
-	delLabel := "Delete agent"
-	cancelLabel := "Cancel"
-	if innerW < 32 {
-		delLabel = "Delete"
-	}
-	delStyle, cancelStyle := m.theme.btnInactive, m.theme.btnInactive
-	if m.modal.deleteChoice == 0 {
-		delStyle = m.theme.btnActive
-	} else {
-		cancelStyle = m.theme.btnActive
-	}
-	buttonsRow := delStyle.Render(delLabel) + "  " + cancelStyle.Render(cancelLabel)
-	var btnLines []string
-	if lipgloss.Width(buttonsRow) <= innerW {
-		btnLines = []string{buttonsRow}
-	} else {
-		btnLines = []string{
-			delStyle.Render(truncateWidth(delLabel, max(1, innerW-2))),
-			cancelStyle.Render(truncateWidth(cancelLabel, max(1, innerW-2))),
-		}
-	}
-
-	lines := make([]string, 0, innerH)
-	lines = append(lines, m.theme.title.Render(truncateWidth("Delete custom agent?", innerW)))
-	if innerH >= 6 {
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
-	}
-	if innerH >= 8 {
-		lines = append(lines, "")
-	}
-
-	reserveBottom := len(btnLines)
-	if innerH >= 7 && len(lines)+1+reserveBottom < innerH {
-		reserveBottom++
-	}
-	prompt := fmt.Sprintf("Remove %q from your agents list? Skill files on disk stay untouched.", m.modal.deleteAgentName)
-	maxPromptLines := max(0, innerH-len(lines)-reserveBottom)
-	for _, wrapped := range wrapWords(prompt, innerW) {
-		if maxPromptLines <= 0 {
-			break
-		}
-		lines = append(lines, m.theme.body.Render(truncateWidth(wrapped, innerW)))
-		maxPromptLines--
-	}
-	if m.modal.deleteAgentFolder != "" && maxPromptLines > 0 {
-		for _, wrapped := range wrapWordsHard("Folder: "+m.modal.deleteAgentFolder, innerW) {
-			if maxPromptLines <= 0 {
-				break
+func (m Model) deleteCustomDialog() dialog {
+	return dialog{
+		maxW: 62, title: fmt.Sprintf("Delete %s?", m.modal.deleteAgentName),
+		buttons: []string{"Delete agent", "Cancel"}, short: []string{"Delete", "Cancel"},
+		choice: m.modal.deleteChoice,
+		content: func(innerW int) []string {
+			lines := styledLines(m.theme.body, wrapWords("This removes the agent from your list. Skill files stay on disk.", innerW))
+			if m.modal.deleteAgentFolder != "" {
+				lines = append(lines, styledLines(m.theme.muted, wrapPath(m.modal.deleteAgentFolder, innerW))...)
 			}
-			lines = append(lines, m.theme.muted.Render(wrapped))
-			maxPromptLines--
-		}
+			return lines
+		},
 	}
-	if innerH >= 7 && len(lines)+len(btnLines) < innerH {
-		lines = append(lines, "")
-	}
-	lines = append(lines, btnLines...)
-
-	body := fitLines(lines, min(len(lines), innerH))
-	if !hasBorder {
-		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
-	}
-	box := m.theme.modalBox.
-		Padding(padY, padX).
-		Width(boxW).
-		Render(body)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
-func (m Model) renderSyncModal(width, height int) string {
-	boxW := min(width, 60)
-	if boxW < 24 {
-		boxW = width
-	}
-	padX, padY := 2, 1
-	if boxW < 36 || height < 10 {
-		padX, padY = 1, 0
-	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
-
-	names := strings.Join(m.modal.syncNames, ", ")
+func (m Model) syncDialog() dialog {
 	count := len(m.state.Skills)
-	pronoun := "it"
-	if len(m.modal.syncIDs) > 1 {
-		pronoun = "them"
+	prompt := fmt.Sprintf("You already have %d installed %s. Include %s for %s too?",
+		count, pluralize(count, "skill", "skills"), pluralize(count, "it", "them"), strings.Join(m.modal.syncNames, ", "))
+	return dialog{
+		maxW: 62, title: "Sync existing skills?",
+		buttons: []string{"Yes, include existing", "No, future only"}, short: []string{"Yes", "No"},
+		choice: m.modal.syncChoice,
+		content: func(innerW int) []string {
+			return styledLines(m.theme.body, wrapWords(prompt, innerW))
+		},
 	}
-	prompt := fmt.Sprintf(
-		"Add %s to %d existing saved %s so Sync/Repair includes %s?",
-		names,
-		count,
-		pluralize(count, "skill", "skills"),
-		pronoun,
-	)
-
-	yesLabel := "Yes, include existing"
-	noLabel := "No, future only"
-	if innerW < 44 {
-		yesLabel = "Yes"
-		noLabel = "No"
-	}
-	yesStyle, noStyle := m.theme.btnInactive, m.theme.btnInactive
-	if m.modal.syncChoice == 0 {
-		yesStyle = m.theme.btnActive
-	} else {
-		noStyle = m.theme.btnActive
-	}
-	buttonsRow := yesStyle.Render(yesLabel) + "  " + noStyle.Render(noLabel)
-	var btnLines []string
-	if lipgloss.Width(buttonsRow) <= innerW {
-		btnLines = []string{buttonsRow}
-	} else {
-		btnLines = []string{
-			yesStyle.Render(truncateWidth(yesLabel, max(1, innerW-2))),
-			noStyle.Render(truncateWidth(noLabel, max(1, innerW-2))),
-		}
-	}
-
-	lines := make([]string, 0, innerH)
-	lines = append(lines, m.theme.title.Render(truncateWidth("Sync existing skills?", innerW)))
-	if innerH >= 6 {
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
-	}
-	if innerH >= 8 {
-		lines = append(lines, "")
-	}
-
-	reserveBottom := len(btnLines)
-	if innerH >= 7 && len(lines)+1+reserveBottom < innerH {
-		reserveBottom++
-	}
-	maxPromptLines := max(0, innerH-len(lines)-reserveBottom)
-	for i, wrapped := range wrapWords(prompt, innerW) {
-		if i >= maxPromptLines {
-			break
-		}
-		lines = append(lines, m.theme.body.Render(truncateWidth(wrapped, innerW)))
-	}
-	if innerH >= 7 && len(lines)+len(btnLines) < innerH {
-		lines = append(lines, "")
-	}
-	lines = append(lines, btnLines...)
-
-	body := fitLines(lines, min(len(lines), innerH))
-	if !hasBorder {
-		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
-	}
-	box := m.theme.modalBox.
-		Padding(padY, padX).
-		Width(boxW).
-		Render(body)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
-func (m Model) renderInstallLoadingModal(width, height int) string {
-	boxW := min(width, 58)
-	if boxW < 24 {
-		boxW = width
-	}
-	padX, padY := 2, 1
-	if boxW < 36 || height < 10 {
-		padX, padY = 1, 0
-	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
-
-	lines := make([]string, 0, innerH)
-	lines = append(lines, m.theme.title.Render(truncateWidth("Preparing install…", innerW)))
-	if innerH >= 6 {
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
-	}
-	if innerH >= 8 {
-		lines = append(lines, "")
-	}
-	count := len(m.modal.loadingNames)
-	summary := fmt.Sprintf("Fetching and validating %d %s…", count, pluralize(count, "skill", "skills"))
-	for _, w := range wrapWords(summary, innerW) {
-		if len(lines) >= innerH-1 {
-			break
-		}
-		lines = append(lines, m.theme.body.Render(truncateWidth(w, innerW)))
-	}
-	if count > 0 && len(lines) < innerH-1 {
-		joined := strings.Join(m.modal.loadingNames, ", ")
-		for _, w := range wrapWords(joined, innerW) {
-			if len(lines) >= innerH-1 {
-				break
+func (m Model) loadingDialog(title, text, names string) dialog {
+	return dialog{maxW: 62, title: title, content: func(innerW int) []string {
+		lines := styledLines(m.theme.body, wrapWords(text, innerW))
+		if names != "" {
+			wrapped := wrapWords(names, innerW)
+			if len(wrapped) > 4 {
+				wrapped = append(wrapped[:3], "…")
 			}
-			lines = append(lines, m.theme.muted.Render(truncateWidth(w, innerW)))
+			lines = append(lines, styledLines(m.theme.muted, wrapped)...)
 		}
-	}
-	if len(lines) < innerH {
-		if innerH >= 8 && len(lines)+1 < innerH {
-			lines = append(lines, "")
+		return lines
+	}}
+}
+
+// choiceDialog returns the dialog for the open confirm or preview step.
+func (m Model) choiceDialog() dialog {
+	switch m.modal.kind {
+	case modalInstallPreview:
+		return dialog{maxW: 88, title: m.installPreviewTitle(), content: m.installPreviewLines,
+			buttons: []string{"Install", "Cancel"}, choice: m.modal.installChoice, scroll: m.modal.previewScroll}
+	case modalShareConfirm:
+		return dialog{maxW: 76, title: fmt.Sprintf("Share %s?", m.modal.shareItem.Name), content: m.shareConfirmLines,
+			buttons: []string{"Share", "Cancel"}, choice: m.modal.shareChoice, scroll: m.modal.shareScroll}
+	case modalRepairConfirm:
+		return dialog{maxW: 76, title: fmt.Sprintf("Repair %s?", m.modal.repairPlan.Record.Name), content: m.repairConfirmLines,
+			buttons: []string{"Repair", "Cancel"}, choice: m.modal.repairChoice, scroll: m.modal.repairScroll}
+	case modalRemoveConfirm:
+		return dialog{maxW: 76, title: fmt.Sprintf("Remove %s?", m.modal.removePlan.Name), content: m.removeConfirmLines,
+			buttons: []string{"Remove", "Cancel"}, choice: m.modal.removeChoice, scroll: m.modal.removeScroll}
+	default:
+		title := fmt.Sprintf("Update %s?", sanitizeOneLine(m.modal.updatePlan.Record.Name))
+		if m.modal.updatePlan.Diff.HasHighNewRisk() {
+			title += " (new high-risk alerts)"
 		}
-		lines = append(lines, m.theme.muted.Render(truncateWidth("Press Esc to cancel.", innerW)))
+		return dialog{maxW: 100, title: title, content: m.updatePreviewLines,
+			buttons: []string{"Update", "Cancel"}, choice: m.modal.updateChoice, scroll: m.modal.updateScroll}
 	}
-
-	body := fitLines(lines, min(len(lines), innerH))
-	if !hasBorder {
-		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
-	}
-	box := m.theme.modalBox.
-		Padding(padY, padX).
-		Width(boxW).
-		Render(body)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
-}
-
-type choiceModalLayout struct {
-	boxW      int
-	padX      int
-	padY      int
-	hasBorder bool
-	innerW    int
-	innerH    int
-}
-
-func computeChoiceModalLayout(width, height, maxBoxW int) choiceModalLayout {
-	boxW := min(width, maxBoxW)
-	if boxW < 24 {
-		boxW = width
-	}
-	padX, padY := 2, 1
-	if boxW < 40 || height < 10 {
-		padX, padY = 1, 0
-	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	return choiceModalLayout{
-		boxW:      boxW,
-		padX:      padX,
-		padY:      padY,
-		hasBorder: hasBorder,
-		innerW:    max(1, boxW-borderSize-2*padX),
-		innerH:    max(1, height-borderSize-2*padY),
-	}
-}
-
-func (m Model) choiceButtonLines(innerW int, primaryLabel, secondaryLabel string, choice int) []string {
-	primaryStyle, secondaryStyle := m.theme.btnInactive, m.theme.btnInactive
-	if choice == 0 {
-		primaryStyle = m.theme.btnActive
-	} else {
-		secondaryStyle = m.theme.btnActive
-	}
-	buttonsRow := primaryStyle.Render(primaryLabel) + "  " + secondaryStyle.Render(secondaryLabel)
-	if lipgloss.Width(buttonsRow) <= innerW {
-		return []string{buttonsRow}
-	}
-	return []string{
-		primaryStyle.Render(truncateWidth(primaryLabel, max(1, innerW-2))),
-		secondaryStyle.Render(truncateWidth(secondaryLabel, max(1, innerW-2))),
-	}
-}
-
-func scrollableModalMaxScroll(innerH, contentLen, btnLineCount int) int {
-	headerLines := 1 // title
-	if innerH >= 6 {
-		headerLines++ // rule
-	}
-	if innerH >= 9 {
-		headerLines++ // blank line
-	}
-	reserveBottom := btnLineCount
-	if innerH >= 7 && headerLines+1+reserveBottom < innerH {
-		reserveBottom++
-	}
-	avail := max(0, innerH-headerLines-reserveBottom)
-	if avail <= 0 || contentLen <= avail {
-		return 0
-	}
-	indicatorReserve := 0
-	if avail >= 3 {
-		indicatorReserve = 1
-	}
-	winH := max(1, avail-indicatorReserve)
-	return max(0, contentLen-winH)
 }
 
 func (m Model) currentModalMaxScroll() int {
-	contentW, contentH := m.panelContentSize()
 	switch m.modal.kind {
-	case modalInstallPreview:
-		lay := computeChoiceModalLayout(contentW, contentH, 84)
-		content := m.installPreviewLines(lay.innerW)
-		btnLines := m.choiceButtonLines(lay.innerW, "Install", "Cancel", m.modal.installChoice)
-		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
-	case modalShareConfirm:
-		lay := computeChoiceModalLayout(contentW, contentH, 72)
-		content := m.shareConfirmLines(lay.innerW)
-		btnLines := m.choiceButtonLines(lay.innerW, "Share", "Cancel", m.modal.shareChoice)
-		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
-	case modalRepairConfirm:
-		lay := computeChoiceModalLayout(contentW, contentH, 72)
-		content := m.repairConfirmLines(lay.innerW)
-		btnLines := m.choiceButtonLines(lay.innerW, "Repair", "Cancel", m.modal.repairChoice)
-		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
-	case modalRemoveConfirm:
-		lay := computeChoiceModalLayout(contentW, contentH, 72)
-		content := m.removeConfirmLines(lay.innerW)
-		btnLines := m.choiceButtonLines(lay.innerW, "Remove", "Cancel", m.modal.removeChoice)
-		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
-	case modalUpdatePreview:
-		lay := computeChoiceModalLayout(contentW, contentH, 92)
-		content := m.updatePreviewLines(lay.innerW)
-		btnLines := m.choiceButtonLines(lay.innerW, "Update", "Cancel", m.modal.updateChoice)
-		return scrollableModalMaxScroll(lay.innerH, len(content), len(btnLines))
+	case modalInstallPreview, modalShareConfirm, modalRepairConfirm, modalRemoveConfirm, modalUpdatePreview:
 	default:
 		return 0
 	}
+	width, height := m.panelContentSize()
+	d := m.choiceDialog()
+	l := d.layout(width, height)
+	return l.maxScroll(len(d.content(l.innerW)))
 }
 
 func (m *Model) scrollModal(offset *int, delta int) {
@@ -1232,11 +1064,15 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			for i := range shown {
 				names[i] = sanitizeOneLine(entry.ScriptPaths[i])
 			}
-			line := "Scripts: " + strings.Join(names, ", ")
-			if extra := len(entry.ScriptPaths) - shown; extra > 0 {
-				line += fmt.Sprintf(" (+%d more)", extra)
+			line := fmt.Sprintf("! %d %s", entry.Scripts, pluralize(entry.Scripts, "script", "scripts"))
+			if entry.Prepared.IsDep {
+				line += ", off by default"
 			}
-			appendWrapped(indent, line, m.theme.muted)
+			line += ": " + strings.Join(names, ", ")
+			if extra := len(entry.ScriptPaths) - shown; extra > 0 {
+				line += fmt.Sprintf(" and %d more", extra)
+			}
+			appendWrapped(indent, line, m.theme.statusWarn)
 		}
 		if len(entry.BinaryPaths) > 0 {
 			shown := min(len(entry.BinaryPaths), 3)
@@ -1246,7 +1082,7 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			}
 			label := "Binary: " + strings.Join(names, ", ")
 			if extra := len(entry.BinaryPaths) - shown; extra > 0 {
-				label += fmt.Sprintf(" (+%d more)", extra)
+				label += fmt.Sprintf(" and %d more", extra)
 			}
 			appendWrapped(indent, label, m.theme.muted)
 		}
@@ -1264,7 +1100,7 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			appendWrapped(indent, fmt.Sprintf("! %s · %s · %s", f.Severity, loc, sanitizeOneLine(f.Message)), style)
 		}
 		if extra := len(risks) - shown; extra > 0 {
-			appendWrapped(indent, fmt.Sprintf("  +%d more alerts (press v to read files)", extra), m.theme.muted)
+			appendWrapped(indent, fmt.Sprintf("%d more alerts. Press v to read the files.", extra), m.theme.muted)
 		}
 	}
 
@@ -1292,10 +1128,6 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		content = append(content, m.theme.bodyBold.Render(truncateWidth(parts[0], innerW)))
 		if len(parts) > 1 {
 			content = append(content, m.theme.muted.Render(truncateWidth(strings.Join(parts[1:], " · "), innerW)))
-		}
-		if entry.Scripts > 0 {
-			warn := fmt.Sprintf("! Contains %d script %s (never executed by Skillparcel)", entry.Scripts, pluralize(entry.Scripts, "file", "files"))
-			appendWrapped("  ", warn, m.theme.statusWarn)
 		}
 		appendAuditLines(entry, "  ")
 		renderExceptions(entry, "  ")
@@ -1347,55 +1179,32 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			}
 			depLines[idx] = len(content)
 			focused := idx == focusedEntryIdx
-			pointer := "  "
-			if focused {
-				pointer = "▸ "
-			}
-			box := "[ ]"
-			boxStyle := m.theme.checkOff
-			if entry.Selected {
-				box = "[x]"
-				boxStyle = m.theme.checkOn
-			}
-			pad := max(2, maxDepNameW-lipgloss.Width(s.Name)+2)
 			var metaParts []string
 			if len(entry.Prepared.RequiredBy) > 0 {
 				metaParts = append(metaParts, "needed by "+strings.Join(entry.Prepared.RequiredBy, ", "))
 			}
 			metaParts = append(metaParts, fmt.Sprintf("%d %s", countRegularFiles(s), pluralize(countRegularFiles(s), "file", "files")))
 
-			leftPlain := fmt.Sprintf("%s%s %s", pointer, box, s.Name)
-			meta := strings.Join(metaParts, " · ")
-			nameStyle := m.theme.bodyBold
-			if focused {
-				nameStyle = m.theme.accent
-			} else if !entry.Selected {
-				nameStyle = m.theme.body
-			}
-			ptrStyle := m.theme.body
-			if focused {
-				ptrStyle = m.theme.accent
-			}
-			styledLeft := ptrStyle.Render(pointer) + boxStyle.Render(box) + " " + nameStyle.Render(s.Name)
-			if lipgloss.Width(leftPlain)+pad+lipgloss.Width(meta) <= innerW {
-				content = append(content, styledLeft+strings.Repeat(" ", pad)+m.theme.muted.Render(meta))
-			} else if lipgloss.Width(leftPlain) <= innerW {
-				content = append(content, styledLeft)
-				appendWrapped("      ", meta, m.theme.muted)
+			meta := strings.Join(metaParts, ", ")
+			row := m.theme.newRow(innerW, focused)
+			row.checkbox(entry.Selected)
+			nameW := max(maxDepNameW, lipgloss.Width(s.Name))
+			if 6+nameW+2+lipgloss.Width(meta) <= innerW {
+				row.name(s.Name, nameW)
+				row.space(2)
+				row.add(row.quiet(), meta)
+				content = append(content, row.String())
 			} else {
-				content = append(content, nameStyle.Render(truncateWidth(leftPlain, innerW)))
+				row.name(s.Name, max(1, innerW-6))
+				content = append(content, row.String())
 				appendWrapped("      ", meta, m.theme.muted)
 			}
 
-			if entry.Scripts > 0 {
-				warn := fmt.Sprintf("! %d %s — opt-in (never executed)", entry.Scripts, pluralize(entry.Scripts, "script", "scripts"))
-				appendWrapped("      ", warn, m.theme.statusWarn)
-			}
 			if entry.HighRisk {
-				appendWrapped("      ", "! high risk — opt-in", m.theme.statusErr)
+				appendWrapped("      ", "! High risk, off by default", m.theme.statusErr)
 			}
 			if slicesHasBlocked(entry.Targets) {
-				appendWrapped("      ", "! conflict — opt-in", m.theme.statusWarn)
+				appendWrapped("      ", "! Conflict, off by default", m.theme.statusWarn)
 			}
 			appendAuditLines(entry, "      ")
 			renderExceptions(entry, "      ")
@@ -1485,9 +1294,7 @@ func slicesHasBlocked(targets []installPreviewTarget) bool {
 	return false
 }
 
-func (m Model) renderInstallPreviewModal(width, height int) string {
-	lay := computeChoiceModalLayout(width, height, 84)
-	content := m.installPreviewLines(lay.innerW)
+func (m Model) installPreviewTitle() string {
 	primary := 0
 	selectedDeps := 0
 	for _, e := range m.modal.installEntries {
@@ -1505,24 +1312,20 @@ func (m Model) renderInstallPreviewModal(width, height int) string {
 	} else if primary == 0 {
 		title = fmt.Sprintf("Install %d %s?", selectedDeps, pluralize(selectedDeps, "dependency", "dependencies"))
 	} else if selectedDeps > 0 {
-		title = fmt.Sprintf("Install %d %s + %d %s?", primary, pluralize(primary, "skill", "skills"), selectedDeps, pluralize(selectedDeps, "dep", "deps"))
+		title = fmt.Sprintf("Install %d %s + %d %s?", primary, pluralize(primary, "skill", "skills"), selectedDeps, pluralize(selectedDeps, "dependency", "dependencies"))
 	}
-	return m.renderScrollableChoiceModal(
-		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
-		title, content, m.modal.previewScroll,
-		"Install", "Cancel", m.modal.installChoice,
-	)
+	return title
 }
 
 func (m Model) shareConfirmLines(innerW int) []string {
 	item := m.modal.shareItem
 	var content []string
-	intro := fmt.Sprintf("Copy %q to remaining selected agents:", item.Name)
+	intro := fmt.Sprintf("Copy %s to the other checked agents.", item.Name)
 	for _, w := range wrapWords(intro, innerW) {
 		content = append(content, m.theme.body.Render(truncateWidth(w, innerW)))
 	}
 	if !item.Managed {
-		note := "Your original personal copy stays untouched and unowned."
+		note := "Your own copy stays as it is."
 		for _, w := range wrapWords(note, innerW) {
 			content = append(content, m.theme.muted.Render(truncateWidth(w, innerW)))
 		}
@@ -1535,89 +1338,54 @@ func (m Model) shareConfirmLines(innerW int) []string {
 	}
 	content = append(content, "")
 	for _, t := range m.modal.shareTargets {
-		agentNames := make([]string, len(t.Agents))
-		for i, a := range t.Agents {
-			agentNames[i] = a.Name
-		}
-		statusLabel := "new"
-		style := m.theme.statusInstalled
-		if t.Status == skills.Present {
-			statusLabel = "already installed"
-			style = m.theme.muted
-		} else if t.Status == skills.Blocked {
-			statusLabel = "blocked"
-			style = m.theme.statusWarn
-		}
-		content = append(content, style.Render(truncateWidth(fmt.Sprintf("  %s: %s", strings.Join(agentNames, ", "), statusLabel), innerW)))
-		content = append(content, m.theme.body.Render(truncateWidth("    "+shortPath(m.home, t.Dest), innerW)))
-		if len(t.Others) > 0 {
-			content = append(content, m.theme.muted.Render(truncateWidth("    also read by "+strings.Join(t.Others, ", "), innerW)))
-		}
-		if t.Status == skills.Blocked && t.Reason != "" {
-			for _, w := range wrapWords(sanitizeOneLine(t.Reason), max(1, innerW-4)) {
-				content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
-			}
-		}
+		content = append(content, m.targetLines(t.Status, "new copy", t.Agents, t.Others, t.Dest, t.Reason, innerW)...)
 	}
 	return content
 }
 
-func (m Model) renderShareConfirmModal(width, height int) string {
-	lay := computeChoiceModalLayout(width, height, 72)
-	content := m.shareConfirmLines(lay.innerW)
-	title := fmt.Sprintf("Share %s?", m.modal.shareItem.Name)
-	return m.renderScrollableChoiceModal(
-		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
-		title, content, m.modal.shareScroll,
-		"Share", "Cancel", m.modal.shareChoice,
-	)
+// targetLines shows one destination folder with its agents and what will happen there.
+func (m Model) targetLines(status skills.Status, action string, list []agents.Agent, others []string, dest, reason string, innerW int) []string {
+	style := m.theme.statusInstalled
+	switch status {
+	case skills.Present:
+		action, style = "already installed", m.theme.muted
+	case skills.Blocked:
+		action, style = "blocked", m.theme.statusWarn
+	}
+	names := make([]string, len(list))
+	for i, a := range list {
+		names[i] = a.Name
+	}
+	who := strings.Join(names, ", ")
+	if len(others) > 0 {
+		who += " (also read by " + strings.Join(others, ", ") + ")"
+	}
+	path := truncateLeft(shortPath(m.home, dest), max(1, innerW-lipgloss.Width(action)-2))
+	lines := []string{truncateStyledLine(m.theme.bodyBold.Render(path)+"  "+style.Render(action), innerW)}
+	indent := func(style lipgloss.Style, text string) {
+		for _, w := range wrapWords(text, max(1, innerW-2)) {
+			lines = append(lines, truncateStyledLine("  "+style.Render(w), innerW))
+		}
+	}
+	indent(m.theme.muted, who)
+	if status == skills.Blocked && reason != "" {
+		indent(m.theme.statusWarn, sanitizeOneLine(reason))
+	}
+	return lines
 }
 
 func (m Model) repairConfirmLines(innerW int) []string {
 	plan := m.modal.repairPlan
 	var content []string
-	intro := fmt.Sprintf("Restore missing approved copies of %q:", plan.Record.Name)
+	intro := fmt.Sprintf("Put back the missing copies of %s.", plan.Record.Name)
 	for _, w := range wrapWords(intro, innerW) {
 		content = append(content, m.theme.body.Render(truncateWidth(w, innerW)))
 	}
 	content = append(content, "")
 	for _, t := range plan.Targets {
-		agentNames := make([]string, len(t.Agents))
-		for i, a := range t.Agents {
-			agentNames[i] = a.Name
-		}
-		statusLabel := "restore"
-		style := m.theme.statusInstalled
-		if t.Status == skills.Present {
-			statusLabel = "already installed"
-			style = m.theme.muted
-		} else if t.Status == skills.Blocked {
-			statusLabel = "blocked"
-			style = m.theme.statusWarn
-		}
-		content = append(content, style.Render(truncateWidth(fmt.Sprintf("  %s: %s", strings.Join(agentNames, ", "), statusLabel), innerW)))
-		content = append(content, m.theme.body.Render(truncateWidth("    "+shortPath(m.home, t.Dest), innerW)))
-		if len(t.Others) > 0 {
-			content = append(content, m.theme.muted.Render(truncateWidth("    also read by "+strings.Join(t.Others, ", "), innerW)))
-		}
-		if t.Status == skills.Blocked && t.Reason != "" {
-			for _, w := range wrapWords(sanitizeOneLine(t.Reason), max(1, innerW-4)) {
-				content = append(content, m.theme.statusWarn.Render(truncateWidth("    "+w, innerW)))
-			}
-		}
+		content = append(content, m.targetLines(t.Status, "restore", t.Agents, t.Others, t.Dest, t.Reason, innerW)...)
 	}
 	return content
-}
-
-func (m Model) renderRepairConfirmModal(width, height int) string {
-	lay := computeChoiceModalLayout(width, height, 72)
-	content := m.repairConfirmLines(lay.innerW)
-	title := fmt.Sprintf("Repair %s?", m.modal.repairPlan.Record.Name)
-	return m.renderScrollableChoiceModal(
-		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
-		title, content, m.modal.repairScroll,
-		"Repair", "Cancel", m.modal.repairChoice,
-	)
 }
 
 func (m Model) removeConfirmLines(innerW int) []string {
@@ -1634,86 +1402,31 @@ func (m Model) removeConfirmLines(innerW int) []string {
 		}
 		content = append(content, "")
 	}
-	if len(plan.Removable) > 0 {
-		content = append(content, m.theme.statusWarn.Render(truncateWidth(
-			fmt.Sprintf("Will remove %d unchanged owned %s:", len(plan.Removable), pluralize(len(plan.Removable), "copy", "copies")),
-			innerW,
-		)))
-		for _, c := range plan.Removable {
-			content = append(content, m.theme.body.Render(truncateWidth("  - "+shortPath(m.home, c.Path), innerW)))
-		}
-	} else {
-		content = append(content, m.theme.muted.Render(truncateWidth("No unchanged owned copies to remove.", innerW)))
-	}
-
-	if len(plan.Kept) > 0 {
-		if len(content) > 0 {
+	list := func(label string, lines []string) {
+		if len(content) > 0 && content[len(content)-1] != "" {
 			content = append(content, "")
 		}
-		content = append(content, m.theme.muted.Render(truncateWidth("Left untouched:", innerW)))
-		for _, c := range plan.Kept {
-			line := fmt.Sprintf("  · %s (%s)", shortPath(m.home, c.Path), c.Reason)
-			content = append(content, m.theme.muted.Render(truncateWidth(line, innerW)))
+		content = append(content, m.theme.sectionLabel.Render(truncateWidth(label, innerW)))
+		content = append(content, lines...)
+	}
+	if n := len(plan.Removable); n > 0 {
+		var lines []string
+		for _, c := range plan.Removable {
+			lines = append(lines, m.theme.body.Render(truncateLeft(shortPath(m.home, c.Path), innerW)))
 		}
+		list(fmt.Sprintf("Deletes %d %s", n, pluralize(n, "copy", "copies")), lines)
+	} else {
+		content = append(content, m.theme.body.Render(truncateWidth("There are no unchanged copies to delete.", innerW)))
+	}
+	if n := len(plan.Kept); n > 0 {
+		var lines []string
+		for _, c := range plan.Kept {
+			lines = append(lines, m.theme.body.Render(truncateLeft(shortPath(m.home, c.Path), innerW)))
+			lines = append(lines, truncateStyledLine("  "+m.theme.muted.Render(c.Reason), innerW))
+		}
+		list(fmt.Sprintf("Keeps %d %s", n, pluralize(n, "copy", "copies")), lines)
 	}
 	return content
-}
-
-func (m Model) renderRemoveConfirmModal(width, height int) string {
-	lay := computeChoiceModalLayout(width, height, 72)
-	content := m.removeConfirmLines(lay.innerW)
-	title := fmt.Sprintf("Remove %s?", m.modal.removePlan.Name)
-	return m.renderScrollableChoiceModal(
-		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
-		title, content, m.modal.removeScroll,
-		"Remove", "Cancel", m.modal.removeChoice,
-	)
-}
-
-func (m Model) renderUpdateLoadingModal(width, height int) string {
-	boxW := min(width, 58)
-	if boxW < 24 {
-		boxW = width
-	}
-	padX, padY := 2, 1
-	if boxW < 36 || height < 10 {
-		padX, padY = 1, 0
-	}
-	hasBorder := boxW >= 10 && height >= 6
-	borderSize := 0
-	if hasBorder {
-		borderSize = 2
-	}
-	innerW := max(1, boxW-borderSize-2*padX)
-	innerH := max(1, height-borderSize-2*padY)
-
-	lines := make([]string, 0, innerH)
-	lines = append(lines, m.theme.title.Render(truncateWidth("Checking for updates…", innerW)))
-	if innerH >= 6 {
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", min(innerW, 48))))
-	}
-	if innerH >= 8 {
-		lines = append(lines, "")
-	}
-	msg := fmt.Sprintf("Checking %s against its source…", sanitizeOneLine(m.modal.updateLoadingName))
-	for _, w := range wrapWords(msg, innerW) {
-		if len(lines) >= innerH-1 {
-			break
-		}
-		lines = append(lines, m.theme.body.Render(truncateWidth(w, innerW)))
-	}
-	if len(lines) < innerH {
-		if innerH >= 8 && len(lines)+1 < innerH {
-			lines = append(lines, "")
-		}
-		lines = append(lines, m.theme.muted.Render(truncateWidth("Press Esc to cancel.", innerW)))
-	}
-	body := fitLines(lines, min(len(lines), innerH))
-	if !hasBorder {
-		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
-	}
-	box := m.theme.modalBox.Padding(padY, padX).Width(boxW).Render(body)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
 func (m Model) updatePreviewLines(innerW int) []string {
@@ -1768,7 +1481,7 @@ func (m Model) updatePreviewLines(innerW int) []string {
 			}
 			line := "! New scripts: " + strings.Join(names, ", ")
 			if extra := len(plan.Diff.NewScripts) - shown; extra > 0 {
-				line += fmt.Sprintf(" (+%d more)", extra)
+				line += fmt.Sprintf(" and %d more", extra)
 			}
 			appendWrapped("  ", line, m.theme.statusWarn)
 		}
@@ -1785,7 +1498,7 @@ func (m Model) updatePreviewLines(innerW int) []string {
 			appendWrapped("  ", fmt.Sprintf("! %s · %s · %s", f.Severity, loc, sanitizeOneLine(f.Message)), style)
 		}
 		if extra := len(plan.Diff.NewRisks) - shown; extra > 0 {
-			appendWrapped("  ", fmt.Sprintf("+%d more new alerts (press v to read files)", extra), m.theme.muted)
+			appendWrapped("  ", fmt.Sprintf("%d more new alerts. Press v to read the files.", extra), m.theme.muted)
 		}
 	}
 
@@ -1825,7 +1538,7 @@ func (m Model) updatePreviewLines(innerW int) []string {
 	// Color-coded unified diff.
 	if len(plan.Diff.Files) > 0 {
 		content = append(content, "")
-		content = append(content, m.theme.sectionLabel.Render("Changes (press v to read full files)"))
+		content = append(content, m.theme.sectionLabel.Render("Changes"))
 		for _, fd := range plan.Diff.Files {
 			hdr := fmt.Sprintf("%s %s", fileChangeSymbol(fd.Kind), sanitizeOneLine(fd.Path))
 			content = append(content, m.theme.bodyBold.Render(truncateWidth(hdr, innerW)))
@@ -1875,84 +1588,4 @@ func fileChangeSymbol(k skills.FileChangeKind) string {
 	default:
 		return "~"
 	}
-}
-
-func (m Model) renderUpdatePreviewModal(width, height int) string {
-	lay := computeChoiceModalLayout(width, height, 92)
-	content := m.updatePreviewLines(lay.innerW)
-	title := fmt.Sprintf("Update %s?", sanitizeOneLine(m.modal.updatePlan.Record.Name))
-	if m.modal.updatePlan.Diff.HasHighNewRisk() {
-		title += " (new high-risk alerts)"
-	}
-	return m.renderScrollableChoiceModal(
-		width, height, lay.boxW, lay.padX, lay.padY, lay.hasBorder, lay.innerW, lay.innerH,
-		title, content, m.modal.updateScroll,
-		"Update", "Cancel", m.modal.updateChoice,
-	)
-}
-
-func (m Model) renderScrollableChoiceModal(
-	width, height, boxW, padX, padY int,
-	hasBorder bool,
-	innerW, innerH int,
-	title string,
-	content []string,
-	scroll int,
-	primaryLabel, secondaryLabel string,
-	choice int,
-) string {
-	btnLines := m.choiceButtonLines(innerW, primaryLabel, secondaryLabel, choice)
-
-	lines := make([]string, 0, innerH)
-	lines = append(lines, m.theme.title.Render(truncateWidth(title, innerW)))
-	if innerH >= 6 {
-		lines = append(lines, m.theme.rule.Render(strings.Repeat("─", innerW)))
-	}
-	if innerH >= 9 {
-		lines = append(lines, "")
-	}
-
-	reserveBottom := len(btnLines)
-	if innerH >= 7 && len(lines)+1+reserveBottom < innerH {
-		reserveBottom++
-	}
-	avail := max(0, innerH-len(lines)-reserveBottom)
-	if avail > 0 && len(content) > 0 {
-		if len(content) <= avail {
-			lines = append(lines, content...)
-		} else {
-			indicatorReserve := 0
-			if avail >= 3 {
-				indicatorReserve = 1
-			}
-			winH := max(1, avail-indicatorReserve)
-			maxScroll := max(0, len(content)-winH)
-			if scroll > maxScroll {
-				scroll = maxScroll
-			}
-			if scroll < 0 {
-				scroll = 0
-			}
-			lines = append(lines, content[scroll:scroll+winH]...)
-			if indicatorReserve == 1 {
-				ind := fmt.Sprintf("↑↓ scroll (%d–%d of %d)", scroll+1, scroll+winH, len(content))
-				lines = append(lines, m.theme.muted.Render(truncateWidth(ind, innerW)))
-			}
-		}
-	}
-
-	if innerH >= 7 && len(lines)+len(btnLines) < innerH {
-		lines = append(lines, "")
-	}
-	lines = append(lines, btnLines...)
-
-	body := fitLines(lines, min(len(lines), innerH))
-	if !hasBorder {
-		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, body)
-	}
-	box := m.theme.modalBox.
-		Padding(padY, padX).
-		Width(boxW).
-		Render(body)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
