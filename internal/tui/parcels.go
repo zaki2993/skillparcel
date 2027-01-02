@@ -14,12 +14,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/health"
 	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/parcel"
-	"github.com/zaki2993/skillparcel/internal/skills"
 )
 
 const parcelAbout = "A parcel is a named group of skills that you turn on together."
@@ -513,16 +511,12 @@ func (m *Model) openParcelUse(name string) {
 // openUnlinkDialog lists the broken links that are directly in a skills folder.
 // Undo can make only those again.
 func (m *Model) openUnlinkDialog(issue health.Issue) {
-	folders := map[string]bool{}
-	for _, f := range uniqueAgentFolders(m.allAgents) {
-		folders[agents.ResolvePath(f)] = true
-	}
 	var paths []string
-	for _, p := range issue.Paths {
-		if _, err := os.Readlink(p); err != nil || !skills.ValidName(filepath.Base(p)) {
+	for _, p := range m.fixablePaths(issue) {
+		if _, err := os.Readlink(p); err != nil {
 			continue
 		}
-		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) && folders[agents.ResolvePath(filepath.Dir(p))] {
+		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
 			paths = append(paths, p)
 		}
 	}
@@ -535,7 +529,7 @@ func (m *Model) openUnlinkDialog(issue health.Issue) {
 
 func (m *Model) openOffUnusedDialog(issue health.Issue) {
 	var names []string
-	for _, p := range issue.Paths {
+	for _, p := range m.fixablePaths(issue) {
 		if name := filepath.Base(p); !slices.Contains(names, name) && len(off.Present(m.allAgents, name)) > 0 {
 			names = append(names, name)
 		}
@@ -636,7 +630,7 @@ func (m *Model) confirmList() {
 	case modalParcelUse:
 		res := m.switchSkills("Use "+d.parcelName, d.turnOff, d.turnOn)
 		m.setSwitched(res, withUndoHint(fmt.Sprintf("%s: %d on, %d off.",
-			sanitizeOneLine(d.parcelName), len(res.On), len(res.Off)), res.Saved))
+			sanitizeOneLine(d.parcelName), len(res.On), len(res.Off)), res.Saved), true)
 	case modalParcelDelete:
 		f, err := parcel.Load(m.statePath)
 		if err == nil {
@@ -655,11 +649,11 @@ func (m *Model) confirmList() {
 		removed, problems, saved, err := history.Unlink(m.statePath, d.paths)
 		m.refreshInstalledCache()
 		m.refreshInstalledTab()
-		m.setSwitched(history.SwitchResult{Problems: problems, Err: err},
-			withUndoHint(fmt.Sprintf("Removed %d broken %s.", len(removed), pluralize(len(removed), "link", "links")), saved))
+		m.setSwitched(history.SwitchResult{Problems: problems, Err: err, Saved: saved},
+			withUndoHint(fmt.Sprintf("Removed %d broken %s.", len(removed), pluralize(len(removed), "link", "links")), saved), true)
 	case modalOffUnused:
 		res := m.switchSkills(fmt.Sprintf("Turn off %d %s", len(d.turnOff), pluralize(len(d.turnOff), "skill", "skills")), d.turnOff, nil)
-		m.setSwitched(res, withUndoHint(fmt.Sprintf("Turned off %d %s.", len(res.Off), pluralize(len(res.Off), "skill", "skills")), res.Saved))
+		m.setSwitched(res, withUndoHint(fmt.Sprintf("Turned off %d %s.", len(res.Off), pluralize(len(res.Off), "skill", "skills")), res.Saved), true)
 	}
 }
 
@@ -673,10 +667,13 @@ func withUndoHint(msg string, saved bool) string {
 // healthFix adds the key that does the fix. The doctor command has no keys, so
 // the text of the issue does not name one.
 func (m Model) healthFix(issue health.Issue) string {
-	switch {
-	case issue.Kind == health.KindBrokenLink && m.inAgentFolder(issue):
+	if len(m.fixablePaths(issue)) == 0 {
+		return issue.Fix
+	}
+	switch issue.Kind {
+	case health.KindBrokenLink:
 		return "Press enter to remove the links, or put the folders back."
-	case issue.Kind == health.KindUnused:
+	case health.KindUnused:
 		return "Press enter to turn them off, or remove the ones that you no longer need."
 	}
 	return issue.Fix

@@ -644,12 +644,18 @@ func (m Model) renderHealthDetail(width, height int) string {
 	return fitLines(out, height)
 }
 
-// inAgentFolder reports whether a path of the issue is in an agent folder. A
-// dead link can also be the agent folder itself, and that one stays.
-func (m Model) inAgentFolder(issue health.Issue) bool {
-	return slices.ContainsFunc(issue.Paths, func(p string) bool {
-		return slices.ContainsFunc(m.allAgents, func(a agents.Agent) bool { return slices.Contains(a.Folders, filepath.Dir(p)) })
-	})
+// fixablePaths returns the paths of the issue that Skillparcel can change: the
+// ones directly in an agent folder. A dead link can also be the agent folder
+// itself, and a skill can be in a group folder.
+func (m Model) fixablePaths(issue health.Issue) []string {
+	var out []string
+	for _, p := range issue.Paths {
+		if skills.ValidName(filepath.Base(p)) &&
+			slices.ContainsFunc(m.allAgents, func(a agents.Agent) bool { return slices.Contains(a.Folders, filepath.Dir(p)) }) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (m Model) healthHints() []keyHint {
@@ -660,11 +666,13 @@ func (m Model) healthHints() []keyHint {
 		}
 		switch {
 		case issue.Kind == health.KindBrokenLink:
-			if m.inAgentFolder(issue) {
+			if len(m.fixablePaths(issue)) > 0 {
 				hints = append(hints, keyHint{"enter", "remove links", 1})
 			}
 		case issue.Kind == health.KindUnused:
-			hints = append(hints, keyHint{"enter", "turn off", 1})
+			if len(m.fixablePaths(issue)) > 0 {
+				hints = append(hints, keyHint{"enter", "turn off", 1})
+			}
 		case m.installedIndex(issue) >= 0:
 			hints = append(hints, keyHint{"enter", "open skill", 1})
 		}

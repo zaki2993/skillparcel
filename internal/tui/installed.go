@@ -2050,8 +2050,15 @@ func (m Model) renderInstalledDetailCompact(width, height int) string {
 	if item.Off {
 		_, style := m.installedHealth(item)
 		d.add(style.Render(truncateWidth(item.offText(), d.w)))
+		on, back := "", ""
+		if len(item.OnPaths) > 0 {
+			on, back = "on   ", "off  "
+		}
+		for _, path := range item.OnPaths {
+			d.add(m.theme.body.Render(on + truncateLeft(shortPath(m.home, path), d.w-len(on))))
+		}
 		for _, path := range item.OffPaths {
-			d.add(m.theme.muted.Render(truncateLeft(shortPath(m.home, path), d.w)))
+			d.add(m.theme.muted.Render(back + truncateLeft(shortPath(m.home, path), d.w-len(back))))
 		}
 		return d.String()
 	}

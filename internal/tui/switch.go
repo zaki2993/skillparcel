@@ -21,14 +21,21 @@ func (m *Model) switchSkills(title string, turnOff, turnOn []string) history.Swi
 	return res
 }
 
-// setSwitched shows the result of switchSkills.
-func (m *Model) setSwitched(res history.SwitchResult, done string) {
+// setSwitched shows the result of switchSkills. With a problem, it shows done
+// only when more than the one skill of the problem changed.
+func (m *Model) setSwitched(res history.SwitchResult, done string, many bool) {
 	tone := statusToneOk
 	if len(res.Problems) > 0 {
-		done, tone = sanitizeOneLine(res.Problems[0]), statusToneWarn
+		problem := sanitizeOneLine(res.Problems[0])
 		if n := len(res.Problems) - 1; n > 0 {
-			done += fmt.Sprintf(" (%d more)", n)
+			problem += fmt.Sprintf(" (%d more)", n)
 		}
+		if many && res.Saved {
+			done += " " + problem
+		} else {
+			done = problem
+		}
+		tone = statusToneWarn
 	}
 	if res.Err != nil {
 		done, tone = done+" Undo is not available for this change.", statusToneWarn
@@ -46,11 +53,11 @@ func (m *Model) toggleFocused() {
 	name := sanitizeOneLine(item.Name)
 	if item.Off {
 		m.setSwitched(m.switchSkills("Turn on "+item.Name, nil, []string{item.Name}),
-			fmt.Sprintf("Turned on %s. Press o to turn it off.", name))
+			fmt.Sprintf("Turned on %s. Press o to turn it off.", name), false)
 		return
 	}
 	m.setSwitched(m.switchSkills("Turn off "+item.Name, []string{item.Name}, nil),
-		fmt.Sprintf("Turned off %s. Press o to turn it on.", name))
+		fmt.Sprintf("Turned off %s. Press o to turn it on.", name), false)
 }
 
 // refuseOff stops an action on a skill that is off. Each write checks again,

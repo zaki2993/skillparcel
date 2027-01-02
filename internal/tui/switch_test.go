@@ -87,6 +87,21 @@ func TestInstalledShowsASkillThatIsPartlyOff(t *testing.T) {
 	wantText(t, m, "alpha stays off: something else is in its place")
 	m.width = 140
 	wantText(t, m, "partly off, agents see a copy", "Agents see it here", "It goes back to")
+	if text := ansiSeq.ReplaceAllString(m.renderInstalledDetailCompact(60, 6), ""); !strings.Contains(text, "on   ~/.claude/skills/alpha") || !strings.Contains(text, "off  ~/.claude/skills/alpha") {
+		t.Errorf("small detail:\n%s", text)
+	}
+}
+
+func TestUseShowsWhatChangedAndTheProblem(t *testing.T) {
+	m, home := switchModel(t, "alpha", "beta")
+	m = press(m, "2", "o")
+	if err := os.MkdirAll(filepath.Join(home, ".claude", "skills", "alpha"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.width = 140
+	m.modal = modalState{kind: modalParcelUse, parcelName: "web", turnOff: []string{"beta"}, turnOn: []string{"alpha"}}
+	m.confirmList()
+	wantText(t, m, "web: 0 on, 1 off.", "alpha stays off: something else is in its place")
 }
 
 func TestParcelDialogsAndDefaults(t *testing.T) {
@@ -169,6 +184,12 @@ func TestHealthDoesNotOfferToRemoveAnAgentFolder(t *testing.T) {
 func TestTurnOffUnusedDefaultsToCancel(t *testing.T) {
 	m, home := switchModel(t, "alpha", "beta")
 	alpha := filepath.Join(home, ".claude", "skills", "alpha")
+	// A skill in a group folder of another agent has the same folder name.
+	group := health.Issue{Kind: health.KindUnused, Paths: []string{filepath.Join(home, ".agents", "skills", "work", "alpha")}, Fix: "Remove it."}
+	m.openOffUnusedDialog(group)
+	if m.modal.kind != modalNone || m.healthFix(group) != "Remove it." {
+		t.Fatal("the dialog offers to turn off another skill")
+	}
 	m.openOffUnusedDialog(health.Issue{Kind: health.KindUnused, Paths: []string{alpha}})
 	wantText(t, m, "alpha")
 	m = press(m, "enter")
