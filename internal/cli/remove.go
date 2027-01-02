@@ -12,6 +12,7 @@ import (
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -77,6 +78,13 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 	state, err := store.LoadState(statePath)
 	if err != nil {
 		fmt.Fprintf(stderr, "skillparcel: cannot read saved skills: %v\nFix or delete %s, then try again.\n", err, statePath)
+		return 1
+	}
+
+	// An off skill has no copy in the agent folders, so a removal would only
+	// drop its record.
+	if err := off.Check(statePath, name); err != nil {
+		fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
 		return 1
 	}
 
@@ -238,6 +246,11 @@ func executeRemove(stdout, stderr io.Writer, statePath string, all []agents.Agen
 	})
 	if recIdx < 0 {
 		fmt.Fprintf(stderr, "skillparcel: %q is no longer tracked in state.json.\n", plan.Name)
+		return 1
+	}
+
+	if err := off.Check(statePath, plan.Name); err != nil {
+		fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
 		return 1
 	}
 

@@ -18,6 +18,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/health"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/tui"
@@ -49,6 +50,10 @@ Commands:
   update [name]    Check for updates, preview diffs, and update unchanged copies.
   undo             Undo the last change to your skills.
   doctor           Show what your agents see, and what to fix.
+  off <name>...    Turn skills off. Nothing is deleted.
+  on <name>...     Turn skills on again. Use --all for every off skill.
+  use <parcel>     Turn one group of skills on and the other groups off.
+  parcel           List, save, or delete groups of skills.
 
 Flags:
   -h, --help       Show this help.
@@ -108,6 +113,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runUpdate(fs.Args()[1:], stdout, stderr)
 		case "undo":
 			return runUndo(fs.Args()[1:], stdout, stderr)
+		case "off":
+			return runOff(fs.Args()[1:], stdout, stderr)
+		case "on":
+			return runOn(fs.Args()[1:], stdout, stderr)
+		case "use":
+			return runUse(fs.Args()[1:], stdout, stderr)
+		case "parcel":
+			return runParcel(fs.Args()[1:], stdout, stderr)
 		case "doctor":
 			return runDoctor(fs.Args()[1:], stdout, stderr)
 		default:
@@ -241,6 +254,11 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	ix, err := off.Load(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
+		return 1
+	}
 	found := skills.Scan(uniqueAgentFolders(all))
 	activeAgents := configuredAgents(all, cfg.Agents)
 	if len(activeAgents) == 0 {
@@ -307,6 +325,11 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		if deps := skills.CheckDeps(r.Name, depNames, presentDeps); len(deps) > 0 {
 			lines = append(lines, "  Depends on: "+formatDepStatuses(deps))
 		}
+		if s := ix.Find(r.Name); s != nil {
+			lines[0] = r.Name + " (managed, off)"
+			items = append(items, listItem{name: r.Name, lines: append(lines, offLines(home, all, *s)...)})
+			continue
+		}
 		for _, a := range all {
 			selected := slices.Contains(cfg.Agents, a.Command)
 			assigned := slices.Contains(r.Agents, a.Command)
@@ -340,7 +363,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		lowName := strings.ToLower(f.Skill.Name)
-		if managedNames[lowName] || managedReals[f.Real] || managedReals[f.Path] {
+		if ix.Has(lowName) || managedNames[lowName] || managedReals[f.Real] || managedReals[f.Path] {
 			continue
 		}
 		if _, exists := personalGroups[lowName]; !exists {
@@ -386,6 +409,13 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		items = append(items, listItem{name: first.Skill.Name, lines: lines})
 	}
 
+	for _, s := range ix.Skills {
+		if !managedNames[strings.ToLower(s.Name)] {
+			lines := append([]string{s.Name + " (personal, off)"}, offLines(home, all, s)...)
+			items = append(items, listItem{name: s.Name, lines: lines})
+		}
+	}
+
 	if len(items) == 0 {
 		fmt.Fprintln(stdout, "No saved skills yet.")
 		return 0
@@ -403,6 +433,19 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// offLines shows where an off skill goes back to, and any copy that is in an
+// agent folder now.
+func offLines(home string, all []agents.Agent, s off.Skill) []string {
+	var lines []string
+	for _, e := range s.Entries {
+		lines = append(lines, "  off  "+sanitizeLine(shortPath(home, e.Path)))
+	}
+	for _, p := range off.Present(all, s.Name) {
+		lines = append(lines, "  on   "+sanitizeLine(shortPath(home, p)))
+	}
+	return lines
 }
 
 func formatDepStatuses(deps []skills.DepStatus) string {

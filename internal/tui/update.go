@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/update"
 )
@@ -40,6 +41,10 @@ func (m *Model) startUpdateFocused() tea.Cmd {
 		return nil
 	}
 	item := m.installedItems[m.installedCursor]
+	if item.Off {
+		m.setStatus(sanitizeOneLine(off.Message(item.Name)), statusToneWarn)
+		return nil
+	}
 	if !item.Managed || item.Record == nil {
 		m.setStatus("Personal skills have no tracked source to update.", statusToneWarn)
 		return nil
@@ -73,7 +78,7 @@ func (m *Model) startCheckAllUpdates() tea.Cmd {
 	m.checkingUpdates = true
 	m.setStatus(fmt.Sprintf("Checking %d managed %s for updates…", len(m.state.Skills), pluralize(len(m.state.Skills), "skill", "skills")), statusToneMuted)
 
-	records := slices.Clone(m.state.Skills)
+	records := m.onRecords()
 	all := slices.Clone(m.allAgents)
 	sel := m.configuredAgents()
 	cacheDir := m.cacheDir
@@ -273,6 +278,9 @@ func (m *Model) openUpdatePreviewViewer() {
 }
 
 func (m *Model) confirmUpdate() {
+	if m.refuseOff(m.modal.updatePlan.Record.Name) {
+		return
+	}
 	plan := m.modal.updatePlan
 	if plan.NewSkill == nil {
 		m.closeModal()

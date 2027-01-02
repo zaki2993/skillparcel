@@ -14,6 +14,7 @@ import (
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/update"
@@ -81,8 +82,17 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	ix, err := off.Load(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
+		return 1
+	}
 	selected := configuredAgents(all, cfg.Agents)
 	var records []store.SkillRecord
+	if targetName != "" && ix.Has(targetName) {
+		fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(off.Message(ix.Find(targetName).Name)))
+		return 1
+	}
 	if targetName != "" {
 		idx := slices.IndexFunc(state.Skills, func(r store.SkillRecord) bool {
 			return strings.EqualFold(r.Name, targetName)
@@ -105,7 +115,13 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "No managed skills installed yet.")
 			return 0
 		}
-		records = slices.Clone(state.Skills)
+		for _, r := range state.Skills {
+			if ix.Has(r.Name) {
+				fmt.Fprintf(stdout, "%s is off. Update skips it.\n", sanitizeLine(r.Name))
+				continue
+			}
+			records = append(records, r)
+		}
 	}
 
 	cacheDir, _ := store.CacheDir()
@@ -155,6 +171,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			} else {
 				changed := false
 				for _, p := range noChanges {
+					if off.Check(statePath, p.Record.Name) != nil {
+						continue
+					}
 					res := update.Apply(p, &fresh, cacheDir, nil)
 					if res.Failed > 0 {
 						hadErr = true
@@ -229,6 +248,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	agentSeen := make(map[string]bool)
 
 	for _, p := range noChanges {
+		if off.Check(statePath, p.Record.Name) != nil {
+			continue
+		}
 		res := update.Apply(p, &fresh, cacheDir, tx)
 		if res.Failed > 0 {
 			hadErr = true
@@ -241,6 +263,11 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	for _, p := range approved {
+		if err := off.Check(statePath, p.Record.Name); err != nil {
+			hadErr = true
+			fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
+			continue
+		}
 		res := update.Apply(p, &fresh, cacheDir, tx)
 		if res.Updated > 0 {
 			updated = append(updated, p.Record.Name)

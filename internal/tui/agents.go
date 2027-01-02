@@ -78,7 +78,7 @@ func (m Model) switchTab(target Tab) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	if target == TabDiscover {
 		cmd = m.maybeLookupFocused()
-	} else if target == TabInstalled {
+	} else if target == TabInstalled || target == TabParcels {
 		m.refreshInstalledTab()
 	}
 	if leavingAgentsDirty {

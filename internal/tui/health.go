@@ -160,6 +160,14 @@ func (m Model) updateHealth(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.modal = modalState{kind: modalCount, countChoice: 1}
 			return m, nil
 		}
+		switch issue.Kind {
+		case health.KindBrokenLink:
+			m.openUnlinkDialog(issue)
+			return m, nil
+		case health.KindUnused:
+			m.openOffUnusedDialog(issue)
+			return m, nil
+		}
 		if issue.Skill == "" {
 			return m, nil
 		}
@@ -479,7 +487,7 @@ func (m Model) healthDetailLines(width, height int) []string {
 		return m.healthUseLines(width, height)
 	}
 	fixText := func() {
-		for _, line := range wrapWordsHard(sanitizeOneLine(issue.Fix), max(1, width-2)) {
+		for _, line := range wrapWordsHard(sanitizeOneLine(healthFix(issue)), max(1, width-2)) {
 			out = append(out, m.theme.accent.Render("▌ ")+m.theme.bodyBold.Render(line))
 		}
 	}
@@ -642,7 +650,12 @@ func (m Model) healthHints() []keyHint {
 		if issue.Skill != "" {
 			hints = append(hints, keyHint{"v", "view", 2})
 		}
-		if m.installedIndex(issue) >= 0 {
+		switch {
+		case issue.Kind == health.KindBrokenLink:
+			hints = append(hints, keyHint{"enter", "remove links", 1})
+		case issue.Kind == health.KindUnused:
+			hints = append(hints, keyHint{"enter", "turn off", 1})
+		case m.installedIndex(issue) >= 0:
 			hints = append(hints, keyHint{"enter", "open skill", 1})
 		}
 	} else if m.health.report != nil {

@@ -31,6 +31,12 @@ const (
 	modalUpdatePreview
 	modalUndoConfirm
 	modalCount
+	modalParcelName
+	modalParcelPick
+	modalParcelUse
+	modalParcelDelete
+	modalUnlink
+	modalOffUnused
 )
 
 type modalState struct {
@@ -89,6 +95,19 @@ type modalState struct {
 	undoScroll int
 
 	countChoice int // Count skill use: 0 = yes, 1 = no (default).
+
+	// Parcel and Health dialogs. The name and error fields above are shared.
+	parcelName string // The parcel of the dialog.
+	parcelOld  string // The name before the edit, empty for a new parcel.
+	picks      []pickRow
+	pickCursor int // Index among the rows that the filter shows.
+	filtering  bool
+	filter     string
+	turnOff    []string
+	turnOn     []string
+	paths      []string // Broken links to remove.
+	listChoice int      // 0 = the action, 1 = Cancel.
+	listScroll int
 
 	// Update loading & preview modal state.
 	updateLoadingName string
@@ -232,6 +251,9 @@ func (m *Model) closeModal() {
 }
 
 func (m *Model) refreshModalTheme() {
+	if m.modal.kind == modalParcelName {
+		m.modal.nameInput.SetStyles(inputStyles(m.theme))
+	}
 	if m.modal.kind != modalAddCustom {
 		return
 	}
@@ -244,6 +266,12 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.modal.kind {
 	case modalCount:
 		return m.updateCountModal(msg)
+	case modalParcelName:
+		return m.updateParcelName(msg)
+	case modalParcelPick:
+		return m.updateParcelPick(msg)
+	case modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused:
+		return m.updateListModal(msg)
 	case modalAddCustom:
 		return m.updateAddCustomModal(msg)
 	case modalDeleteCustom:
@@ -997,6 +1025,12 @@ func (m Model) choiceDialog() dialog {
 	switch m.modal.kind {
 	case modalCount:
 		return m.countDialog()
+	case modalParcelName:
+		return m.parcelNameDialog()
+	case modalParcelPick:
+		return m.parcelPickDialog()
+	case modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused:
+		return m.listDialog()
 	case modalInstallPreview:
 		return dialog{maxW: 88, title: m.installPreviewTitle(), content: m.installPreviewLines,
 			buttons: []string{"Install", "Cancel"}, choice: m.modal.installChoice, scroll: m.modal.previewScroll}
@@ -1028,7 +1062,8 @@ func (m Model) choiceDialog() dialog {
 
 func (m Model) currentModalMaxScroll() int {
 	switch m.modal.kind {
-	case modalInstallPreview, modalShareConfirm, modalRepairConfirm, modalRemoveConfirm, modalUpdatePreview, modalUndoConfirm:
+	case modalInstallPreview, modalShareConfirm, modalRepairConfirm, modalRemoveConfirm, modalUpdatePreview, modalUndoConfirm,
+		modalParcelPick, modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused:
 	default:
 		return 0
 	}

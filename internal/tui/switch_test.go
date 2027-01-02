@@ -1,0 +1,187 @@
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/off"
+	"github.com/zaki2993/skillparcel/internal/parcel"
+)
+
+func switchModel(t *testing.T, names ...string) (Model, string) {
+	t.Helper()
+	m, home := healthTestModel(t)
+	for _, name := range names {
+		writeFile(t, filepath.Join(home, ".claude", "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: Demo.\n---\n")
+	}
+	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	return m, home
+}
+
+func press(m Model, keys ...string) Model {
+	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "left": tea.KeyLeft, "space": tea.KeySpace, "down": tea.KeyDown}
+	for _, k := range keys {
+		msg := keyPress([]rune(k)[0], k, 0)
+		if code, ok := codes[k]; ok {
+			msg = keyPress(code, "", 0)
+		}
+		m, _ = updateModel(m, msg)
+	}
+	return m
+}
+
+func screen(m Model) string { return ansiSeq.ReplaceAllString(m.render(), "") }
+
+func wantText(t *testing.T, m Model, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		if !strings.Contains(screen(m), text) {
+			t.Fatalf("missing %q:\n%s", text, screen(m))
+		}
+	}
+}
+
+func TestInstalledTurnsOffAndOn(t *testing.T) {
+	m, home := switchModel(t, "alpha", "beta")
+	alpha := filepath.Join(home, ".claude", "skills", "alpha")
+	m = press(m, "2", "o")
+	wantText(t, m, "Turned off alpha. Press o to turn it on.", "2 skills, 1 off")
+	if _, err := os.Stat(alpha); err == nil {
+		t.Fatal("alpha is still there")
+	}
+	// Off skills come after the others.
+	if m.installedItems[1].Name != "alpha" || !m.installedItems[1].Off {
+		t.Fatalf("items: %+v", m.installedItems)
+	}
+	m.installedCursor = 1
+	wantText(t, m, "off, no agent sees it", "It goes back to", "turn on")
+	for _, key := range []string{"u", "s", "r", "d"} {
+		m = press(m, key)
+		if m.modal.kind != modalNone {
+			t.Fatalf("%s opened a dialog for an off skill", key)
+		}
+	}
+	m = press(m, "o")
+	wantText(t, m, "Turned on alpha. Press o to turn it off.")
+	if _, err := os.Stat(alpha); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParcelDialogsAndDefaults(t *testing.T) {
+	m, home := switchModel(t, "alpha", "beta")
+	m = press(m, "5")
+	wantText(t, m, "A parcel is a named group", "Press n to make one from your skills.")
+
+	m = press(m, "n", "w", "e", "b", "enter", "space", "enter")
+	wantText(t, m, "Saved parcel web.", "1 of 1 on")
+	m = press(m, "n", "t", "x", "t", "enter", "down", "space", "enter")
+	f, err := parcel.Load(m.statePath)
+	if err != nil || len(f.Parcels) != 2 {
+		t.Fatalf("%+v %v", f, err)
+	}
+
+	m.parcelCursor = 0
+	m = press(m, "enter")
+	wantText(t, m, "Use web?", "Turns on (0)", "Turns off (1)", "beta")
+	m = press(m, "enter") // The default is Use.
+	if ix, _ := off.Load(m.statePath); !ix.Has("beta") || ix.Has("alpha") {
+		t.Fatalf("index: %+v", ix)
+	}
+
+	m = press(m, "d")
+	wantText(t, m, "Delete parcel web?", "The skills stay.")
+	m = press(m, "enter") // The default is Cancel.
+	if f, _ = parcel.Load(m.statePath); len(f.Parcels) != 2 {
+		t.Fatal("Enter deleted the parcel")
+	}
+	m = press(m, "d", "left", "enter")
+	if f, _ = parcel.Load(m.statePath); len(f.Parcels) != 1 || f.Parcels[0].Name != "txt" {
+		t.Fatalf("%+v", f)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "alpha")); err != nil {
+		t.Fatal("delete removed a skill")
+	}
+}
+
+func TestHealthDialogsDefaultToCancel(t *testing.T) {
+	m, home := switchModel(t)
+	link := filepath.Join(home, ".claude", "skills", "gone")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../nowhere", link); err != nil {
+		t.Fatal(err)
+	}
+	m = scanned(t, m)
+	m = press(m, "enter")
+	wantText(t, m, "Remove 1 broken link", "gone")
+	m = press(m, "enter")
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatal("Enter removed the link")
+	}
+	m = press(m, "enter", "left", "enter")
+	if _, err := os.Lstat(link); err == nil {
+		t.Fatalf("the link is still there:\n%s", screen(m))
+	}
+}
+
+func TestParcelScreensStayInBounds(t *testing.T) {
+	m, _ := switchModel(t, "alpha", "a-skill-with-a-very-long-name-that-does-not-fit-a-small-screen")
+	m = press(m, "5", "n", "w", "e", "b", "enter", "space", "down", "space", "enter")
+	views := map[string]Model{
+		"parcels": m,
+		"use":     press(m, "enter"),
+		"delete":  press(m, "d"),
+		"pick":    press(m, "e"),
+		"filter":  press(m, "e", "/", "z", "z"),
+		"name":    press(m, "n"),
+		"off":     press(m, "2", "o"),
+	}
+	for name, view := range views {
+		for _, size := range [][2]int{{80, 24}, {40, 12}, {140, 40}, {24, 8}} {
+			sized, _ := updateModel(view, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			lines := strings.Split(sized.render(), "\n")
+			if len(lines) > size[1] {
+				t.Errorf("%s %v: %d lines\n%s", name, size, len(lines), screen(sized))
+			}
+			for _, line := range lines {
+				if w := lipgloss.Width(line); w > size[0] {
+					t.Errorf("%s %v: width %d: %q", name, size, w, ansiSeq.ReplaceAllString(line, ""))
+				}
+			}
+		}
+	}
+}
+
+func TestInstalledShowsSkillsItCannotRead(t *testing.T) {
+	m, home := switchModel(t, "alpha")
+	folder := filepath.Join(home, ".claude", "skills")
+	writeFile(t, filepath.Join(folder, "lax", "SKILL.md"), "---\nname: lax\ndescription: Use when: always\n---\n")
+	writeFile(t, filepath.Join(home, "dev", "linked", "SKILL.md"), "---\nname: linked\ndescription: Demo.\n---\n")
+	writeFile(t, filepath.Join(folder, "notes", "notes.txt"), "not a skill")
+	if err := os.Symlink(filepath.Join(home, "dev", "linked"), filepath.Join(folder, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	m.refreshInstalledTab()
+	var names []string
+	for _, item := range m.installedItems {
+		names = append(names, item.Name)
+	}
+	if got := strings.Join(names, " "); got != "alpha lax linked" {
+		t.Fatalf("items: %s", got)
+	}
+	if m.installedItems[1].Problem == "" || m.installedItems[2].Problem != "" {
+		t.Fatalf("problems: %q, %q", m.installedItems[1].Problem, m.installedItems[2].Problem)
+	}
+	m.installedCursor = 1
+	m = press(m, "2", "o")
+	wantText(t, m, "Turned off lax.")
+	if _, err := os.Lstat(filepath.Join(folder, "lax")); err == nil {
+		t.Error("lax is still there")
+	}
+}

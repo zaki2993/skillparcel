@@ -7,6 +7,9 @@ type keyMap struct {
 	Tab2         key.Binding
 	Tab3         key.Binding
 	Tab4         key.Binding
+	Tab5         key.Binding
+	Off          key.Binding
+	New          key.Binding
 	NextTab      key.Binding
 	PrevTab      key.Binding
 	Up           key.Binding
@@ -56,6 +59,18 @@ func newKeyMap() keyMap {
 		Tab4: key.NewBinding(
 			key.WithKeys("4"),
 			key.WithHelp("4", "health"),
+		),
+		Tab5: key.NewBinding(
+			key.WithKeys("5"),
+			key.WithHelp("5", "parcels"),
+		),
+		Off: key.NewBinding(
+			key.WithKeys("o"),
+			key.WithHelp("o", "off or on"),
+		),
+		New: key.NewBinding(
+			key.WithKeys("n"),
+			key.WithHelp("n", "new parcel"),
 		),
 		NextTab: key.NewBinding(
 			key.WithKeys("tab"),

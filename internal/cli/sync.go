@@ -11,6 +11,7 @@ import (
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -66,6 +67,19 @@ func runSync(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	cacheDir, _ := store.CacheDir()
+
+	ix, err := off.Load(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
+		return 1
+	}
+	state.Skills = slices.DeleteFunc(state.Skills, func(r store.SkillRecord) bool {
+		if !ix.Has(r.Name) {
+			return false
+		}
+		fmt.Fprintf(stdout, "%s is off. Sync skips it.\n", sanitizeLine(r.Name))
+		return true
+	})
 
 	plans, unavailable := buildSyncPlans(state, cfg, all, cacheDir)
 	if len(plans) == 0 && len(unavailable) == 0 {
@@ -198,6 +212,11 @@ func executeSync(stdout, stderr io.Writer, home, statePath, cacheDir string, pla
 		if updated.Hash != rec.Hash {
 			blockedTotal++
 			proofs = append(proofs, fmt.Sprintf("%s: changed in state.json; re-run sync", rec.Name))
+			continue
+		}
+		if err := off.Check(statePath, rec.Name); err != nil {
+			blockedTotal++
+			proofs = append(proofs, sanitizeLine(err.Error()))
 			continue
 		}
 		if updated.Results == nil {

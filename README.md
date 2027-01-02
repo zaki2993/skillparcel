@@ -50,14 +50,15 @@ Press `2` for Installed. It shows the skills that Skillparcel manages and your p
 
 | Screen | Keys |
 | --- | --- |
-| Global | `1`, `2`, `3`, `4`, `Tab`, `Shift+Tab` switch tabs. `q` quits, except in the file viewer, a dialog, or the search box. `Ctrl+C` quits right away. |
+| Global | `1`, `2`, `3`, `4`, `5`, `Tab`, `Shift+Tab` switch tabs. `q` quits, except in the file viewer, a dialog, or the search box. `Ctrl+C` quits right away. |
 | Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `v` views files. `Space` selects. `Enter` installs. |
 | Install preview | `↑`/`↓` move between dependencies. `Space` toggles one and the helpers only it needs. `a` selects all or none, including dependencies with scripts or high-risk warnings, but not ones that conflict for every agent. `v` views the skill files. `Enter` confirms. `Esc` cancels. |
-| Installed | `↑`/`↓` or `j`/`k` move. `v` views files. `u` updates focused skill. `U` checks all managed skills. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. `z` undoes the last change. |
+| Installed | `↑`/`↓` or `j`/`k` move. `v` views files. `o` turns a skill off or on. `u` updates focused skill. `U` checks all managed skills. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. `z` undoes the last change. |
 | Update preview | `↑`/`↓` or `PgUp`/`PgDn` scroll diff. `v` views full updated files. `←`/`→` choose Update or Cancel. `Enter` confirms. `Esc` cancels. |
 | File viewer | `←`/`→`, `Tab`, or `Shift+Tab` switch files. `[`/`]` switch previewed skills. `↑`/`↓` or `j`/`k` scroll. `g`/`G` jump to top or end. `v` or `Esc` close. |
 | Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
-| Health | `↑`/`↓` or `j`/`k` move. `Enter` opens the skill in Installed. `v` views files. `r` scans again. `PgUp`/`PgDn` scroll the details. On the last row, `Enter` starts or stops the use count. |
+| Health | `↑`/`↓` or `j`/`k` move. `Enter` opens the skill in Installed. `v` views files. `r` scans again. `PgUp`/`PgDn` scroll the details. On the last row, `Enter` starts or stops the use count. On broken links, `Enter` removes them. On unused skills, `Enter` turns them off. |
+| Parcels | `↑`/`↓` or `j`/`k` move. `Enter` uses a parcel. `n` makes one, `e` edits it, and `d` deletes the group. In the list of skills, `Space` toggles, `/` filters, and `Enter` saves. |
 
 </details>
 
@@ -80,13 +81,32 @@ skillparcel update --all
 | `skillparcel remove <name>` | Removes the unchanged managed copies of a skill. |
 | `skillparcel sync` | Restores missing copies of managed skills. |
 | `skillparcel update [name]` | Shows what changed in a skill, then updates the unchanged copies. Options: `--all`, `--check`, `--diff`. |
+| `skillparcel off <name>...` | Turns skills off. |
+| `skillparcel on <name>...` | Turns skills on. Options: `--all`. |
+| `skillparcel use <parcel>` | Turns on one parcel and turns off the other parcels. |
+| `skillparcel parcel` | Lists your parcels. `parcel save <name> <skill>...` makes one. `parcel delete <name>` deletes the group. |
 | `skillparcel undo` | Undoes the last change to your skills. Options: `--list`, `--forget`. |
 | `skillparcel doctor` | Shows what your agents see and what to fix. It exits with `1` for a High issue. Options: `--usage`, `--json`. |
 | `skillparcel --help`, `--version` | Prints the help or the version. |
 
-`add`, `remove`, `sync`, `update`, and `undo` ask before they write. Pass `-y` or `--yes` to skip the question. Without a terminal, they only print a preview unless you pass `--yes`.
+`add`, `remove`, `sync`, `update`, `off`, `on`, `use`, `parcel`, and `undo` ask before they write. Pass `-y` or `--yes` to skip the question. Without a terminal, they only print a preview unless you pass `--yes`.
 
 Exit codes: `0` for success or cancel, `1` for a failure, and `2` for a bad argument or flag.
+
+## Turn skills off
+
+An off skill is out of your agent folders, so no agent sees it. It is not deleted. Press `o` in Installed, and press `o` again to put it back exactly as it was. This also works for your personal skills.
+
+Skillparcel keeps off skills in its config folder, so the skill folders must be on the same disk. `sync`, `update`, `remove`, and `add` leave an off skill alone.
+
+## Parcels
+
+A parcel is a named group of skills that you turn on together, for example `web` or `writing`. Press `5`, then `n` to make one. Press `Enter` to use it: its skills go on, and the skills of your other parcels go off. Skills in no parcel do not change.
+
+```sh
+skillparcel parcel save web frontend-design impeccable
+skillparcel use web
+```
 
 ## Health
 
@@ -99,6 +119,14 @@ Skillparcel can also show how often you use each skill. It asks first. It reads 
 Skillparcel saves the last 20 changes it makes to your skills. Press `z` in Installed or run `skillparcel undo` to undo the newest one. It keeps copies that changed after that.
 
 ## Go back to the version before v3
+
+The old version does not know about off skills. Turn them on first:
+
+```sh
+skillparcel on --all
+```
+
+Then install the old version:
 
 ```sh
 go install github.com/zaki2993/skillparcel/cmd/skillparcel@classic
