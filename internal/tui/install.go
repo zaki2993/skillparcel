@@ -18,6 +18,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -772,6 +773,9 @@ func (m *Model) confirmInstall() {
 		fresh = loaded
 	}
 
+	before := history.Clone(fresh)
+	tx := history.Begin(m.statePath, "Install")
+	var created, planned []string
 	var installedKeys []string
 	installedAgentsMap := make(map[string]bool)
 	var installedAgentList []agents.Agent
@@ -796,6 +800,7 @@ func (m *Model) confirmInstall() {
 			continue
 		}
 		seenNames[s.Name] = true
+		planned = append(planned, s.Name)
 
 		recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
 			return r.Name == s.Name
@@ -842,6 +847,7 @@ func (m *Model) confirmInstall() {
 					}
 					continue
 				}
+				tx.Created(dest, s.Hash)
 				skillCreated++
 				createdTotal++
 				if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
@@ -902,6 +908,9 @@ func (m *Model) confirmInstall() {
 				stateChanged = true
 			}
 		}
+		if skillCreated > 0 {
+			created = append(created, s.Name)
+		}
 		if skillCreated > 0 || skillPresent > 0 {
 			installedKeys = append(installedKeys, entry.Prepared.Item.Key)
 		}
@@ -911,6 +920,12 @@ func (m *Model) confirmInstall() {
 	if stateChanged && m.statePath != "" {
 		saveErr = store.SaveState(m.statePath, fresh)
 	}
+	tx.SetTitle(history.Title("Install", created, planned))
+	after := before
+	if stateChanged && saveErr == nil {
+		after = fresh
+	}
+	note := commitHistory(tx, before, after)
 	if stateChanged && saveErr == nil {
 		m.dropOldUpdateBadges(fresh)
 		m.state = fresh
@@ -926,7 +941,7 @@ func (m *Model) confirmInstall() {
 	m.refreshInstalledTab()
 	m.closeModal()
 	if saveErr != nil {
-		m.setStatus(fmt.Sprintf("Installed files, but cannot save state: %v", saveErr), statusToneErr)
+		m.setDone(fmt.Sprintf("Installed files, but cannot save state: %v", saveErr), statusToneErr, tx, note)
 		return
 	}
 
@@ -968,5 +983,5 @@ func (m *Model) confirmInstall() {
 	} else if blockedTotal > 0 {
 		tone = statusToneWarn
 	}
-	m.setStatus(msg, tone)
+	m.setDone(msg, tone, tx, note)
 }

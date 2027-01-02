@@ -639,7 +639,7 @@ func (m Model) footerHints() []keyHint {
 			hints = append(hints, keyHint{"u/U", "update/all", 0})
 		}
 		return append(hints,
-			keyHint{"s", "share", 3}, keyHint{"r", "repair", 4}, keyHint{"d", "remove", 1}, tabs, quit)
+			keyHint{"s", "share", 3}, keyHint{"r", "repair", 4}, keyHint{"d", "remove", 1}, keyHint{"z", "undo", 5}, tabs, quit)
 	default:
 		hints := []keyHint{move, {"space", "check", 1}, {"enter", "save", 0}}
 		if m.agentsDirty() {

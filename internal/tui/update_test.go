@@ -147,6 +147,18 @@ func TestInstalledUpdatePreviewDiffViewerAndConfirm(t *testing.T) {
 	if string(gotClaude) != "local edit" {
 		t.Fatalf("claude edit overwritten: %q", string(gotClaude))
 	}
+
+	m = undoNewest(t, m, "Update demo")
+	if state, err := skills.Compare(codexCopy, v1.Hash); err != nil || state != skills.Same {
+		t.Fatalf("undo did not put v1 back: %v %v", state, err)
+	}
+	if m.state.Skills[0].Hash != v1.Hash {
+		t.Fatalf("record hash after undo = %s", m.state.Skills[0].Hash)
+	}
+	gotClaude, _ = os.ReadFile(filepath.Join(claudeCopy, "SKILL.md"))
+	if string(gotClaude) != "local edit" {
+		t.Fatalf("undo changed the edited copy: %q", string(gotClaude))
+	}
 }
 
 func TestUpdatePreviewDefaultsToCancelOnNewHighRisk(t *testing.T) {

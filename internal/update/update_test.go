@@ -98,7 +98,7 @@ func TestCheckAndApplyLocalUpdatePreservesLocalEdit(t *testing.T) {
 		t.Fatalf("expected 1 updatable target, got %d (%+v)", plan.UpdatableCount(), plan.Targets)
 	}
 
-	res := Apply(plan, &st, cacheDir)
+	res := Apply(plan, &st, cacheDir, nil)
 	if res.Updated != 1 || res.Skipped != 1 || res.Failed != 0 || !res.StateChanged {
 		t.Fatalf("unexpected Apply result: %+v", res)
 	}
@@ -175,7 +175,7 @@ func TestCheckAllGitHubGroupingAndNoSkillChanges(t *testing.T) {
 	if len(plans) != 1 || plans[0].Status != StatusNoSkillChanges {
 		t.Fatalf("expected StatusNoSkillChanges, got %+v", plans)
 	}
-	res := Apply(plans[0], &st, filepath.Join(home, "cache"))
+	res := Apply(plans[0], &st, filepath.Join(home, "cache"), nil)
 	if !res.StateChanged || st.Skills[0].Revision != newSHA {
 		t.Fatalf("expected Revision refreshed to %s, got %+v", newSHA, st.Skills[0])
 	}
@@ -226,7 +226,7 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 	// Stale state hash must be rejected by Apply.
 	st := store.State{Skills: []store.SkillRecord{{Name: "demo", Hash: "newer-hash"}}}
 	stalePlan := Plan{Record: store.SkillRecord{Name: "demo", Hash: "old-hash"}, Status: StatusNoSkillChanges, NewRevision: "abc"}
-	res := Apply(stalePlan, &st, filepath.Join(home, "cache"))
+	res := Apply(stalePlan, &st, filepath.Join(home, "cache"), nil)
 	if res.Failed != 1 || res.StateChanged {
 		t.Fatalf("expected stale hash rejection, got %+v", res)
 	}
@@ -234,7 +234,7 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 	// Same files tracked from another source must be rejected too.
 	movedState := store.State{Skills: []store.SkillRecord{{Name: "demo", Hash: "h", Source: "repo-b"}}}
 	movedPlan := Plan{Record: store.SkillRecord{Name: "demo", Hash: "h", Source: "repo-a"}, Status: StatusNoSkillChanges, NewRevision: "abc"}
-	if res := Apply(movedPlan, &movedState, filepath.Join(home, "cache")); res.Failed != 1 || movedState.Skills[0].Source != "repo-b" {
+	if res := Apply(movedPlan, &movedState, filepath.Join(home, "cache"), nil); res.Failed != 1 || movedState.Skills[0].Source != "repo-b" {
 		t.Fatalf("expected source change rejection, got %+v %+v", res, movedState.Skills[0])
 	}
 
@@ -288,7 +288,7 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 	if len(retryPlan.NewMissingDeps) != 1 || retryPlan.NewMissingDeps[0] != "brand-new-dep" {
 		t.Fatalf("expected only brand-new-dep in NewMissingDeps, got %v", retryPlan.NewMissingDeps)
 	}
-	retryRes := Apply(retryPlan, &retryState, filepath.Join(home, "cache"))
+	retryRes := Apply(retryPlan, &retryState, filepath.Join(home, "cache"), nil)
 	if retryRes.Updated != 1 || retryRes.Failed != 0 || !retryRes.StateChanged || retryState.Skills[0].Hash != v2Skill.Hash {
 		t.Fatalf("expected retry to reconcile hash to v2, got res=%+v hash=%s", retryRes, retryState.Skills[0].Hash)
 	}

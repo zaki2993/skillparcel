@@ -130,6 +130,11 @@ func SaveState(path string, s State) error {
 	return writeJSON(path, s)
 }
 
+// WriteJSON writes v to path the same way Save and SaveState do.
+func WriteJSON(path string, v any) error {
+	return writeJSON(path, v)
+}
+
 // writeJSON writes v to path through a temporary file and a rename.
 func writeJSON(path string, v any) error {
 	if target, err := filepath.EvalSymlinks(path); err == nil {

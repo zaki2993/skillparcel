@@ -18,6 +18,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -486,7 +487,8 @@ func PlanTargets(rec store.SkillRecord, allAgents []agents.Agent) []TargetPlan {
 
 // Apply executes plan on disk and updates the matching record in state in memory.
 // Callers are responsible for persisting state via store.SaveState when StateChanged is true.
-func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
+// Each replaced copy is saved in tx first, so that it can be undone. A nil tx records nothing.
+func Apply(plan Plan, state *store.State, cacheDir string, tx *history.Txn) ApplyResult {
 	var res ApplyResult
 	if state == nil {
 		return res
@@ -561,7 +563,11 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 			}
 			continue
 		}
-		if err := skills.Replace(plan.NewSkill, t.Path, plan.Record.Hash, t.Real); err != nil {
+		err := tx.Backup(t.Path, plan.Record.Hash)
+		if err == nil {
+			err = skills.Replace(plan.NewSkill, t.Path, plan.Record.Hash, t.Real)
+		}
+		if err != nil {
 			res.Failed++
 			res.Details = append(res.Details, fmt.Sprintf("failed %s: %v", t.Path, err))
 			for _, a := range t.Agents {
@@ -569,6 +575,7 @@ func Apply(plan Plan, state *store.State, cacheDir string) ApplyResult {
 			}
 			continue
 		}
+		tx.Replaced(t.Path, plan.Record.Hash, plan.NewSkill.Hash)
 		res.Updated++
 		for _, a := range t.Agents {
 			rec.Results[a.Command] = store.Result{Path: t.Path, Installed: true}

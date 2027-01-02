@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/update"
 )
@@ -28,6 +29,7 @@ const (
 	modalRemoveConfirm
 	modalUpdateLoading
 	modalUpdatePreview
+	modalUndoConfirm
 )
 
 type modalState struct {
@@ -79,6 +81,11 @@ type modalState struct {
 	removePlan   removePlan
 	removeChoice int // 0 = Remove, 1 = Cancel (default)
 	removeScroll int
+
+	// Undo confirmation modal state.
+	undoPlan   history.UndoPlan
+	undoChoice int // 0 = Undo, 1 = Cancel
+	undoScroll int
 
 	// Update loading & preview modal state.
 	updateLoadingName string
@@ -252,6 +259,8 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateUpdateLoadingModal(msg)
 	case modalUpdatePreview:
 		return m.updateUpdatePreviewModal(msg)
+	case modalUndoConfirm:
+		return m.updateUndoModal(msg)
 	default:
 		return m, nil
 	}
@@ -993,6 +1002,13 @@ func (m Model) choiceDialog() dialog {
 	case modalRemoveConfirm:
 		return dialog{maxW: 76, title: fmt.Sprintf("Remove %s?", m.modal.removePlan.Name), content: m.removeConfirmLines,
 			buttons: []string{"Remove", "Cancel"}, choice: m.modal.removeChoice, scroll: m.modal.removeScroll}
+	case modalUndoConfirm:
+		action := "Undo"
+		if m.modal.undoPlan.Stuck() {
+			action = "Forget"
+		}
+		return dialog{maxW: 76, title: fmt.Sprintf("Undo: %s?", sanitizeOneLine(m.modal.undoPlan.Entry.Title)), content: m.undoConfirmLines,
+			buttons: []string{action, "Cancel"}, choice: m.modal.undoChoice, scroll: m.modal.undoScroll}
 	default:
 		title := fmt.Sprintf("Update %s?", sanitizeOneLine(m.modal.updatePlan.Record.Name))
 		if m.modal.updatePlan.Diff.HasHighNewRisk() {
@@ -1005,7 +1021,7 @@ func (m Model) choiceDialog() dialog {
 
 func (m Model) currentModalMaxScroll() int {
 	switch m.modal.kind {
-	case modalInstallPreview, modalShareConfirm, modalRepairConfirm, modalRemoveConfirm, modalUpdatePreview:
+	case modalInstallPreview, modalShareConfirm, modalRepairConfirm, modalRemoveConfirm, modalUpdatePreview, modalUndoConfirm:
 	default:
 		return 0
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -521,6 +522,8 @@ func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.startRepairFocused()
 	case key.Matches(msg, m.keys.Delete):
 		m.startRemoveFocused()
+	case key.Matches(msg, m.keys.Undo):
+		m.startUndo()
 	case key.Matches(msg, m.keys.View):
 		m.openInstalledViewer()
 	case key.Matches(msg, m.keys.Update):
@@ -901,6 +904,8 @@ func (m *Model) confirmShare() {
 		fresh = loaded
 	}
 
+	before := history.Clone(fresh)
+	tx := history.Begin(m.statePath, "Share "+s.Name)
 	recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
 		return r.Name == s.Name
 	})
@@ -961,6 +966,7 @@ func (m *Model) confirmShare() {
 				}
 				continue
 			}
+			tx.Created(dest, s.Hash)
 			created++
 			// Only record newly created Skillparcel copies in Owned.
 			if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
@@ -992,6 +998,7 @@ func (m *Model) confirmShare() {
 	}
 
 	var saveErr error
+	after := before
 	// Only persist state and cache when we created a new copy or updated an existing managed record.
 	if created > 0 || hadExisting {
 		cacheApprovedCopy(m.cacheDir, s)
@@ -1005,27 +1012,29 @@ func (m *Model) confirmShare() {
 		}
 		if saveErr == nil {
 			m.state = fresh
+			after = fresh
 		}
 	}
+	note := commitHistory(tx, before, after)
 
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	m.closeModal()
 	if saveErr != nil {
-		m.setStatus(fmt.Sprintf("Shared files, but cannot save state: %v", saveErr), statusToneErr)
+		m.setDone(fmt.Sprintf("Shared files, but cannot save state: %v", saveErr), statusToneErr, tx, note)
 		return
 	}
 
 	if created == 0 {
 		switch {
 		case present > 0 && blocked > 0:
-			m.setStatus(fmt.Sprintf("%q already present in %d %s (%d blocked).", s.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn)
+			m.setDone(fmt.Sprintf("%q already present in %d %s (%d blocked).", s.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn, tx, note)
 		case blocked > 0:
-			m.setStatus(fmt.Sprintf("Could not share %q (%d blocked).", s.Name, blocked), statusToneWarn)
+			m.setDone(fmt.Sprintf("Could not share %q (%d blocked).", s.Name, blocked), statusToneWarn, tx, note)
 		case present > 0:
-			m.setStatus(fmt.Sprintf("%q is already installed for all selected agents.", s.Name), statusToneMuted)
+			m.setDone(fmt.Sprintf("%q is already installed for all selected agents.", s.Name), statusToneMuted, tx, note)
 		default:
-			m.setStatus(fmt.Sprintf("No copies of %q to share.", s.Name), statusToneMuted)
+			m.setDone(fmt.Sprintf("No copies of %q to share.", s.Name), statusToneMuted, tx, note)
 		}
 		return
 	}
@@ -1044,7 +1053,7 @@ func (m *Model) confirmShare() {
 	if blocked > 0 {
 		tone = statusToneWarn
 	}
-	m.setStatus(msg, tone)
+	m.setDone(msg, tone, tx, note)
 }
 
 func (m *Model) startRepairFocused() {
@@ -1129,6 +1138,8 @@ func (m *Model) confirmRepair() {
 		}
 		fresh = loaded
 	}
+	before := history.Clone(fresh)
+	tx := history.Begin(m.statePath, "Repair "+rec.Name)
 	recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
 		return r.Name == rec.Name
 	})
@@ -1170,6 +1181,7 @@ func (m *Model) confirmRepair() {
 				}
 				continue
 			}
+			tx.Created(dest, approved.Hash)
 			repaired++
 			if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
 				if !slices.Contains(updated.Owned, realPath) {
@@ -1204,27 +1216,30 @@ func (m *Model) confirmRepair() {
 	if m.statePath != "" {
 		saveErr = store.SaveState(m.statePath, fresh)
 	}
+	after := before
 	if saveErr == nil {
 		m.state = fresh
+		after = fresh
 	}
+	note := commitHistory(tx, before, after)
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	m.closeModal()
 	if saveErr != nil {
-		m.setStatus(fmt.Sprintf("Repaired files, but cannot save state: %v", saveErr), statusToneErr)
+		m.setDone(fmt.Sprintf("Repaired files, but cannot save state: %v", saveErr), statusToneErr, tx, note)
 		return
 	}
 
 	if repaired == 0 {
 		switch {
 		case present > 0 && blocked > 0:
-			m.setStatus(fmt.Sprintf("%q already present in %d %s (%d blocked).", rec.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn)
+			m.setDone(fmt.Sprintf("%q already present in %d %s (%d blocked).", rec.Name, present, pluralize(present, "folder", "folders"), blocked), statusToneWarn, tx, note)
 		case blocked > 0:
-			m.setStatus(fmt.Sprintf("Could not repair %q (%d blocked).", rec.Name, blocked), statusToneWarn)
+			m.setDone(fmt.Sprintf("Could not repair %q (%d blocked).", rec.Name, blocked), statusToneWarn, tx, note)
 		case present > 0:
-			m.setStatus(fmt.Sprintf("%q is already installed for all missing agents.", rec.Name), statusToneMuted)
+			m.setDone(fmt.Sprintf("%q is already installed for all missing agents.", rec.Name), statusToneMuted, tx, note)
 		default:
-			m.setStatus(fmt.Sprintf("No copies of %q to repair.", rec.Name), statusToneMuted)
+			m.setDone(fmt.Sprintf("No copies of %q to repair.", rec.Name), statusToneMuted, tx, note)
 		}
 		return
 	}
@@ -1247,7 +1262,7 @@ func (m *Model) confirmRepair() {
 	if blocked > 0 {
 		tone = statusToneWarn
 	}
-	m.setStatus(msg, tone)
+	m.setDone(msg, tone, tx, note)
 }
 
 func (m Model) findApprovedLocalCopy(rec store.SkillRecord) *skills.Skill {
@@ -1415,6 +1430,9 @@ func (m *Model) confirmRemove() {
 		return
 	}
 
+	// rec shares maps with fresh, so the old state needs its own copy.
+	before := history.Clone(fresh)
+	tx := history.Begin(m.statePath, "Remove "+plan.Name)
 	rec := fresh.Skills[recIdx]
 	removedCount := 0
 	missingPruned := 0
@@ -1449,9 +1467,12 @@ func (m *Model) confirmRemove() {
 				if cerr == nil && st == skills.Missing {
 					attemptRemoved[idx] = true
 					missingPruned++
+				} else if berr := tx.Backup(entry.Path, rec.Hash); berr != nil {
+					errs = append(errs, sanitizeOneLine(berr.Error()))
 				} else if rerr := skills.Remove(entry.Path, rec.Hash, entry.Real); rerr != nil {
 					errs = append(errs, sanitizeOneLine(rerr.Error()))
 				} else {
+					tx.Removed(entry.Path, rec.Hash)
 					attemptRemoved[idx] = true
 					removedCount++
 				}
@@ -1525,6 +1546,11 @@ func (m *Model) confirmRemove() {
 	if stateChanged && m.statePath != "" {
 		saveErr = store.SaveState(m.statePath, fresh)
 	}
+	after := before
+	if stateChanged && saveErr == nil {
+		after = fresh
+	}
+	note := commitHistory(tx, before, after)
 	if saveErr == nil {
 		m.dropOldUpdateBadges(fresh)
 		m.state = fresh
@@ -1533,7 +1559,7 @@ func (m *Model) confirmRemove() {
 	m.refreshInstalledTab()
 	m.closeModal()
 	if saveErr != nil {
-		m.setStatus(fmt.Sprintf("Removed files, but cannot save state: %v", saveErr), statusToneErr)
+		m.setDone(fmt.Sprintf("Removed files, but cannot save state: %v", saveErr), statusToneErr, tx, note)
 		return
 	}
 
@@ -1548,13 +1574,13 @@ func (m *Model) confirmRemove() {
 
 	switch {
 	case len(errs) > 0:
-		m.setStatus(fmt.Sprintf("Removed %d, kept %d (%s).", removedCount, totalKept, errs[0]), statusToneWarn)
+		m.setDone(fmt.Sprintf("Removed %d, kept %d (%s).", removedCount, totalKept, errs[0]), statusToneWarn, tx, note)
 	case removedCount == 0 && totalKept > 0:
-		m.setStatus(fmt.Sprintf("No unchanged copies removed. %d kept untouched.", totalKept), statusToneWarn)
+		m.setDone(fmt.Sprintf("No unchanged copies removed. %d kept untouched.", totalKept), statusToneWarn, tx, note)
 	case totalKept > 0:
-		m.setStatus(fmt.Sprintf("✓ Removed %d %s of %q. %d kept untouched.", removedCount, pluralize(removedCount, "copy", "copies"), plan.Name, totalKept), statusToneOk)
+		m.setDone(fmt.Sprintf("✓ Removed %d %s of %q. %d kept untouched.", removedCount, pluralize(removedCount, "copy", "copies"), plan.Name, totalKept), statusToneOk, tx, note)
 	default:
-		m.setStatus(fmt.Sprintf("✓ Removed %q.", plan.Name), statusToneOk)
+		m.setDone(fmt.Sprintf("✓ Removed %q.", plan.Name), statusToneOk, tx, note)
 	}
 }
 
