@@ -410,6 +410,7 @@ func TestEmojiSelectorsAreNotHidden(t *testing.T) {
 	for _, ok := range []string{
 		"⚠" + vs16 + " note", "✔" + vs15, "1" + vs16 + "\u20E3", "#" + vs16, "*" + vs16,
 		"👨" + zwj + "👩" + zwj + "👧", "🏳" + vs16 + zwj + "🌈", "👩\U0001F3FD" + zwj + "💻",
+		"ℹ" + vs16 + " note", "ℹ" + vs15, "🙂" + zwj + "↔" + vs16,
 	} {
 		if got := findHiddenUnicode(ok); len(got) != 0 {
 			t.Errorf("%q: reported %U", ok, got)

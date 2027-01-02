@@ -558,7 +558,7 @@ func (m Model) healthUseLines(width, height int) []string {
 		gap()
 		nameW := 0
 		for _, u := range report.Use {
-			nameW = max(nameW, lipgloss.Width(u.Name))
+			nameW = max(nameW, lipgloss.Width(sanitizeOneLine(u.Name)))
 		}
 		nameW = min(nameW, max(8, width/2))
 		for _, u := range report.Use {

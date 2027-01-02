@@ -343,7 +343,7 @@ func partOfEmoji(runes []rune, i int) bool {
 	prev := runes[i-1]
 	switch runes[i] {
 	case 0xFE0E, 0xFE0F:
-		if strings.ContainsRune("0123456789#*‼⁉〰〽", prev) {
+		if strings.ContainsRune("0123456789#*‼⁉〰〽ℹ", prev) {
 			return true
 		}
 		return prev > unicode.MaxASCII && unicode.IsSymbol(prev)
@@ -359,7 +359,7 @@ func partOfEmoji(runes []rune, i int) bool {
 
 func isSkinTone(r rune) bool { return r >= 0x1F3FB && r <= 0x1F3FF }
 
-func isEmoji(r rune) bool { return r >= 0x2000 && unicode.Is(unicode.So, r) }
+func isEmoji(r rune) bool { return r >= 0x2000 && unicode.IsSymbol(r) }
 
 func formatHiddenUnicodeMsg(runes []rune) string {
 	labels := make([]string, len(runes))
@@ -758,6 +758,10 @@ func ReadForView(dir string) ([]ViewEntry, bool, error) {
 			return nil
 		}
 		if d.IsDir() && d.Type()&fs.ModeSymlink == 0 {
+			// The many files of a git folder would fill the list.
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if len(entries) >= MaxViewFiles {

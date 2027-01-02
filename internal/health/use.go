@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,35 +35,60 @@ func (r Report) NoUse() string {
 	return fmt.Sprintf("no use in the last %d days", r.Days)
 }
 
-// hasLogs reports whether usage.Count can read the session logs of a.
-func hasLogs(a agents.Agent) bool { return a.Command == "claude" || a.Command == "codex" }
+// hasLogs reports whether there are session logs of a.
+func (in *inspector) hasLogs(a agents.Agent) bool {
+	_, ok := in.opts.Since[a.Command]
+	return ok
+}
+
+// addUse collects what use needs to know about one agent.
+func (in *inspector) addUse(v View) {
+	if since, ok := in.opts.Since[v.Agent.Command]; ok {
+		days := max(1, daysBetween(since, in.opts.Now))
+		if in.days == 0 || days < in.days {
+			in.days = days
+		}
+	}
+	for _, s := range v.Skills {
+		// A log can name a skill by its folder.
+		for _, name := range []string{s.Name, filepath.Base(s.Path)} {
+			if !slices.Contains(in.aliases[s.Name], name) {
+				in.aliases[s.Name] = append(in.aliases[s.Name], name)
+			}
+		}
+	}
+}
+
+// useOf adds the uses of all names of one skill.
+func (in *inspector) useOf(name string) SkillUse {
+	u := SkillUse{Name: name}
+	for _, alias := range in.aliases[name] {
+		other := in.opts.Usage[alias]
+		u.Count += other.Count
+		if other.Last.After(u.Last) {
+			u.Last = other.Last
+		}
+	}
+	return u
+}
 
 // use lists the skills of the agents with session logs, the least used first.
+// It is nil when there is nothing to show.
 func (in *inspector) use(views []View) []SkillUse {
 	if in.opts.Usage == nil {
 		return nil
 	}
-	out := []SkillUse{}
+	var out []SkillUse
 	done := map[string]bool{}
 	for _, v := range views {
-		if !hasLogs(v.Agent) {
+		if !in.hasLogs(v.Agent) {
 			continue
 		}
 		for _, s := range v.Skills {
-			if s.Err != nil || done[s.Name] {
-				continue
+			if s.Err == nil && !done[s.Name] {
+				done[s.Name] = true
+				out = append(out, in.useOf(s.Name))
 			}
-			done[s.Name] = true
-			u := SkillUse{Name: s.Name, Count: in.opts.Usage[s.Name].Count, Last: in.opts.Usage[s.Name].Last}
-			// A log can name a skill by its folder.
-			if base := filepath.Base(s.Path); base != s.Name {
-				other := in.opts.Usage[base]
-				u.Count += other.Count
-				if other.Last.After(u.Last) {
-					u.Last = other.Last
-				}
-			}
-			out = append(out, u)
 		}
 	}
 	slices.SortFunc(out, func(a, b SkillUse) int {
@@ -80,12 +106,15 @@ func Scan(ctx context.Context, list []agents.Agent, opts Options, logs *usage.Op
 	}
 	count := *logs
 	for _, v := range report.Agents {
-		if !hasLogs(v.Agent) {
+		if v.Agent.Command != "claude" && v.Agent.Command != "codex" {
 			continue
 		}
 		for _, s := range v.Skills {
 			count.Names = append(count.Names, s.Name, filepath.Base(s.Path))
 		}
+	}
+	if len(count.Names) == 0 {
+		return report
 	}
 	slices.Sort(count.Names)
 	count.Names = slices.Compact(count.Names)
@@ -126,5 +155,8 @@ func CountsUse(configPath string) bool {
 
 // SetCountsUse saves the choice.
 func SetCountsUse(configPath string, on bool) error {
+	if configPath == "" {
+		return errors.New("there is no settings folder")
+	}
 	return store.WriteJSON(choicePath(configPath), choice{Usage: on})
 }

@@ -92,7 +92,6 @@ func TestCount(t *testing.T) {
 	if got := res.Uses["alpha"].Last.UTC().Format(time.DateOnly); got < "2026-12-21" {
 		t.Errorf("alpha last use = %s", got)
 	}
-	// Since is the later start of the two tools.
 	day := func(s string) time.Time {
 		d, err := time.Parse(time.DateOnly, s)
 		if err != nil {
@@ -109,7 +108,7 @@ func TestCount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := check(t, 1, want).Since; !got.Equal(day("2026-12-10")) {
+	if got := check(t, 1, want).Since; !got["codex"].Equal(day("2026-10-10")) || got["claude"].After(day("2026-12-10")) {
 		t.Errorf("since = %v", got)
 	}
 	cache, err := os.ReadFile(opts.CachePath)

@@ -151,7 +151,7 @@ func (in *inspector) check(views []View) {
 			if v.Agent.Command == "claude" {
 				e.claude = append(e.claude, v.Agent.Name)
 			}
-			if v.Agent.Command == "claude" || v.Agent.Command == "codex" {
+			if in.hasLogs(v.Agent) {
 				e.logged = true
 			}
 		}
@@ -268,7 +268,7 @@ func (in *inspector) audit(folders []string) map[string][]skills.Finding {
 		results := make([][]skills.Finding, len(files))
 		perFile[dir] = results
 		for i, f := range files {
-			if f.Symlink || f.TooLarge || strings.HasPrefix(f.Path, ".git/") {
+			if f.Symlink || f.TooLarge {
 				continue
 			}
 			wg.Add(1)
@@ -534,8 +534,7 @@ func presentSkills(v View) map[string]string {
 func daysBetween(from, to time.Time) int { return int(to.Sub(from).Hours() / 24) }
 
 func (in *inspector) usedLately(s Seen) bool {
-	since := in.opts.Now.Add(-unusedAfter)
-	return in.opts.Usage[s.Name].Last.After(since) || in.opts.Usage[filepath.Base(s.Path)].Last.After(since)
+	return in.useOf(s.Name).Last.After(in.opts.Now.Add(-unusedAfter))
 }
 
 // unused makes one issue for all skills without a recent use.
@@ -545,10 +544,7 @@ func (in *inspector) unused(order []string, entries map[string]*entry) {
 	}
 	var names, paths, agentNames []string
 	// Claude Code deletes old logs, so they can cover less than 60 days.
-	days := int(unusedAfter.Hours() / 24)
-	if !in.opts.Since.IsZero() {
-		days = min(days, daysBetween(in.opts.Since, in.opts.Now))
-	}
+	days := min(in.days, int(unusedAfter.Hours()/24))
 	if days < int(newSkill.Hours()/24) {
 		return
 	}
@@ -571,7 +567,7 @@ func (in *inspector) unused(order []string, entries map[string]*entry) {
 	issue := Issue{
 		Kind: KindUnused, Severity: Low, Paths: paths,
 		Title:  fmt.Sprintf("Some skills were not used in the last %d days", days),
-		Detail: fmt.Sprintf("Claude Code and Codex history shows no use of: %s.", strings.Join(names, ", ")),
+		Detail: fmt.Sprintf("The session logs show no use of: %s.", strings.Join(names, ", ")),
 		Fix:    "Remove or turn off the ones that you no longer need.",
 	}
 	for _, name := range agentNames {

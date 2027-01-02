@@ -5,6 +5,7 @@ package health
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
-	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/usage"
 	"go.yaml.in/yaml/v4"
 )
@@ -28,7 +28,8 @@ type Options struct {
 	ClaudeSettings string
 	// Usage is the result of usage.Count. Nil means that use is not known.
 	Usage map[string]usage.Use
-	Since time.Time // When the logs behind Usage start.
+	// Since is usage.Result.Since. An agent that is not in it has no logs.
+	Since map[string]time.Time
 	Now   time.Time // Empty means the current time.
 }
 
@@ -79,6 +80,8 @@ type inspector struct {
 	hashes    map[string]string
 	overrides map[string]string
 	fraction  float64
+	aliases   map[string][]string // The names of a skill in the logs.
+	days      int                 // Days that the logs cover. Zero means not known.
 	issues    collector
 	links     map[string]*deadLink // Keyed by the real place of the link.
 	linkOrder []string
@@ -94,7 +97,7 @@ func Inspect(list []agents.Agent, opts Options) Report {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
-	in := &inspector{opts: opts, docs: map[string]*doc{}, hashes: map[string]string{}, issues: collector{byKey: map[string]*Issue{}}, links: map[string]*deadLink{}}
+	in := &inspector{opts: opts, docs: map[string]*doc{}, hashes: map[string]string{}, aliases: map[string][]string{}, issues: collector{byKey: map[string]*Issue{}}, links: map[string]*deadLink{}}
 	in.readSettings()
 
 	var report Report
@@ -103,12 +106,13 @@ func Inspect(list []agents.Agent, opts Options) Report {
 		view.Listing = in.listing(a, view.Skills)
 		report.Agents = append(report.Agents, view)
 	}
+	for _, v := range report.Agents {
+		in.addUse(v)
+	}
 	in.brokenLinks()
 	in.check(report.Agents)
 	report.Use = in.use(report.Agents)
-	if !opts.Since.IsZero() {
-		report.Days = max(1, daysBetween(opts.Since, opts.Now))
-	}
+	report.Days = in.days
 	report.Issues = in.issues.sorted()
 	return report
 }
@@ -260,9 +264,20 @@ func (in *inspector) doc(dir string) *doc {
 		return d
 	}
 	d.modTime = info.ModTime()
-	d.data = skills.ReadFileLimited(path, headerLimit)
-	d.err = d.parse()
+	if d.data, d.err = readStart(path); d.err == nil {
+		d.err = d.parse()
+	}
 	return d
+}
+
+// readStart reads the first part of a file.
+func readStart(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, headerLimit))
 }
 
 func hasSkillFile(dir string) bool {

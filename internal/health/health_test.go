@@ -229,7 +229,7 @@ func TestListFullAndUnused(t *testing.T) {
 	}
 	skill(t, folder, "fresh", "New.", "")
 	list := []agents.Agent{claudeAgent(folder)}
-	opts := Options{ClaudeSettings: "none", Now: now, Usage: map[string]usage.Use{
+	opts := Options{ClaudeSettings: "none", Now: now, Since: map[string]time.Time{"claude": now.Add(-90 * 24 * time.Hour)}, Usage: map[string]usage.Use{
 		"s8": {Count: 1, Last: now.Add(-time.Hour)},
 		"s7": {Count: 1, Last: now.Add(-90 * 24 * time.Hour)},
 	}}
@@ -252,12 +252,12 @@ func TestListFullAndUnused(t *testing.T) {
 		t.Errorf("title: %s", unused.Title)
 	}
 	// The text names the time that the logs cover.
-	opts.Since = now.Add(-20 * 24 * time.Hour)
+	opts.Since = map[string]time.Time{"claude": now.Add(-20 * 24 * time.Hour)}
 	r = Inspect(list, opts)
 	if got := one(t, r, KindUnused, "", Low, "Claude Code"); !strings.Contains(got.Title, "20 days") || r.NoUse() != "no use in the last 20 days" {
 		t.Errorf("short logs: %q, %q", got.Title, r.NoUse())
 	}
-	opts.Since = now.Add(-5 * 24 * time.Hour)
+	opts.Since = map[string]time.Time{"claude": now.Add(-5 * 24 * time.Hour)}
 	if got := find(Inspect(list, opts), KindUnused, ""); len(got) != 0 {
 		t.Errorf("unused with logs of 5 days: %+v", got)
 	}
