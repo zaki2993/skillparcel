@@ -257,8 +257,94 @@ func TestUndoRemoveLeavesOccupiedPlace(t *testing.T) {
 	if err != nil || string(data) != "something else" {
 		t.Fatalf("the place changed: %q %v", data, err)
 	}
-	if rec := find(e.state(), "demo"); rec != nil && slices.Contains(rec.Owned, agents.ResolvePath(dest)) {
-		t.Fatalf("the record claims a copy that is not ours: %+v", rec)
+	if rec := find(e.state(), "demo"); rec != nil {
+		t.Fatalf("nothing came back, so the skill must stay removed: %+v", rec)
+	}
+	if p := Plan(e.statePath, List(e.statePath)[0], e.state(), e.all); !p.Stuck() || !strings.Contains(p.StuckNote(), "deleted") {
+		t.Fatalf("stuck %v, note %q", p.Stuck(), p.StuckNote())
+	}
+
+	// The saved copy is still there when the place is free again.
+	if err := os.RemoveAll(dest); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.undo(); !res.Complete() {
+		t.Fatalf("second undo: %+v", res)
+	}
+	e.wantCopy(dest, s.Hash)
+}
+
+func TestUndoRemoveWithoutTheSavedCopy(t *testing.T) {
+	e := newEnv(t)
+	s := e.skill("demo", "one")
+	e.install(s)
+	e.remove("demo")
+	if err := os.RemoveAll(backupDir(e.statePath, s.Hash)); err != nil {
+		t.Fatal(err)
+	}
+	if p := Plan(e.statePath, List(e.statePath)[0], e.state(), e.all); !p.Stuck() || len(p.Records) != 0 {
+		t.Fatalf("plan: %+v", p)
+	}
+	if res := e.undo(); res.Complete() || find(e.state(), "demo") != nil {
+		t.Fatalf("result %+v, state %+v", res, e.state())
+	}
+}
+
+// A new version replaced an old record, and one of its two copies was edited.
+func TestUndoPartialInstallOverAnOldRecord(t *testing.T) {
+	e := newEnv(t)
+	other := filepath.Join(e.root, "agents", "claude")
+	e.all = append(e.all, agents.Agent{Name: "Claude", Command: "claude", Folders: []string{other}})
+	v1, v2 := e.skill("demo", "one"), e.skill("demo", "two")
+	before := store.State{Skills: []store.SkillRecord{record(v1, filepath.Join(e.folder, "demo"))}}
+	tx := Begin(e.statePath, "Install demo")
+	first, second := filepath.Join(e.folder, "demo"), filepath.Join(other, "demo")
+	for _, dest := range []string{first, second} {
+		if err := skills.Install(v2, filepath.Dir(dest)); err != nil {
+			t.Fatal(err)
+		}
+		tx.Created(dest, v2.Hash)
+	}
+	rec := record(v2, first)
+	rec.Agents = append(rec.Agents, "claude")
+	rec.Owned = append(rec.Owned, agents.ResolvePath(second))
+	rec.Results["claude"] = store.Result{Path: second, Installed: true}
+	e.commit(tx, before, store.State{Skills: []store.SkillRecord{rec}})
+	e.write(filepath.Join(second, "mine.txt"), "my edit")
+
+	if res := e.undo(); res.Complete() {
+		t.Fatalf("result: %+v", res)
+	}
+	wantGone(t, first)
+	got := find(e.state(), "demo")
+	if got == nil || got.Hash != v2.Hash || !slices.Equal(got.Agents, []string{"claude"}) || !slices.Equal(got.Owned, []string{agents.ResolvePath(second)}) {
+		t.Fatalf("record: %+v", got)
+	}
+}
+
+func TestStuckDoesNotDependOnAgentOrder(t *testing.T) {
+	e := newEnv(t)
+	s := e.skill("demo", "one")
+	before := e.state()
+	tx := Begin(e.statePath, "Install demo")
+	if err := skills.Install(s, e.folder); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(e.folder, "demo")
+	tx.Created(dest, s.Hash)
+	rec := record(s, dest)
+	rec.Agents = []string{"codex", "pi", "opencode"}
+	for _, id := range rec.Agents {
+		rec.Results[id] = store.Result{Path: dest, Installed: true}
+	}
+	after := Clone(before)
+	after.Skills = append(after.Skills, rec)
+	e.commit(tx, before, after)
+	e.write(filepath.Join(dest, "mine.txt"), "my edit")
+	for range 20 {
+		if !Plan(e.statePath, List(e.statePath)[0], e.state(), e.all).Stuck() {
+			t.Fatal("an edited copy is the only part, so the plan is stuck")
+		}
 	}
 }
 

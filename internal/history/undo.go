@@ -66,13 +66,18 @@ func (p UndoPlan) Stuck() bool {
 			return false
 		}
 	}
-	for _, rc := range p.Entry.Records {
-		name := recordName(rc)
-		if slices.Contains(p.Records, name) && !sameRecord(revertRecord(rc, name, p.Steps), rc.After) {
-			return false
-		}
+	if len(p.Records) > 0 {
+		return false
 	}
 	return len(p.Conflicts) > 0 || slices.ContainsFunc(p.Steps, func(s Step) bool { return s.Action == Keep })
+}
+
+// StuckNote says what the user loses and keeps when they forget the entry.
+func (p UndoPlan) StuckNote() string {
+	if slices.ContainsFunc(p.Entry.Files, func(c FileChange) bool { return c.Before != "" }) {
+		return "Your skills do not change, but the copy that was saved for undo is deleted."
+	}
+	return "Your skills do not change."
 }
 
 // Forget deletes the entry id without an undo, so that the one before it can
@@ -104,10 +109,7 @@ func recordName(c RecordChange) string {
 func Plan(statePath string, e Entry, state store.State, all []agents.Agent) UndoPlan {
 	p := UndoPlan{Entry: e}
 	for _, rc := range e.Records {
-		name := recordName(rc)
-		if sameRecord(find(state, name), rc.After) {
-			p.Records = append(p.Records, name)
-		} else {
+		if name := recordName(rc); !sameRecord(find(state, name), rc.After) {
 			p.Conflicts = append(p.Conflicts, name)
 		}
 	}
@@ -135,6 +137,12 @@ func Plan(statePath string, e Entry, state store.State, all []agents.Agent) Undo
 			step.Action, step.Reason = judge(statePath, c)
 		}
 		p.Steps = append(p.Steps, step)
+	}
+	for _, rc := range e.Records {
+		name := recordName(rc)
+		if !slices.Contains(p.Conflicts, name) && !sameRecord(revertRecord(rc, name, p.Steps), rc.After) {
+			p.Records = append(p.Records, name)
+		}
 	}
 	return p
 }
@@ -302,16 +310,22 @@ func apply(statePath string, s Step) error {
 // still describes the disk. nil means no record.
 func revertRecord(rc RecordChange, name string, steps []Step) *store.SkillRecord {
 	var kept []FileChange
-	reverted := false
+	reverted, allKept := false, true
 	for _, s := range steps {
 		if s.Change.Name != name {
 			continue
 		}
 		if s.Action == Keep {
 			kept = append(kept, s.Change)
-		} else if s.Change.Kind == Replaced {
+			continue
+		}
+		allKept = false
+		if s.Change.Kind == Replaced {
 			reverted = true
 		}
+	}
+	if len(kept) > 0 && allKept {
+		return cloneRecord(rc.After)
 	}
 
 	// A record has one version. Without any old copy back, the new one stays.
@@ -327,9 +341,8 @@ func revertRecord(rc RecordChange, name string, steps []Step) *store.SkillRecord
 			if rc.After == nil || !slices.ContainsFunc(rc.After.Owned, at) {
 				continue
 			}
-			if rec == nil {
-				rec = cloneRecord(rc.After)
-				rec.Owned, rec.Agents, rec.Results = nil, nil, nil
+			if rec == nil || rec.Hash != rc.After.Hash {
+				rec = withoutDeleted(rc.After, name, steps)
 			}
 			if !slices.ContainsFunc(rec.Owned, at) {
 				rec.Owned = append(rec.Owned, rc.After.Owned[slices.IndexFunc(rc.After.Owned, at)])
@@ -346,11 +359,8 @@ func revertRecord(rc RecordChange, name string, steps []Step) *store.SkillRecord
 					rec.Agents = append(rec.Agents, id)
 				}
 			}
-		case Removed: // Something else is in the place, so do not claim it.
+		case Removed: // The copy did not come back, so do not claim it.
 			if rec == nil {
-				continue
-			}
-			if _, err := os.Lstat(c.Path); err != nil {
 				continue
 			}
 			rec.Owned = slices.DeleteFunc(rec.Owned, at)
@@ -358,6 +368,27 @@ func revertRecord(rc RecordChange, name string, steps []Step) *store.SkillRecord
 				if at(result.Path) {
 					rec.Results[id] = store.Result{Path: result.Path, Reason: "undo did not restore this copy"}
 				}
+			}
+		}
+	}
+	return rec
+}
+
+// withoutDeleted returns a copy of after without the copies that undo deleted.
+func withoutDeleted(after *store.SkillRecord, name string, steps []Step) *store.SkillRecord {
+	rec := cloneRecord(after)
+	for _, s := range steps {
+		if s.Change.Name != name || s.Action != Delete {
+			continue
+		}
+		at := func(path string) bool {
+			return path != "" && agents.ResolvePath(path) == agents.ResolvePath(s.Change.Path)
+		}
+		rec.Owned = slices.DeleteFunc(rec.Owned, at)
+		for id, result := range rec.Results {
+			if at(result.Path) {
+				delete(rec.Results, id)
+				rec.Agents = slices.DeleteFunc(rec.Agents, func(a string) bool { return a == id })
 			}
 		}
 	}

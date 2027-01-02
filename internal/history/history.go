@@ -340,8 +340,8 @@ func diff(before, after store.State) []RecordChange {
 	return out
 }
 
-// sameRecord compares two records. Empty and nil lists and maps are equal. For
-// one version of a skill, the commit does not matter: an update check moves it
+// sameRecord compares two records. Empty and nil lists and maps are equal, and
+// the order of a list does not matter. For one version of a skill, the commit does not matter: an update check moves it
 // forward without a change to the files, and that is not a step to undo.
 func sameRecord(a, b *store.SkillRecord) bool {
 	if a == nil || b == nil {
@@ -352,12 +352,8 @@ func sameRecord(a, b *store.SkillRecord) bool {
 		if sameHash && r.Revision != "" {
 			r.Source, r.Revision = strings.ReplaceAll(r.Source, r.Revision, ""), ""
 		}
-		if len(r.Agents) == 0 {
-			r.Agents = nil
-		}
-		if len(r.Owned) == 0 {
-			r.Owned = nil
-		}
+		r.Agents = slices.Sorted(slices.Values(r.Agents)) // Nil when empty.
+		r.Owned = slices.Sorted(slices.Values(r.Owned))
 		if len(r.Depends) == 0 {
 			r.Depends = nil
 		}

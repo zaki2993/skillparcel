@@ -86,12 +86,13 @@ func runUndo(args []string, stdout, stderr io.Writer) int {
 	question := "Undo this change? [y/N]: "
 	if stuck {
 		fmt.Fprintln(stdout, "No part of this change can be undone now.")
-		question = "Take it off the undo list? Your skills do not change. [y/N]: "
+		fmt.Fprintln(stdout, plan.StuckNote())
+		question = "Take it off the undo list? [y/N]: "
 	}
 	if !*yes {
 		if !interactiveFn() {
 			if stuck {
-				fmt.Fprintln(stdout, "Re-run with --yes to take it off the undo list. Your skills do not change.")
+				fmt.Fprintln(stdout, "Re-run with --yes to take it off the undo list.")
 			} else {
 				fmt.Fprintln(stdout, "Re-run with --yes to undo without a prompt.")
 			}

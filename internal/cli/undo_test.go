@@ -146,7 +146,7 @@ func TestUndoExitsOneWhenACopyIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out := runCLI(t, "undo", "--yes")
-	if code != 1 || !strings.Contains(out, "changed after the action") || !strings.Contains(out, "off the undo list") {
+	if code != 1 || !strings.Contains(out, "changed after the action") || !strings.Contains(out, "off the undo list") || strings.Contains(out, "records go back") {
 		t.Fatalf("%d %q", code, out)
 	}
 	if _, err := os.Stat(note); err != nil {

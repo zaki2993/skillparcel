@@ -112,7 +112,7 @@ func (m Model) undoConfirmLines(innerW int) []string {
 		content = append(content, styledLines(m.theme.body, wrapWords(sanitizeOneLine(text), innerW))...)
 	}
 	if plan.Stuck() {
-		note("No part of this change can be undone now. Forget it to reach the change before it. Your skills do not change.")
+		note("No part of this change can be undone now. Forget it to reach the change before it. " + plan.StuckNote())
 	} else if len(plan.Steps) == 0 {
 		note("Only saved records change. No files change.")
 	}
