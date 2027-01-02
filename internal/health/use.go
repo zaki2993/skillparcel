@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,18 @@ type SkillUse struct {
 	Name  string    `json:"name"`
 	Count int       `json:"count"`
 	Last  time.Time `json:"last"` // Zero when there is no use.
+}
+
+// NoUse is the text for a skill without a use. Old logs can be gone, so it does
+// not say "never".
+func (r Report) NoUse() string {
+	switch r.Days {
+	case 0:
+		return "no use found"
+	case 1:
+		return "no use in the last day"
+	}
+	return fmt.Sprintf("no use in the last %d days", r.Days)
 }
 
 // hasLogs reports whether usage.Count can read the session logs of a.
@@ -80,7 +93,7 @@ func Scan(ctx context.Context, list []agents.Agent, opts Options, logs *usage.Op
 	if err != nil || res.Files == 0 {
 		return report
 	}
-	opts.Usage = res.Uses
+	opts.Usage, opts.Since = res.Uses, res.Since
 	return Inspect(list, opts)
 }
 

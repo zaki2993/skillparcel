@@ -28,6 +28,7 @@ type Options struct {
 	ClaudeSettings string
 	// Usage is the result of usage.Count. Nil means that use is not known.
 	Usage map[string]usage.Use
+	Since time.Time // When the logs behind Usage start.
 	Now   time.Time // Empty means the current time.
 }
 
@@ -51,6 +52,8 @@ type View struct {
 
 // Report is the result of Inspect.
 type Report struct {
+	// Days is how many days the session logs cover. Zero means not known.
+	Days   int
 	Agents []View
 	Issues []Issue
 	Use    []SkillUse // Nil when Options.Usage is nil.
@@ -64,7 +67,10 @@ type doc struct {
 	modTime                      time.Time
 	err                          error
 	severity                     Severity // Of err.
-	strict                       error    // Why a strict YAML reader refuses the header.
+	// claude means that Claude Code loads the skill although err is set. Its
+	// fields are all optional.
+	claude bool
+	strict error // Why a strict YAML reader refuses the header.
 }
 
 type inspector struct {
@@ -100,6 +106,9 @@ func Inspect(list []agents.Agent, opts Options) Report {
 	in.brokenLinks()
 	in.check(report.Agents)
 	report.Use = in.use(report.Agents)
+	if !opts.Since.IsZero() {
+		report.Days = max(1, daysBetween(opts.Since, opts.Now))
+	}
 	report.Issues = in.issues.sorted()
 	return report
 }
@@ -148,14 +157,20 @@ func (in *inspector) read(a agents.Agent) []Seen {
 				continue
 			}
 			done[real] = true
+			if !hasSkillFile(real) && holdsSkills(real) {
+				continue // A group of skills, not a broken skill.
+			}
 			d := in.doc(real)
-			name := d.name
+			name, loadErr := d.name, d.err
+			if d.claude && a.Command == "claude" {
+				loadErr = nil
+			}
 			if name == "" {
 				name = e.Name()
 			}
 			seen = append(seen, Seen{
 				Name: name, Path: path, Real: real, Description: d.description,
-				WhenToUse: d.whenToUse, ManualOnly: d.manual, Err: d.err,
+				WhenToUse: d.whenToUse, ManualOnly: d.manual, Err: loadErr,
 			})
 		}
 	}
@@ -227,8 +242,8 @@ func (in *inspector) doc(dir string) *doc {
 	d := &doc{severity: High}
 	in.docs[dir] = d
 
-	path := filepath.Join(dir, "SKILL.md")
-	info, err := os.Lstat(path)
+	path := agents.ResolvePath(filepath.Join(dir, "SKILL.md"))
+	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		d.err = errors.New("the folder has no SKILL.md file")
@@ -240,10 +255,6 @@ func (in *inspector) doc(dir string) *doc {
 	case err != nil:
 		d.err = err
 		return d
-	case info.Mode()&fs.ModeSymlink != 0:
-		d.err = errors.New("SKILL.md is a link, so Skillparcel did not check it")
-		d.severity = Low
-		return d
 	case !info.Mode().IsRegular():
 		d.err = errors.New("SKILL.md is not a regular file")
 		return d
@@ -252,6 +263,17 @@ func (in *inspector) doc(dir string) *doc {
 	d.data = skills.ReadFileLimited(path, headerLimit)
 	d.err = d.parse()
 	return d
+}
+
+func hasSkillFile(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, "SKILL.md"))
+	return err == nil
+}
+
+// holdsSkills reports whether a folder in dir is a skill.
+func holdsSkills(dir string) bool {
+	entries, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return hasSkillFile(filepath.Join(dir, e.Name())) })
 }
 
 func hasMisnamedSkillFile(dir string) bool {
@@ -268,40 +290,56 @@ func hasMisnamedSkillFile(dir string) bool {
 // parse reads the frontmatter. The parser in package skills does not give
 // when_to_use or a clear error, so this one does.
 func (d *doc) parse() error {
-	lines := strings.Split(strings.ReplaceAll(string(d.data), "\r\n", "\n"), "\n")
-	if strings.TrimRight(lines[0], " \t") != "---" {
+	text := strings.TrimPrefix(strings.ReplaceAll(string(d.data), "\r\n", "\n"), "\ufeff")
+	lines := strings.Split(text, "\n")
+	isFence := func(line string) bool { return strings.TrimRight(line, " \t") == "---" }
+	end := 1 + slices.IndexFunc(lines[1:], isFence)
+	switch {
+	case !isFence(lines[0]):
+		d.claude = true
+		d.description = firstLine(lines)
 		return errors.New("SKILL.md must start with a YAML header between --- lines")
+	case end == 0:
+		return errors.New("the YAML header in SKILL.md has no closing --- line")
 	}
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimRight(lines[i], " \t") != "---" {
-			continue
-		}
-		var h struct {
-			Name        string `yaml:"name"`
-			Description string `yaml:"description"`
-			WhenToUse   string `yaml:"when_to_use"`
-			Manual      any    `yaml:"disable-model-invocation"`
-		}
-		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &h); err != nil {
-			// Claude Code still loads a header with, for example, an unquoted ": ".
-			fields := looseFields(lines[1:i])
-			if fields["name"] == "" || fields["description"] == "" {
-				return fmt.Errorf("the YAML header in SKILL.md is not valid: %v", err)
-			}
-			d.strict = err
-			h.Name, h.Description, h.WhenToUse = fields["name"], fields["description"], fields["when_to_use"]
-			h.Manual = fields["disable-model-invocation"]
-		}
-		d.name = strings.TrimSpace(h.Name)
-		d.description = strings.TrimSpace(h.Description)
-		d.whenToUse = strings.TrimSpace(h.WhenToUse)
-		d.manual = strings.EqualFold(fmt.Sprint(h.Manual), "true")
-		if d.description == "" {
-			return errors.New("SKILL.md has no description")
-		}
+
+	var h struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
+		WhenToUse   string `yaml:"when_to_use"`
+		Manual      any    `yaml:"disable-model-invocation"`
+	}
+	err := yaml.Unmarshal([]byte(strings.Join(lines[1:end], "\n")), &h)
+	if err != nil {
+		// Claude Code still loads a header with, for example, an unquoted ": ".
+		fields := looseFields(lines[1:end])
+		h.Name, h.Description, h.WhenToUse = fields["name"], fields["description"], fields["when_to_use"]
+		h.Manual = fields["disable-model-invocation"]
+	}
+	d.name = strings.TrimSpace(h.Name)
+	d.description = strings.TrimSpace(h.Description)
+	d.whenToUse = strings.TrimSpace(h.WhenToUse)
+	d.manual = slices.Contains([]string{"true", "yes", "on", "1"}, strings.ToLower(fmt.Sprint(h.Manual)))
+	if d.description != "" {
+		d.strict = err
 		return nil
 	}
-	return errors.New("the YAML header in SKILL.md has no closing --- line")
+	d.claude = true
+	d.description = firstLine(lines[end+1:])
+	if err != nil {
+		return fmt.Errorf("the YAML header in SKILL.md is not valid: %v", err)
+	}
+	return errors.New("SKILL.md has no description")
+}
+
+// firstLine is the description that Claude Code uses when there is none.
+func firstLine(lines []string) string {
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 // looseFields reads the top level "key: value" lines as text. A line with an

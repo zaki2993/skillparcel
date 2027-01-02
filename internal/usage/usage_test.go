@@ -92,6 +92,26 @@ func TestCount(t *testing.T) {
 	if got := res.Uses["alpha"].Last.UTC().Format(time.DateOnly); got < "2026-12-21" {
 		t.Errorf("alpha last use = %s", got)
 	}
+	// Since is the later start of the two tools.
+	day := func(s string) time.Time {
+		d, err := time.Parse(time.DateOnly, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	for path, when := range map[string]string{
+		filepath.Join(claude, "projects", "p", "a.jsonl"):         "2026-12-10",
+		filepath.Join(codex, "sessions", "2027", "01", "s.jsonl"): "2026-11-10",
+		filepath.Join(codex, "archived_sessions", "old.jsonl"):    "2026-10-10",
+	} {
+		if err := os.Chtimes(path, day(when), day(when)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := check(t, 1, want).Since; !got.Equal(day("2026-12-10")) {
+		t.Errorf("since = %v", got)
+	}
 	cache, err := os.ReadFile(opts.CachePath)
 	if err != nil {
 		t.Fatal(err)

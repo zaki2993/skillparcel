@@ -153,6 +153,10 @@ func TestBrokenAndLinks(t *testing.T) {
 	write(t, filepath.Join(folder, "lax", "SKILL.md"), "---\nname: lax\ndescription: Use when: always\n---\n")
 	write(t, filepath.Join(folder, "bad", "SKILL.md"), "---\nfoo: [\n---\n")
 	write(t, filepath.Join(folder, "no-header", "SKILL.md"), "# Title\n")
+	write(t, filepath.Join(folder, "open", "SKILL.md"), "---\nname: open\n")
+	write(t, filepath.Join(folder, "bom", "SKILL.md"), "\ufeff---\nname: bom\ndescription: Good.\n---\n")
+	write(t, filepath.Join(folder, "lax-no-name", "SKILL.md"), "---\ndescription: Use when: always\n---\n")
+	skill(t, filepath.Join(folder, "group"), "inner", "Good.", "")
 	write(t, filepath.Join(folder, "misnamed", "skill.md.txt"), "x")
 	write(t, filepath.Join(folder, "odd", "notes.txt"), "x")
 	if err := os.MkdirAll(filepath.Join(folder, "empty"), 0o755); err != nil {
@@ -167,12 +171,19 @@ func TestBrokenAndLinks(t *testing.T) {
 	r := Inspect([]agents.Agent{claudeAgent(folder, gone), otherAgent(folder)}, Options{ClaudeSettings: "none"})
 
 	both := []string{"Claude Code", "Pi"}
-	for name, severity := range map[string]Severity{
-		"bad": High, "no-header": High, "misnamed": High, "odd": Low, "empty": Low, "linked-file": Low,
-	} {
+	for name, severity := range map[string]Severity{"open": High, "misnamed": High, "odd": Low, "empty": Low} {
 		one(t, r, KindBroken, name, severity, both...)
 	}
-	if got := one(t, r, KindBroken, "bad", High, both...); !strings.Contains(got.Detail, "not valid") {
+	// Claude Code loads a skill without a description.
+	for _, name := range []string{"bad", "no-header", "linked-file"} {
+		one(t, r, KindBroken, name, Medium, "Pi")
+	}
+	for _, name := range []string{"group", "bom", "lax-no-name"} {
+		if got := find(r, KindBroken, name); len(got) != 0 {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if got := one(t, r, KindBroken, "bad", Medium, "Pi"); !strings.Contains(got.Detail, "not valid") {
 		t.Errorf("detail: %s", got.Detail)
 	}
 	if got := one(t, r, KindStrictHeader, "lax", Medium, both...); got.Fix != "Put the description in quotes." {
@@ -191,9 +202,16 @@ func TestBrokenAndLinks(t *testing.T) {
 			t.Errorf("link: %+v", l)
 		}
 	}
-	// Only the skill with the unquoted colon counts.
-	if l := r.Agents[0].Listing; l.Skills != 1 || l.Chars != len("lax")+len("Use when: always") {
-		t.Errorf("listing: %+v", l)
+	if l := r.Agents[0].Listing; l.Skills != 6 {
+		t.Errorf("Claude Code: %+v", l)
+	}
+	if l := r.Agents[1].Listing; l.Skills != 3 || l.Chars != len("lax")+len("bom")+len("lax-no-name")+2*len("Use when: always")+len("Good.") {
+		t.Errorf("Pi: %+v", l)
+	}
+	for _, s := range r.Agents[0].Skills {
+		if s.Name == "no-header" && s.Description != "# Title" {
+			t.Errorf("description without a header: %q", s.Description)
+		}
 	}
 }
 
@@ -230,6 +248,20 @@ func TestListFullAndUnused(t *testing.T) {
 		t.Errorf("unused: %+v", unused)
 	}
 
+	if !strings.Contains(unused.Title, "60 days") {
+		t.Errorf("title: %s", unused.Title)
+	}
+	// The text names the time that the logs cover.
+	opts.Since = now.Add(-20 * 24 * time.Hour)
+	r = Inspect(list, opts)
+	if got := one(t, r, KindUnused, "", Low, "Claude Code"); !strings.Contains(got.Title, "20 days") || r.NoUse() != "no use in the last 20 days" {
+		t.Errorf("short logs: %q, %q", got.Title, r.NoUse())
+	}
+	opts.Since = now.Add(-5 * 24 * time.Hour)
+	if got := find(Inspect(list, opts), KindUnused, ""); len(got) != 0 {
+		t.Errorf("unused with logs of 5 days: %+v", got)
+	}
+
 	opts.Usage = nil
 	r = Inspect(list, opts)
 	if len(find(r, KindUnused, "")) != 0 {
@@ -240,12 +272,22 @@ func TestListFullAndUnused(t *testing.T) {
 	}
 }
 
+func TestManualOnlyWords(t *testing.T) {
+	for word, want := range map[string]int{"true": 0, "yes": 0, "on": 0, "1": 0, "\"true\"": 0, "false": 1, "no": 1} {
+		dir := t.TempDir()
+		skill(t, dir, "alpha", "Good.", "disable-model-invocation: "+word+"\n")
+		if l := Inspect([]agents.Agent{claudeAgent(dir)}, Options{ClaudeSettings: "none"}).Agents[0].Listing; l.Skills != want {
+			t.Errorf("%s: %d skills in the list, want %d", word, l.Skills, want)
+		}
+	}
+}
+
 func TestCodexList(t *testing.T) {
 	dir := t.TempDir()
 	path := skill(t, dir, "alpha", strings.Repeat("d", 900), "disable-model-invocation: true\n")
 	l := Inspect([]agents.Agent{codexAgent(dir)}, Options{ClaudeSettings: "none"}).Agents[0].Listing
 	want := len("alpha") + len(filepath.Join(path, "SKILL.md"))
-	if l.Skills != 1 || l.Chars != want || l.Limit != 8000 || !l.Known || !strings.Contains(l.Note, "name") {
+	if l.Skills != 1 || l.Chars != want || l.Limit != 16000 || !l.Known || !strings.Contains(l.Note, "name") {
 		t.Errorf("listing %+v, want %d chars", l, want)
 	}
 }

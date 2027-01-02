@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,6 +27,9 @@ func TestDoctorText(t *testing.T) {
 	}
 
 	writeSkillDir(t, skills, "empty", "", nil, nil)
+	if err := os.WriteFile(filepath.Join(skills, "empty", "SKILL.md"), []byte("---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	code, out = runCLI(t, "doctor")
 	if code != 1 || !strings.Contains(out, "[High] An agent cannot load this skill: empty") ||
 		!strings.Contains(out, "Agents: Claude Code") || !strings.Contains(out, "Fix: ") || !strings.Contains(out, "~/.claude/skills/empty") {
@@ -53,7 +57,7 @@ func TestDoctorJSONAndUsage(t *testing.T) {
 	}
 
 	code, out = runCLI(t, "doctor", "--usage")
-	if code != 0 || !strings.Contains(out, "lax  never") {
+	if code != 0 || !strings.Contains(out, "lax  no use in the last day") {
 		t.Fatalf("usage: %d %q", code, out)
 	}
 }

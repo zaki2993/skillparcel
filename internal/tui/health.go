@@ -248,7 +248,7 @@ func (m Model) healthLayout(width, height int) healthLayout {
 	if height >= 14 {
 		l.top = append(l.top, "")
 	}
-	l.top = append(l.top, m.healthAgentLines(width, max(1, height/4))...)
+	l.top = append(l.top, m.healthAgentLines(width, max(1, height/3))...)
 	if height >= 10 {
 		l.top = append(l.top, m.hairline(width))
 	}
@@ -417,9 +417,9 @@ func (m Model) renderHealthList(width, height int) string {
 		r := m.theme.newRow(width, i == m.health.cursor)
 		mark, style := m.severityMark(issue.Severity)
 		r.cell(style, mark, 2)
-		side := issue.Skill
+		side := sanitizeOneLine(issue.Skill)
 		if side == "" {
-			side = strings.Join(issue.Agents, ", ")
+			side = sanitizeOneLine(strings.Join(issue.Agents, ", "))
 		}
 		// The title comes first. The skill or agents get the room that is left.
 		room := width - r.used
@@ -450,7 +450,7 @@ func (m Model) renderHealthList(width, height int) string {
 
 	r := m.theme.newRow(width, m.health.cursor == len(issues))
 	r.cell(m.theme.accent, "→", 2)
-	title := "Find skills that you never use"
+	title := "Find skills that you do not use"
 	if m.health.counts {
 		title = "Use of your skills"
 	}
@@ -540,7 +540,7 @@ func (m Model) healthUseLines(width, height int) []string {
 	report := m.health.report
 	switch {
 	case !m.health.counts:
-		add(m.theme.title, "Find skills that you never use")
+		add(m.theme.title, "Find skills that you do not use")
 		gap()
 		add(m.theme.body, "Skillparcel can count how often you use each skill.")
 		add(m.theme.accent, "Press enter to start.")
@@ -564,7 +564,7 @@ func (m Model) healthUseLines(width, height int) []string {
 		for _, u := range report.Use {
 			name := truncateWidth(sanitizeOneLine(u.Name), nameW)
 			line := m.theme.body.Render(name) + strings.Repeat(" ", nameW-lipgloss.Width(name)+2) +
-				m.theme.muted.Render(useText(u, time.Now()))
+				m.theme.muted.Render(useText(*report, u, time.Now()))
 			out = append(out, truncateStyledLine(line, width))
 		}
 	}
@@ -578,9 +578,9 @@ func (m Model) healthUseLines(width, height int) []string {
 	return out
 }
 
-func useText(u health.SkillUse, now time.Time) string {
+func useText(r health.Report, u health.SkillUse, now time.Time) string {
 	if u.Count == 0 {
-		return "never"
+		return r.NoUse()
 	}
 	age := "today"
 	if days := int(now.Sub(u.Last).Hours() / 24); days > 0 {
@@ -604,8 +604,17 @@ func (m Model) healthScrollMax() (maxScroll, page int) {
 	if n <= l.detailH {
 		return 0, 0
 	}
-	// The last line of the pane is the scroll hint.
-	return n - (l.detailH - 1), l.detailH - 1
+	page = detailPage(l.detailH)
+	return n - page, page
+}
+
+// detailPage is how many lines fit when the details scroll. The last line is the
+// scroll hint, but a very small pane needs all its lines for the fix.
+func detailPage(height int) int {
+	if height < 4 {
+		return max(1, height)
+	}
+	return height - 1
 }
 
 func (m *Model) scrollHealth(pages int) {
@@ -618,10 +627,10 @@ func (m Model) renderHealthDetail(width, height int) string {
 	if len(lines) <= height {
 		return fitLines(lines, height)
 	}
-	show := max(1, height-1)
+	show := detailPage(height)
 	start := min(m.health.scroll, len(lines)-show)
 	out := slices.Clone(lines[start : start+show])
-	if height > 1 {
+	if show < height {
 		out = append(out, m.theme.muted.Render(truncateWidth(
 			fmt.Sprintf("lines %d–%d of %d, pgup/pgdn", start+1, start+show, len(lines)), width)))
 	}

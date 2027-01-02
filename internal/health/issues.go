@@ -61,7 +61,7 @@ type Issue struct {
 
 const (
 	unusedAfter = 60 * 24 * time.Hour
-	// A newer skill had no fair chance of use yet.
+	// A newer skill had no fair chance of use yet, and shorter logs say too little.
 	newSkill      = 14 * 24 * time.Hour
 	maxSuggestion = 5
 	maxLinkNames  = 8
@@ -122,9 +122,9 @@ func (c *collector) sorted() []Issue {
 type entry struct {
 	seen   Seen // The first entry that leads to the folder.
 	agents []string
+	failed []string // The agents that do not load it.
 	claude []string // The agents that cut its text in their list.
 	paths  []string
-	chars  int  // The largest cost in one list.
 	logged bool // An agent whose logs we read has it in its list.
 }
 
@@ -142,11 +142,12 @@ func (in *inspector) check(views []View) {
 			}
 			e.agents = append(e.agents, v.Agent.Name)
 			e.paths = append(e.paths, s.Path)
-			chars, listed := in.cost(v.Agent, s)
-			if !listed {
+			if s.Err != nil {
+				e.failed = append(e.failed, v.Agent.Name)
+			}
+			if _, listed := in.cost(v.Agent, s); !listed {
 				continue
 			}
-			e.chars = max(e.chars, chars)
 			if v.Agent.Command == "claude" {
 				e.claude = append(e.claude, v.Agent.Name)
 			}
@@ -159,7 +160,7 @@ func (in *inspector) check(views []View) {
 	findings := in.audit(order)
 	for _, real := range order {
 		e := entries[real]
-		if e.seen.Err != nil {
+		if len(e.failed) > 0 {
 			in.broken(e)
 		} else {
 			in.longDescription(e)
@@ -196,7 +197,12 @@ func (in *inspector) broken(e *entry) {
 		issue.Title = "This folder may not be a working skill"
 		issue.Fix = "Add a normal SKILL.md file, or remove the folder if you do not need it."
 	}
-	in.addFor(e.agents, e, issue)
+	if d.claude {
+		issue.Severity = Medium
+		issue.Title = "Some agents may not load this skill"
+		issue.Fix = "Add a header with a name and a description to SKILL.md."
+	}
+	in.addFor(e.failed, e, issue)
 }
 
 // sentence starts text with a capital letter and ends it with a period.
@@ -525,6 +531,8 @@ func presentSkills(v View) map[string]string {
 	return skills.PresentSkillPaths([]agents.Agent{v.Agent}, found)
 }
 
+func daysBetween(from, to time.Time) int { return int(to.Sub(from).Hours() / 24) }
+
 func (in *inspector) usedLately(s Seen) bool {
 	since := in.opts.Now.Add(-unusedAfter)
 	return in.opts.Usage[s.Name].Last.After(since) || in.opts.Usage[filepath.Base(s.Path)].Last.After(since)
@@ -536,7 +544,14 @@ func (in *inspector) unused(order []string, entries map[string]*entry) {
 		return
 	}
 	var names, paths, agentNames []string
-	chars := 0
+	// Claude Code deletes old logs, so they can cover less than 60 days.
+	days := int(unusedAfter.Hours() / 24)
+	if !in.opts.Since.IsZero() {
+		days = min(days, daysBetween(in.opts.Since, in.opts.Now))
+	}
+	if days < int(newSkill.Hours()/24) {
+		return
+	}
 	for _, real := range order {
 		e := entries[real]
 		d := in.docs[real]
@@ -548,7 +563,6 @@ func (in *inspector) unused(order []string, entries map[string]*entry) {
 		}
 		paths = append(paths, e.paths...)
 		agentNames = append(agentNames, e.agents...)
-		chars += e.chars
 	}
 	if len(names) == 0 {
 		return
@@ -556,10 +570,9 @@ func (in *inspector) unused(order []string, entries map[string]*entry) {
 	slices.Sort(names)
 	issue := Issue{
 		Kind: KindUnused, Severity: Low, Paths: paths,
-		Title: "Some skills were not used in the last 60 days",
-		Detail: fmt.Sprintf("Claude Code and Codex history shows no use of: %s. Together they take %d characters of the skill list.",
-			strings.Join(names, ", "), chars),
-		Fix: "Remove or turn off the ones that you no longer need.",
+		Title:  fmt.Sprintf("Some skills were not used in the last %d days", days),
+		Detail: fmt.Sprintf("Claude Code and Codex history shows no use of: %s.", strings.Join(names, ", ")),
+		Fix:    "Remove or turn off the ones that you no longer need.",
 	}
 	for _, name := range agentNames {
 		in.issues.add(name, issue, "")

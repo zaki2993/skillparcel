@@ -17,18 +17,17 @@ const (
 	// claudeFraction is the share of the context window for the list.
 	// https://code.claude.com/docs/en/skills
 	claudeFraction = 0.01
-	// claudeWindow is the assumed context window in tokens.
-	// https://code.claude.com/docs/en/skills
-	claudeWindow = 200_000
+	// contextWindow is the assumed context window in tokens.
+	contextWindow = 200_000
 	// charsPerToken is a rough size of a token.
 	// https://code.claude.com/docs/en/skills
 	charsPerToken = 4
 )
 
 const (
-	// codexLimit is the list limit of Codex when the window is unknown.
+	// codexFraction is the share of the context window for the list.
 	// https://developers.openai.com/codex/skills
-	codexLimit = 8000
+	codexFraction = 0.02
 	// specDescriptionLimit is the Agent Skills limit for a description.
 	// https://developers.openai.com/codex/skills
 	specDescriptionLimit = 1024
@@ -36,7 +35,7 @@ const (
 
 const (
 	claudeNote = "This is an estimate for a 200k context window. Plugin and built-in skills are not counted."
-	codexNote  = "Codex lists only skill names and locations by default, so ask for a skill by its name."
+	codexNote  = "This is an estimate for a 200k context window. Codex lists only skill names and locations by default, so ask for a skill by its name."
 	otherNote  = "The list limit of this agent is not known."
 )
 
@@ -117,9 +116,9 @@ func (in *inspector) listing(a agents.Agent, seen []Seen) Listing {
 	l := Listing{Note: otherNote}
 	switch a.Command {
 	case "claude":
-		l = Listing{Known: true, Limit: int(in.fraction * claudeWindow * charsPerToken), Note: claudeNote}
+		l = Listing{Known: true, Limit: int(in.fraction * contextWindow * charsPerToken), Note: claudeNote}
 	case "codex":
-		l = Listing{Known: true, Limit: codexLimit, Note: codexNote}
+		l = Listing{Known: true, Limit: codexFraction * contextWindow * charsPerToken, Note: codexNote}
 	}
 	for _, s := range seen {
 		if chars, ok := in.cost(a, s); ok {

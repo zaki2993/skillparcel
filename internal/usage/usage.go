@@ -38,6 +38,9 @@ type Result struct {
 	Files   int            // Log files found.
 	Cached  int            // Log files taken from the cache.
 	Skipped int            // Files and folders that could not be read.
+	// Since is when the logs of each tool have started. Claude Code deletes old
+	// logs, so an earlier use is not known. With two tools it is the later start.
+	Since time.Time
 }
 
 // maxLine drops a longer line, so one broken file cannot fill the memory.
@@ -102,6 +105,20 @@ func Count(ctx context.Context, opts Options) (Result, error) {
 		list(ctx, root.dir, root.codex, &files, &res.Skipped)
 	}
 	res.Files = len(files)
+	var oldest [2]time.Time // Claude Code, Codex.
+	for _, f := range files {
+		i := 0
+		if f.codex {
+			i = 1
+		}
+		if oldest[i].IsZero() || f.mtime.Before(oldest[i]) {
+			oldest[i] = f.mtime
+		}
+	}
+	res.Since = oldest[0]
+	if oldest[1].After(res.Since) {
+		res.Since = oldest[1]
+	}
 
 	old := readCache(opts.CachePath)
 	next := cacheFile{Version: cacheVersion, Files: make(map[string]fileEntry, len(files))}
