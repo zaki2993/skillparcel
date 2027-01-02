@@ -343,7 +343,7 @@ func revertRecord(rc RecordChange, name string, steps []Step) *store.SkillRecord
 
 	rec := cloneRecord(rc.Before)
 	for _, c := range kept {
-		at := func(path string) bool { return path != "" && agents.ResolvePath(path) == agents.ResolvePath(c.Path) }
+		at := func(path string) bool { return isCopy(path, c) }
 		switch c.Kind {
 		case Created: // The copy stays on disk, so it stays owned.
 			if rc.After == nil || !slices.ContainsFunc(rc.After.Owned, at) {
@@ -382,16 +382,21 @@ func revertRecord(rc RecordChange, name string, steps []Step) *store.SkillRecord
 	return rec
 }
 
-// withoutDeleted returns a copy of after without the copies that undo deleted.
+// isCopy reports whether path is the copy of c. Links can lead to another place
+// now, so the recorded paths count first.
+func isCopy(path string, c FileChange) bool {
+	return path != "" && (path == c.Path || path == c.Real || realPath(path) == c.Real)
+}
+
+// withoutDeleted returns a copy of after without the copies that undo deleted
+// or that were gone already.
 func withoutDeleted(after *store.SkillRecord, name string, steps []Step) *store.SkillRecord {
 	rec := cloneRecord(after)
 	for _, s := range steps {
-		if s.Change.Name != name || s.Action != Delete {
+		if s.Change.Name != name || s.Change.Kind != Created || s.Action == Keep {
 			continue
 		}
-		at := func(path string) bool {
-			return path != "" && agents.ResolvePath(path) == agents.ResolvePath(s.Change.Path)
-		}
+		at := func(path string) bool { return isCopy(path, s.Change) }
 		rec.Owned = slices.DeleteFunc(rec.Owned, at)
 		for id, result := range rec.Results {
 			if at(result.Path) {

@@ -2,6 +2,7 @@ package history
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -319,6 +320,69 @@ func TestUndoPartialInstallOverAnOldRecord(t *testing.T) {
 	got := find(e.state(), "demo")
 	if got == nil || got.Hash != v2.Hash || !slices.Equal(got.Agents, []string{"claude"}) || !slices.Equal(got.Owned, []string{agents.ResolvePath(second)}) {
 		t.Fatalf("record: %+v", got)
+	}
+}
+
+func TestUndoPartialInstallKeepsTheRightCopies(t *testing.T) {
+	type place struct{ codex, claude, pi string }
+	for name, c := range map[string]struct {
+		change func(t *testing.T, e env, p place)
+		want   []string // Agents that the record still has.
+	}{
+		"a link leads to another folder now": {func(t *testing.T, e env, p place) {
+			link := filepath.Dir(p.claude)
+			next := filepath.Join(e.root, "real-new")
+			if err := errors.Join(os.MkdirAll(next, 0o755), os.Remove(link), os.Symlink(next, link)); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"claude"}},
+		"a copy is a link to the other copy now": {func(t *testing.T, e env, p place) {
+			if err := errors.Join(os.RemoveAll(p.claude), os.Symlink(p.codex, p.claude)); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"claude"}},
+		"one copy is gone and one has an edit": {func(t *testing.T, e env, p place) {
+			if err := os.RemoveAll(p.codex); err != nil {
+				t.Fatal(err)
+			}
+			e.write(filepath.Join(p.claude, "mine.txt"), "my edit")
+		}, []string{"claude"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			claude, pi, realOld := filepath.Join(e.root, "agents", "claude"), filepath.Join(e.root, "agents", "pi"), filepath.Join(e.root, "real-old")
+			if err := errors.Join(os.MkdirAll(realOld, 0o755), os.MkdirAll(filepath.Dir(claude), 0o755), os.Symlink(realOld, claude)); err != nil {
+				t.Fatal(err)
+			}
+			e.all = append(e.all, agents.Agent{Name: "Claude", Command: "claude", Folders: []string{claude}}, agents.Agent{Name: "Pi", Command: "pi", Folders: []string{pi}})
+			s := e.skill("demo", "one")
+			p := place{filepath.Join(e.folder, "demo"), filepath.Join(claude, "demo"), filepath.Join(pi, "demo")}
+			tx := Begin(e.statePath, "Install demo")
+			rec := record(s, p.codex)
+			rec.Agents, rec.Owned = nil, nil
+			for id, dest := range map[string]string{"codex": p.codex, "claude": p.claude, "pi": p.pi} {
+				if err := skills.Install(s, filepath.Dir(dest)); err != nil {
+					t.Fatal(err)
+				}
+				tx.Created(dest, s.Hash)
+				rec.Agents = append(rec.Agents, id)
+				rec.Owned = append(rec.Owned, agents.ResolvePath(dest))
+				rec.Results[id] = store.Result{Path: dest, Installed: true}
+			}
+			owned := agents.ResolvePath(p.claude)
+			e.commit(tx, store.State{}, store.State{Skills: []store.SkillRecord{rec}})
+			c.change(t, e, p)
+
+			if res := e.undo(); res.Complete() {
+				t.Fatalf("result: %+v", res)
+			}
+			wantGone(t, p.codex)
+			wantGone(t, p.pi)
+			got := find(e.state(), "demo")
+			if got == nil || !slices.Equal(got.Agents, c.want) || !slices.Equal(got.Owned, []string{owned}) || len(got.Results) != 1 {
+				t.Fatalf("record: %+v", got)
+			}
+		})
 	}
 }
 
