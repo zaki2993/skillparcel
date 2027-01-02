@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/parcel"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/update"
 )
@@ -37,6 +38,8 @@ const (
 	modalParcelDelete
 	modalUnlink
 	modalOffUnused
+	modalParcelPack
+	modalParcelOpen
 )
 
 type modalState struct {
@@ -108,6 +111,13 @@ type modalState struct {
 	paths      []string // Broken links to remove.
 	listChoice int      // 0 = the action, 1 = Cancel.
 	listScroll int
+
+	// Pack dialog, and the parcel behind an opened preview.
+	shared     parcel.Shared
+	left       []parcel.LeftOut
+	packFile   string
+	packExists bool
+	opened     *openedParcel
 
 	// Update loading & preview modal state.
 	updateLoadingName string
@@ -251,7 +261,7 @@ func (m *Model) closeModal() {
 }
 
 func (m *Model) refreshModalTheme() {
-	if m.modal.kind == modalParcelName {
+	if m.modal.kind == modalParcelName || m.modal.kind == modalParcelOpen {
 		m.modal.nameInput.SetStyles(inputStyles(m.theme))
 	}
 	if m.modal.kind != modalAddCustom {
@@ -270,7 +280,9 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateParcelName(msg)
 	case modalParcelPick:
 		return m.updateParcelPick(msg)
-	case modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused:
+	case modalParcelOpen:
+		return m.updateParcelOpen(msg)
+	case modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused, modalParcelPack:
 		return m.updateListModal(msg)
 	case modalAddCustom:
 		return m.updateAddCustomModal(msg)
@@ -922,8 +934,11 @@ func (m Model) renderModal(width, height int) string {
 		return m.renderDialog(width, height, m.syncDialog())
 	case modalInstallLoading:
 		count := len(m.modal.loadingNames)
-		return m.renderDialog(width, height, m.loadingDialog("Preparing install…",
-			fmt.Sprintf("Downloading and checking %d %s.", count, pluralize(count, "skill", "skills")),
+		text := fmt.Sprintf("Downloading and checking %d %s.", count, pluralize(count, "skill", "skills"))
+		if m.modal.opened != nil {
+			text = "Downloading and checking the parcel."
+		}
+		return m.renderDialog(width, height, m.loadingDialog("Preparing install…", text,
 			strings.Join(m.modal.loadingNames, ", ")))
 	case modalUpdateLoading:
 		return m.renderDialog(width, height, m.loadingDialog("Checking for updates…",
@@ -1031,6 +1046,10 @@ func (m Model) choiceDialog() dialog {
 		return m.parcelPickDialog()
 	case modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused:
 		return m.listDialog()
+	case modalParcelPack:
+		return m.packDialog()
+	case modalParcelOpen:
+		return m.parcelOpenDialog()
 	case modalInstallPreview:
 		return dialog{maxW: 88, title: m.installPreviewTitle(), content: m.installPreviewLines,
 			buttons: []string{"Install", "Cancel"}, choice: m.modal.installChoice, scroll: m.modal.previewScroll}
@@ -1063,7 +1082,7 @@ func (m Model) choiceDialog() dialog {
 func (m Model) currentModalMaxScroll() int {
 	switch m.modal.kind {
 	case modalInstallPreview, modalShareConfirm, modalRepairConfirm, modalRemoveConfirm, modalUpdatePreview, modalUndoConfirm,
-		modalParcelPick, modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused:
+		modalParcelPick, modalParcelUse, modalParcelDelete, modalUnlink, modalOffUnused, modalParcelPack:
 	default:
 		return 0
 	}
@@ -1162,6 +1181,16 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 		}
 	}
 
+	// With dependencies, the notes show in their section.
+	if len(depIndices) == 0 {
+		for _, note := range m.modal.installNotes {
+			appendWrapped("", note, m.theme.statusWarn)
+		}
+		if len(m.modal.installNotes) > 0 {
+			content = append(content, "")
+		}
+	}
+
 	renderedPrimary := 0
 	for _, entry := range m.modal.installEntries {
 		if entry.Prepared.IsDep {
@@ -1188,7 +1217,11 @@ func (m Model) installPreviewLinesWithOffsets(innerW int) ([]string, map[int]int
 			content = append(content, m.theme.muted.Render(truncateWidth(strings.Join(parts[1:], " · "), innerW)))
 		}
 		appendAuditLines(entry, "  ")
-		renderExceptions(entry, "  ")
+		if entry.Prepared.Keep != "" {
+			appendWrapped("  ", "! "+sanitizeOneLine(entry.Prepared.Keep), m.theme.statusWarn)
+		} else {
+			renderExceptions(entry, "  ")
+		}
 		for _, miss := range entry.Prepared.MissingDeps {
 			label := sanitizeOneLine(miss.Name)
 			if label == "" {
@@ -1363,6 +1396,9 @@ func (m Model) installPreviewTitle() string {
 		} else {
 			primary++
 		}
+	}
+	if m.modal.opened != nil {
+		return fmt.Sprintf("Open parcel %s?", sanitizeOneLine(m.modal.opened.shared.Name))
 	}
 	title := fmt.Sprintf("Install %d %s?", primary, pluralize(primary, "skill", "skills"))
 	if primary == 0 && selectedDeps == 0 {

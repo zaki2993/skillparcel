@@ -20,6 +20,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/off"
+	"github.com/zaki2993/skillparcel/internal/parcel"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -35,6 +36,7 @@ type PreparedSkill struct {
 	RequiredBy  []string
 	MissingDeps []skills.MissingDep
 	DepCapped   bool
+	Keep        string // Why the local copy stays. Nothing is written for it.
 }
 
 type installPreparedMsg struct {
@@ -537,6 +539,7 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 		m.installCancel()
 		m.installCancel = nil
 	}
+	opened := m.modal.opened
 	fallback := m.installFallbackQuery
 	m.installFallbackQuery = ""
 	if msg.err != nil {
@@ -561,6 +564,9 @@ func (m Model) updateInstallAsync(msg installPreparedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.openInstallPreviewModal(entries)
+	if opened != nil {
+		m.modal.opened, m.modal.installNotes = opened, opened.notes
+	}
 	return m, nil
 }
 
@@ -645,6 +651,9 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 			}
 		}
 
+		if p.Keep != "" {
+			blockReason = p.Keep
+		}
 		switch {
 		case offErr != nil:
 			blockReason = sanitizeOneLine(offErr.Error())
@@ -688,7 +697,7 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 			HighRisk:    highRisk,
 			Targets:     previewTargets,
 			// Clean dependencies start checked; scripts, conflicts, or high-risk findings need an explicit opt-in.
-			Selected: !p.IsDep || (len(scriptPaths) == 0 && !slicesHasBlocked(previewTargets) && !highRisk),
+			Selected: p.Keep == "" && !p.IsDep || p.IsDep && (len(scriptPaths) == 0 && !slicesHasBlocked(previewTargets) && !highRisk),
 		})
 	}
 	uncheckOrphanDeps(entries)
@@ -794,6 +803,7 @@ func (m *Model) confirmInstall() {
 	blockedTotal := 0
 	stateChanged := false
 	var skipNotes []string
+	opened := m.modal.opened
 
 	for _, entry := range entries {
 		if !entry.Selected {
@@ -940,6 +950,15 @@ func (m *Model) confirmInstall() {
 		after = fresh
 	}
 	note := commitHistory(tx, before, after)
+	// The parcel is not part of the undo entry.
+	parcelNote := ""
+	if opened != nil && saveErr == nil {
+		if name, err := parcel.SaveOpened(m.statePath, opened.shared); err != nil {
+			parcelNote = sentence(fmt.Errorf("cannot save the parcel: %w", err))
+		} else {
+			parcelNote = fmt.Sprintf("Saved parcel %s.", sanitizeOneLine(name))
+		}
+	}
 	if stateChanged && saveErr == nil {
 		m.dropOldUpdateBadges(fresh)
 		m.state = fresh
@@ -954,6 +973,9 @@ func (m *Model) confirmInstall() {
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	m.closeModal()
+	if opened != nil {
+		m.refreshParcels()
+	}
 	if saveErr != nil {
 		m.setDone(fmt.Sprintf("Installed files, but cannot save state: %v", saveErr), statusToneErr, tx, note)
 		return
@@ -982,10 +1004,14 @@ func (m *Model) confirmInstall() {
 		parts = append(parts, "for "+strings.Join(names, ", "))
 	}
 	msg := strings.Join(parts, " · ")
-	if msg == "" {
-		msg = "No copies installed."
-	} else {
+	switch {
+	case msg != "":
 		msg += "."
+	case parcelNote == "":
+		msg = "No copies installed."
+	}
+	if parcelNote != "" {
+		msg = strings.TrimSpace(msg + " " + parcelNote)
 	}
 	if hints := collectReloadHints(installedAgentList); hints != "" {
 		msg += " " + hints

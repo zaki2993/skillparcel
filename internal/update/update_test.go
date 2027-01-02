@@ -239,10 +239,10 @@ func TestUpdateRound1SafetyGuards(t *testing.T) {
 	}
 
 	// resolveSafeRepoDir rejects control chars and traversal.
-	if _, _, err := resolveSafeRepoDir(home, home, "skills/\x00bad"); err == nil {
+	if _, _, err := ResolveSafeRepoDir(home, home, "skills/\x00bad"); err == nil {
 		t.Fatal("expected control-char rejection")
 	}
-	if _, _, err := resolveSafeRepoDir(home, home, "../escape"); err == nil {
+	if _, _, err := ResolveSafeRepoDir(home, home, "../escape"); err == nil {
 		t.Fatal("expected traversal rejection")
 	}
 

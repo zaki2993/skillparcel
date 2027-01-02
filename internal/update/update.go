@@ -324,7 +324,7 @@ func checkGitHubJob(repoRoot, realRoot string, repo github.Repo, sha string, rec
 	var targetDir, cleanRel string
 	var err error
 	if relPath != "" && relPath != "." {
-		targetDir, cleanRel, err = resolveSafeRepoDir(repoRoot, realRoot, relPath)
+		targetDir, cleanRel, err = ResolveSafeRepoDir(repoRoot, realRoot, relPath)
 	}
 	if targetDir == "" || err != nil {
 		targetDir, cleanRel, err = findSkillInRepo(repoRoot, realRoot, rec.Name)
@@ -633,7 +633,9 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-func resolveSafeRepoDir(repoRoot, realRoot, rawPath string) (targetDir, cleanRel string, err error) {
+// ResolveSafeRepoDir returns the folder rawPath inside a repository checkout.
+// It refuses paths and links that leave the checkout.
+func ResolveSafeRepoDir(repoRoot, realRoot, rawPath string) (targetDir, cleanRel string, err error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || trimmed == "." {
 		return repoRoot, ".", nil

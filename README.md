@@ -58,7 +58,7 @@ Press `2` for Installed. It shows the skills that Skillparcel manages and your p
 | File viewer | `←`/`→`, `Tab`, or `Shift+Tab` switch files. `[`/`]` switch previewed skills. `↑`/`↓` or `j`/`k` scroll. `g`/`G` jump to top or end. `v` or `Esc` close. |
 | Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
 | Health | `↑`/`↓` or `j`/`k` move. `Enter` opens the skill in Installed. `v` views files. `r` scans again. `PgUp`/`PgDn` scroll the details. On the last row, `Enter` starts or stops the use count. On broken links, `Enter` removes them. On unused skills, `Enter` turns them off. |
-| Parcels | `↑`/`↓` or `j`/`k` move. `Enter` uses a parcel. `n` makes one, `e` edits it, and `d` deletes the group. In the list of skills, `Space` toggles, `/` filters, and `Enter` saves. |
+| Parcels | `↑`/`↓` or `j`/`k` move. `Enter` uses a parcel. `n` makes one, `e` edits it, and `d` deletes the group. `p` packs it into a file, and `O` opens a parcel. In the list of skills, `Space` toggles, `/` filters, and `Enter` saves. |
 
 </details>
 
@@ -85,11 +85,13 @@ skillparcel update --all
 | `skillparcel on <name>...` | Turns skills on. Options: `--all`. |
 | `skillparcel use <parcel>` | Turns on one parcel and turns off the other parcels. |
 | `skillparcel parcel` | Lists your parcels. `parcel save <name> <skill>...` makes one. `parcel delete <name>` deletes the group. |
+| `skillparcel pack <parcel>` | Writes a file that names the skills of a parcel. Options: `--all`, `-o <file>`. |
+| `skillparcel open <file>` | Installs the skills of a parcel file or of `owner/repo`. |
 | `skillparcel undo` | Undoes the last change to your skills. Options: `--list`, `--forget`. |
 | `skillparcel doctor` | Shows what your agents see and what to fix. It exits with `1` for a High issue. Options: `--usage`, `--json`. |
 | `skillparcel --help`, `--version` | Prints the help or the version. |
 
-`add`, `remove`, `sync`, `update`, `off`, `on`, `use`, `parcel`, and `undo` ask before they write. Pass `-y` or `--yes` to skip the question. Without a terminal, they only print a preview unless you pass `--yes`.
+`add`, `remove`, `sync`, `update`, `off`, `on`, `use`, `parcel`, `pack`, `open`, and `undo` ask before they write. Pass `-y` or `--yes` to skip the question. Without a terminal, they only print a preview unless you pass `--yes`.
 
 Exit codes: `0` for success or cancel, `1` for a failure, and `2` for a bad argument or flag.
 
@@ -107,6 +109,20 @@ A parcel is a named group of skills that you turn on together, for example `web`
 skillparcel parcel save web frontend-design impeccable
 skillparcel use web
 ```
+
+## Share a parcel
+
+Pack a parcel into one small file. Open it on another computer to get the exact same skills.
+
+```sh
+skillparcel pack web
+skillparcel open web.parcel.json
+skillparcel open owner/repo
+```
+
+The file names each skill, its GitHub commit, and a hash of its content. It holds no local path and no user name. A skill with no GitHub source, or with your own edits, stays out, and `pack` tells you why. To share through a public repository, put the file in its root as `skillparcel.json`.
+
+`open` shows a preview first. It does not install a skill when the content does not match the hash, and it keeps your own skill when one has the same name.
 
 ## Health
 

@@ -95,6 +95,12 @@ func (m Model) updateParcels(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.parcelCursor = max(0, min(len(m.parcelRows)-1, m.parcelCursor+1))
 	case key.Matches(km, m.keys.New):
 		return m, m.openParcelName()
+	case key.Matches(km, m.keys.Open):
+		return m, m.openParcelOpen()
+	case key.Matches(km, m.keys.Pack):
+		if ok {
+			return m, m.startPack(row)
+		}
 	case key.Matches(km, m.keys.Edit):
 		if ok {
 			m.openParcelPick(row.Name, row.Name, row.Skills)
@@ -112,9 +118,9 @@ func (m Model) updateParcels(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) parcelHints() []keyHint {
-	hints := []keyHint{{"↑↓", "move", 6}, {"n", "new", 1}}
+	hints := []keyHint{{"↑↓", "move", 7}, {"n", "new", 1}, {"O", "open", 2}}
 	if len(m.parcelRows) > 0 {
-		hints = append(hints, keyHint{"enter", "use", 0}, keyHint{"e", "edit", 3}, keyHint{"d", "delete", 4})
+		hints = append(hints, keyHint{"enter", "use", 0}, keyHint{"p", "pack", 3}, keyHint{"e", "edit", 4}, keyHint{"d", "delete", 5})
 	}
 	return hints
 }
@@ -137,7 +143,7 @@ func (m Model) renderParcels(width, height int) string {
 	bodyH := max(1, height-len(lines))
 	if count == 0 {
 		lines = append(lines, styledLines(m.theme.body, wrapWords(parcelAbout, min(width, maxDetailW)))...)
-		lines = append(lines, styledLines(m.theme.accent, wrapWords("Press n to make one from your skills.", width))...)
+		lines = append(lines, styledLines(m.theme.accent, wrapWords("Press n to make one from your skills, or O to open one.", width))...)
 		return fitLines(lines, height)
 	}
 
@@ -645,6 +651,8 @@ func (m *Model) confirmList() {
 			return
 		}
 		m.setStatus(fmt.Sprintf("Deleted parcel %s.", sanitizeOneLine(d.parcelName)), statusToneOk)
+	case modalParcelPack:
+		m.writePack(d)
 	case modalUnlink:
 		removed, problems, saved, err := history.Unlink(m.statePath, d.paths)
 		m.refreshInstalledCache()

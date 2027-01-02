@@ -54,6 +54,8 @@ Commands:
   on <name>...     Turn skills on again. Use --all for every off skill.
   use <parcel>     Turn one group of skills on and the other groups off.
   parcel           List, save, or delete groups of skills.
+  pack <parcel>    Write a file that names the skills of a parcel.
+  open <file>      Install the skills of a parcel file.
 
 Flags:
   -h, --help       Show this help.
@@ -121,6 +123,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runUse(fs.Args()[1:], stdout, stderr)
 		case "parcel":
 			return runParcel(fs.Args()[1:], stdout, stderr)
+		case "pack":
+			return runPack(fs.Args()[1:], stdout, stderr)
+		case "open":
+			return runOpen(fs.Args()[1:], stdout, stderr)
 		case "doctor":
 			return runDoctor(fs.Args()[1:], stdout, stderr)
 		default:
