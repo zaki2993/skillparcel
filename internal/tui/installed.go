@@ -1890,7 +1890,7 @@ func (m Model) renderInstalledInspector(width, height int) string {
 		}
 		if len(wrapped) > limit {
 			wrapped = wrapped[:limit]
-			wrapped[limit-1] = truncateWidth(wrapped[limit-1], max(1, d.w-1)) + "…"
+			wrapped[limit-1] = cutLine(wrapped[limit-1], d.w)
 		}
 		d.add(styledLines(m.theme.body, wrapped)...)
 	}

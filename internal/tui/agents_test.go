@@ -222,8 +222,8 @@ func TestAddCustomAgentModalValidationAndSave(t *testing.T) {
 		t.Fatalf("ctrl+c inside modal returned %T, want tea.QuitMsg", quitCmd())
 	}
 
-	// Replace name with "Cursor", switch to folder, try invalid relative path.
-	m.modal.nameInput.SetValue("Cursor")
+	// Replace name with "Windsurf", switch to folder, try invalid relative path.
+	m.modal.nameInput.SetValue("Windsurf")
 	m, _ = updateModel(m, keyPress(tea.KeyTab, "", 0))
 	if m.modal.focusField != 1 {
 		t.Fatalf("focusField = %d, want 1", m.modal.focusField)
@@ -243,21 +243,21 @@ func TestAddCustomAgentModalValidationAndSave(t *testing.T) {
 	}
 
 	// Valid name + ~/my-skills adds custom agent, auto-checks, and moves cursor.
-	m.modal.nameInput.SetValue("Cursor")
+	m.modal.nameInput.SetValue("Windsurf")
 	m.modal.folderInput.SetValue("~/my-skills")
 	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
 	if m.modal.kind != modalNone {
 		t.Fatalf("modal stayed open after valid submit: %q", m.modal.errMsg)
 	}
-	if !strings.Contains(m.status, `Added custom agent "Cursor"`) {
+	if !strings.Contains(m.status, `Added custom agent "Windsurf"`) {
 		t.Errorf("status = %q, want added message", m.status)
 	}
 	last := m.allAgents[len(m.allAgents)-1]
 	wantFolder := filepath.Join(home, "my-skills")
-	if !last.Custom || last.Name != "Cursor" || last.Command != "custom:cursor" || last.Folders[0] != wantFolder {
+	if !last.Custom || last.Name != "Windsurf" || last.Command != "custom:windsurf" || last.Folders[0] != wantFolder {
 		t.Fatalf("added custom agent = %+v", last)
 	}
-	if !m.selected["custom:cursor"] {
+	if !m.selected["custom:windsurf"] {
 		t.Fatal("added custom agent should be auto-checked")
 	}
 	if m.agentCursor != len(m.allAgents)-1 {
@@ -270,10 +270,10 @@ func TestAddCustomAgentModalValidationAndSave(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("store.Load = %+v, %v, %v", got, found, err)
 	}
-	if !reflect.DeepEqual(got.Agents, []string{"codex", "custom:cursor"}) {
-		t.Errorf("saved agents = %v, want [codex custom:cursor]", got.Agents)
+	if !reflect.DeepEqual(got.Agents, []string{"codex", "custom:windsurf"}) {
+		t.Errorf("saved agents = %v, want [codex custom:windsurf]", got.Agents)
 	}
-	wantCustom := []store.CustomAgent{{ID: "custom:cursor", Name: "Cursor", Folder: wantFolder}}
+	wantCustom := []store.CustomAgent{{ID: "custom:windsurf", Name: "Windsurf", Folder: wantFolder}}
 	if !reflect.DeepEqual(got.Custom, wantCustom) {
 		t.Errorf("saved custom = %+v, want %+v", got.Custom, wantCustom)
 	}

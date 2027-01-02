@@ -44,6 +44,7 @@ Usage:
 Commands:
   agents           Show detected agents and their skills folders.
   list             Show managed and personal skills with agent status.
+  suggest          Show skills for the folder that you are in.
   add <source>     Install a skill from owner/repo, GitHub URL, or local folder.
   remove <name>    Remove unchanged managed copies of a skill.
   sync             Repair missing copies of managed skills.
@@ -105,6 +106,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runAgents(fs.Args()[1:], stdout, stderr)
 		case "list":
 			return runList(fs.Args()[1:], stdout, stderr)
+		case "suggest":
+			return runSuggest(fs.Args()[1:], stdout, stderr)
 		case "add":
 			return runAdd(fs.Args()[1:], stdout, stderr)
 		case "remove":
@@ -163,6 +166,7 @@ func runTUI(stderr io.Writer, initialTab tui.Tab) int {
 	}
 	cacheDir, _ := store.CacheDir()
 
+	projectDir, _ := os.Getwd() // Without it there are no suggestions.
 	detections := agents.Detect(all, exec.LookPath)
 	claudeDir, codexDir := health.LogDirs(home)
 	if err := tui.Run(tui.Options{
@@ -170,6 +174,7 @@ func runTUI(stderr io.Writer, initialTab tui.Tab) int {
 		ConfigPath:     cfgPath,
 		StatePath:      statePath,
 		CacheDir:       cacheDir,
+		ProjectDir:     projectDir,
 		ClaudeDir:      claudeDir,
 		CodexDir:       codexDir,
 		Config:         cfg,

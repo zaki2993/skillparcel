@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +9,55 @@ import (
 
 	"github.com/zaki2993/skillparcel/internal/github"
 )
+
+func TestFilterShowsCopiesOnce(t *testing.T) {
+	c := Catalog{Entries: []Entry{
+		{Name: "review", Repo: "small/copy", Description: "Review code.", Stars: 5, Installs: 1000},
+		{Name: "review", Repo: "big/source", Description: "Review code.", Stars: 900, Installs: 10},
+		{Name: "review", Repo: "other/own", Description: "Another text.", Stars: 1},
+	}}
+	got := c.Filter(Query{})
+	if len(got) != 2 || got[0].Repo != "big/source" || got[0].Copies != 1 || got[1].Repo != "other/own" {
+		t.Fatalf("Filter = %+v", got)
+	}
+	got = c.Filter(Query{Text: "small/copy"})
+	if len(got) != 1 || got[0].Repo != "small/copy" || got[0].Copies != 1 {
+		t.Fatalf("Filter(small/copy) = %+v", got)
+	}
+}
+
+func TestSpreadLimitsOneRepository(t *testing.T) {
+	var list []Entry
+	for i := range 6 {
+		list = append(list, Entry{Name: fmt.Sprintf("a%d", i), Repo: "o/a"})
+	}
+	for i := range 8 {
+		list = append(list, Entry{Name: fmt.Sprintf("b%d", i), Repo: fmt.Sprintf("o/b%d", i)})
+	}
+	var names []string
+	for _, e := range Spread(list) {
+		names = append(names, e.Name)
+	}
+	want := "a0 a1 b0 b1 b2 b3 b4 b5 a2 a3 b6 b7 a4 a5"
+	if got := strings.Join(names, " "); got != want {
+		t.Fatalf("Spread = %s, want %s", got, want)
+	}
+	if list[2].Name != "a2" {
+		t.Error("Spread changed its argument")
+	}
+}
+
+func TestPopularOrder(t *testing.T) {
+	c := Catalog{Entries: []Entry{
+		{Name: "installs", Repo: "a/a", Stars: 20, Installs: 1000000},
+		{Name: "both", Repo: "b/b", Stars: 10000, Installs: 100000},
+		{Name: "stars", Repo: "c/c", Stars: 100000, Installs: 100},
+	}}
+	got := c.Filter(Query{})
+	if got[0].Name != "both" || got[1].Name != "installs" || got[2].Name != "stars" {
+		t.Fatalf("popular order = %+v", got)
+	}
+}
 
 func TestLoadEmbedded(t *testing.T) {
 	cat, err := Load()

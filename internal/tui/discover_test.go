@@ -45,7 +45,7 @@ func sampleDiscoverCatalog() *catalog.Catalog {
 				GitHubURL:   "https://github.com/supabase/agent-skills/tree/main/skills/postgres-tuning",
 				Description: "Tune PostgreSQL queries, indexes, and schema migrations.",
 				Stars:       42000,
-				Installs:    120000,
+				Installs:    400000,
 				License:     "Apache-2.0",
 				Official:    true,
 				Categories:  []string{"Backend"},
@@ -67,7 +67,7 @@ func sampleDiscoverCatalog() *catalog.Catalog {
 				GitHubURL:   "https://github.com/ops/infra-skills/tree/main/skills/docker-deploy",
 				Description: "Deploy containers reliably with Docker and Kubernetes.",
 				Stars:       8000,
-				Installs:    40000,
+				Installs:    200000,
 				Categories:  []string{"DevOps"},
 			},
 		},
@@ -87,14 +87,15 @@ func assertBounds(t *testing.T, label string, content string, width, height int)
 	}
 }
 
-func TestDiscoverLoadsEmbeddedCatalogSortedByStars(t *testing.T) {
+func TestDiscoverLoadsEmbeddedCatalogPopular(t *testing.T) {
 	m := NewModel(Options{InitialTab: TabDiscover})
 	if len(m.discoverItems) <= 500 {
 		t.Fatalf("embedded catalog loaded %d items, want > 500", len(m.discoverItems))
 	}
-	if m.discoverSort != catalog.SortStars {
-		t.Fatalf("default sort = %q, want %q", m.discoverSort, catalog.SortStars)
+	if m.discoverSort != catalog.SortPopular {
+		t.Fatalf("default sort = %q, want %q", m.discoverSort, catalog.SortPopular)
 	}
+	m, _ = updateModel(m, keyPress('s', "s", 0))
 	for i := 1; i < len(m.discoverItems); i++ {
 		if m.discoverItems[i].Stars > m.discoverItems[i-1].Stars {
 			t.Fatalf("items not sorted by stars desc at index %d: %d > %d",
@@ -159,12 +160,13 @@ func TestDiscoverSortToggle(t *testing.T) {
 		Catalog:    sampleDiscoverCatalog(),
 	})
 
-	// Default Stars desc: postgres-tuning (42k) first.
+	// Default popular: postgres-tuning first.
 	if m.discoverItems[0].Name != "postgres-tuning" {
 		t.Fatalf("stars sort first = %q, want postgres-tuning", m.discoverItems[0].Name)
 	}
 
-	// Toggle -> Installs desc: alpha-css (900k) first.
+	// Toggle -> Stars, then Installs desc: alpha-css (900k) first.
+	m, _ = updateModel(m, keyPress('s', "s", 0))
 	m, _ = updateModel(m, keyPress('s', "s", 0))
 	if m.discoverSort != catalog.SortInstalls || m.discoverItems[0].Name != "alpha-css" {
 		t.Fatalf("installs sort: mode=%q first=%q, want installs/alpha-css", m.discoverSort, m.discoverItems[0].Name)
@@ -176,10 +178,10 @@ func TestDiscoverSortToggle(t *testing.T) {
 		t.Fatalf("name sort: mode=%q order=%q,%q", m.discoverSort, m.discoverItems[0].Name, m.discoverItems[1].Name)
 	}
 
-	// Toggle -> back to Stars desc.
+	// Toggle -> back to popular.
 	m, _ = updateModel(m, keyPress('s', "s", 0))
-	if m.discoverSort != catalog.SortStars || m.discoverItems[0].Name != "postgres-tuning" {
-		t.Fatalf("wrapped stars sort: mode=%q first=%q, want stars/postgres-tuning", m.discoverSort, m.discoverItems[0].Name)
+	if m.discoverSort != catalog.SortPopular || m.discoverItems[0].Name != "postgres-tuning" {
+		t.Fatalf("wrapped popular sort: mode=%q first=%q, want popular/postgres-tuning", m.discoverSort, m.discoverItems[0].Name)
 	}
 }
 
@@ -1025,7 +1027,12 @@ func TestDiscoverRepoModeSortsWithDiscoverSort(t *testing.T) {
 	cmd := m.onDiscoverQueryChanged()
 	m, _ = updateModel(m, cmd())
 
-	// Default SortStars: beta (300), zeta (100), alpha (50).
+	// Default popular: alpha, beta, zeta (installs x stars).
+	if m.discoverItems[0].Name != "alpha" || m.discoverItems[1].Name != "beta" || m.discoverItems[2].Name != "zeta" {
+		t.Fatalf("repo SortPopular order = %q,%q,%q", m.discoverItems[0].Name, m.discoverItems[1].Name, m.discoverItems[2].Name)
+	}
+	// Toggle -> SortStars: beta (300), zeta (100), alpha (50).
+	m, _ = updateModel(m, keyPress('s', "s", 0))
 	if m.discoverItems[0].Name != "beta" || m.discoverItems[1].Name != "zeta" || m.discoverItems[2].Name != "alpha" {
 		t.Fatalf("repo SortStars order = %q,%q,%q", m.discoverItems[0].Name, m.discoverItems[1].Name, m.discoverItems[2].Name)
 	}

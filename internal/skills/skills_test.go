@@ -172,9 +172,9 @@ func TestTargets(t *testing.T) {
 		want     string
 	}{
 		{[]string{"Pi"}, ".pi/agent/skills=Pi/"},
-		{[]string{"Codex", "Pi"}, ".agents/skills=Codex,Pi/OpenCode,Antigravity CLI"},
-		{[]string{"Codex", "Claude Code"}, ".agents/skills=Codex/Pi,OpenCode,Antigravity CLI .claude/skills=Claude Code/OpenCode"},
-		{[]string{"Claude Code", "OpenCode"}, ".claude/skills=Claude Code,OpenCode/"},
+		{[]string{"Codex", "Pi"}, ".agents/skills=Codex,Pi/OpenCode,Antigravity CLI,Cursor,GitHub Copilot CLI,Gemini CLI"},
+		{[]string{"Codex", "Claude Code"}, ".agents/skills=Codex/Pi,OpenCode,Antigravity CLI,Cursor,GitHub Copilot CLI,Gemini CLI .claude/skills=Claude Code/OpenCode,Cursor"},
+		{[]string{"Claude Code", "OpenCode"}, ".claude/skills=Claude Code,OpenCode/Cursor"},
 	}
 	for _, tt := range tests {
 		if got := describe(Targets(pick(tt.selected...), all, none)); got != tt.want {

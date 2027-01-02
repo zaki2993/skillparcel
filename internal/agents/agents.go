@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -22,7 +23,9 @@ type CustomSpec struct {
 // Agent describes one supported agent. Paths are absolute.
 type Agent struct {
 	Name    string
-	Command string
+	Command string // Also the ID in config.json.
+	// Aliases are other names of the command.
+	Aliases []string
 	// ConfigDir is the agent's own config folder. It shows that the agent
 	// may be installed when Command is not on PATH.
 	ConfigDir string
@@ -30,6 +33,9 @@ type Agent struct {
 	Folders []string
 	Custom  bool
 	Reload  string
+	// yields marks a built-in agent that a custom agent with the same ID,
+	// name, or folder replaces. Such custom agents are older than it.
+	yields bool
 }
 
 // Known returns the supported agents for the given home folder.
@@ -88,28 +94,71 @@ func Known(home string, getenv func(string) string) []Agent {
 			},
 			Reload: "Run /skills reload or start a new conversation.",
 		},
+		{
+			// https://cursor.com/docs/skills
+			Name:      "Cursor",
+			Command:   "cursor",
+			Aliases:   []string{"cursor-agent"},
+			ConfigDir: h(".cursor"),
+			Folders:   []string{h(".cursor", "skills"), shared, h(".claude", "skills")},
+			Reload:    "Restart Cursor if a skill does not appear.",
+			yields:    true,
+		},
+		{
+			Name:      "GitHub Copilot CLI",
+			Command:   "copilot",
+			ConfigDir: h(".copilot"),
+			Folders:   []string{h(".copilot", "skills"), shared},
+			Reload:    "Run /skills reload in an open Copilot session.",
+			yields:    true,
+		},
+		{
+			Name:      "Gemini CLI",
+			Command:   "gemini",
+			ConfigDir: h(".gemini"),
+			Folders:   []string{shared, h(".gemini", "skills")}, // The shared folder wins.
+			Reload:    "Run /skills reload in an open Gemini session.",
+			yields:    true,
+		},
 	}
 }
 
 // All returns the built-in agents followed by valid custom agents.
 func All(home string, getenv func(string) string, specs []CustomSpec) []Agent {
 	known := Known(home, getenv)
-	seen := make([]string, 0, len(known))
-	for _, a := range known {
-		seen = append(seen, a.Command)
-	}
-	return append(known, fromCustom(home, specs, seen)...)
+	custom := fromCustom(home, specs, fixedIDs(known))
+	known = slices.DeleteFunc(known, func(a Agent) bool { return a.yields && replaced(a, custom) })
+	return append(known, custom...)
 }
 
 // FromCustom converts valid custom agent specs into Agent values.
 // Invalid specs and duplicates of built-in or earlier IDs are skipped.
 func FromCustom(home string, specs []CustomSpec) []Agent {
-	known := Known(home, func(string) string { return "" })
-	seen := make([]string, 0, len(known))
+	return fromCustom(home, specs, fixedIDs(Known(home, func(string) string { return "" })))
+}
+
+// fixedIDs are the IDs that a custom agent cannot take.
+func fixedIDs(known []Agent) []string {
+	var ids []string
 	for _, a := range known {
-		seen = append(seen, a.Command)
+		if !a.yields {
+			ids = append(ids, a.Command)
+		}
 	}
-	return fromCustom(home, specs, seen)
+	return ids
+}
+
+// replaced reports whether a custom agent stands for a. A custom agent has
+// one folder, and a's own folder is the one that is not the shared one.
+func replaced(a Agent, custom []Agent) bool {
+	own := a.Folders[0]
+	if filepath.Base(filepath.Dir(own)) == ".agents" {
+		own = a.Folders[1]
+	}
+	return slices.ContainsFunc(custom, func(c Agent) bool {
+		return strings.EqualFold(c.Command, a.Command) || strings.EqualFold(c.Name, a.Name) ||
+			resolve(c.Folders[0]) == resolve(own)
+	})
 }
 
 func fromCustom(home string, specs []CustomSpec, initialIDs []string) []Agent {
@@ -371,6 +420,12 @@ func detect(a Agent, lookPath func(string) (string, error)) Detection {
 	}
 
 	path, err := lookPath(a.Command)
+	for _, alias := range a.Aliases {
+		if !errors.Is(err, exec.ErrNotFound) {
+			break
+		}
+		path, err = lookPath(alias)
+	}
 	if err == nil {
 		return Detection{a, Installed, path}
 	}

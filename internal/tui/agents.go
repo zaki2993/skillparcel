@@ -566,7 +566,9 @@ func (m Model) renderAgents(width, height int) string {
 	}
 	lines := []string{m.heading(title, meta, width)}
 
-	if height >= 4 {
+	// On a short screen the agents matter more than the general note.
+	short := height-2 < len(m.allAgents) && !m.firstRun && !m.agentsDirty()
+	if height >= 4 && !short {
 		note, style := "Skills you install go to every checked agent.", m.theme.body
 		if width < lipgloss.Width(note) {
 			note = "Skills go to every checked agent."
@@ -584,7 +586,7 @@ func (m Model) renderAgents(width, height int) string {
 		}
 		lines = append(lines, style.Render(truncateWidth(note, width)))
 	}
-	if height-len(lines) >= 6 {
+	if height-len(lines) >= 6 && !short {
 		lines = append(lines, "")
 	}
 

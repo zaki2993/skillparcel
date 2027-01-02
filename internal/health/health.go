@@ -129,7 +129,7 @@ func (in *inspector) report(views []View) Report {
 
 // readsGroups reports whether a finds skills in a folder of skills.
 func readsGroups(a agents.Agent) bool {
-	return slices.Contains([]string{"codex", "pi", "opencode"}, a.Command)
+	return slices.Contains([]string{"codex", "pi", "opencode", "cursor"}, a.Command)
 }
 
 // read returns the skills in the folders of a, in order.
