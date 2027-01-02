@@ -22,6 +22,7 @@ list, so that you can reach the change before it.
 Flags:
   --list       Show the changes you can undo, newest first.
   -y, --yes    Confirm and undo without prompting.
+  --forget     Take the newest change off the list when it cannot be undone.
   -h, --help   Show this help.
 `
 
@@ -30,6 +31,7 @@ func runUndo(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	list := fs.Bool("list", false, "")
 	yes := fs.Bool("yes", false, "")
+	forget := fs.Bool("forget", false, "")
 	fs.BoolVar(yes, "y", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -88,14 +90,21 @@ func runUndo(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "No part of this change can be undone now.")
 		fmt.Fprintln(stdout, plan.StuckNote())
 		question = "Take it off the undo list? [y/N]: "
+	} else if *forget {
+		fmt.Fprintln(stderr, "skillparcel: this change can be undone. Run undo without --forget.")
+		return 1
 	}
-	if !*yes {
-		if !interactiveFn() {
-			if stuck {
-				fmt.Fprintln(stdout, "Re-run with --yes to take it off the undo list.")
-			} else {
-				fmt.Fprintln(stdout, "Re-run with --yes to undo without a prompt.")
+	// --yes agrees to an undo, not to the loss of a saved copy.
+	if agreed := *yes && !stuck || *forget; !agreed {
+		if stuck && (*yes || !interactiveFn()) {
+			fmt.Fprintln(stdout, "Re-run with --forget to take it off the undo list.")
+			if *yes {
+				return 1
 			}
+			return 0
+		}
+		if !interactiveFn() {
+			fmt.Fprintln(stdout, "Re-run with --yes to undo without a prompt.")
 			return 0
 		}
 		if !promptYesNo(stdin, stdout, question, false) {
@@ -110,7 +119,7 @@ func runUndo(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "Took %q off the undo list. Nothing was undone.\n", title)
-		return 1
+		return 0
 	}
 	res, err := history.Undo(statePath, plan.Entry.ID, all)
 	if err != nil {

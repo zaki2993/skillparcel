@@ -79,7 +79,7 @@ skillparcel update --all
 | `skillparcel remove <name>` | Removes the unchanged managed copies of a skill. |
 | `skillparcel sync` | Restores missing copies of managed skills. |
 | `skillparcel update [name]` | Shows what changed in a skill, then updates the unchanged copies. Options: `--all`, `--check`, `--diff`. |
-| `skillparcel undo` | Undoes the last change to your skills. Options: `--list`. |
+| `skillparcel undo` | Undoes the last change to your skills. Options: `--list`, `--forget`. |
 | `skillparcel --help`, `--version` | Prints the help or the version. |
 
 `add`, `remove`, `sync`, `update`, and `undo` ask before they write. Pass `-y` or `--yes` to skip the question. Without a terminal, they only print a preview unless you pass `--yes`.

@@ -63,6 +63,10 @@ func TestUndoAfterAdd(t *testing.T) {
 		t.Fatal("the preview changed the disk")
 	}
 
+	if code, out = runCLI(t, "undo", "--forget"); code != 1 || !strings.Contains(out, "can be undone") {
+		t.Fatalf("forget: %d %q", code, out)
+	}
+
 	withTTY(t, "\n")
 	code, out = runCLI(t, "undo")
 	if code != 0 || !strings.Contains(out, "Undo canceled.") {
@@ -135,7 +139,7 @@ func TestUndoAddUpdateRemove(t *testing.T) {
 	}
 }
 
-func TestUndoExitsOneWhenACopyIsKept(t *testing.T) {
+func TestUndoNeedsForgetWhenACopyIsKept(t *testing.T) {
 	home := setupAgents(t, "codex")
 	source := writeSkillDir(t, t.TempDir(), "demo", "Demo.", nil, nil)
 	if code, out := runCLI(t, "add", source, "--yes"); code != 0 {
@@ -145,8 +149,14 @@ func TestUndoExitsOneWhenACopyIsKept(t *testing.T) {
 	if err := os.WriteFile(note, []byte("my edit"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, out := runCLI(t, "undo", "--yes")
-	if code != 1 || !strings.Contains(out, "changed after the action") || !strings.Contains(out, "off the undo list") || strings.Contains(out, "records go back") {
+	if code, out := runCLI(t, "undo", "--yes"); code != 1 || !strings.Contains(out, "Re-run with --forget") {
+		t.Fatalf("%d %q", code, out)
+	}
+	if code, out := runCLI(t, "undo", "--list"); code != 0 || !strings.Contains(out, "Install demo") {
+		t.Fatalf("--yes dropped the entry: %d %q", code, out)
+	}
+	code, out := runCLI(t, "undo", "--forget")
+	if code != 0 || !strings.Contains(out, "changed after the action") || !strings.Contains(out, "Nothing was undone") || strings.Contains(out, "records go back") {
 		t.Fatalf("%d %q", code, out)
 	}
 	if _, err := os.Stat(note); err != nil {
