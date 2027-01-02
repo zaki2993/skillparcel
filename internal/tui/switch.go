@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -88,14 +89,27 @@ func (m Model) offItem(s off.Skill, rec *store.SkillRecord) installedSkillItem {
 	}
 	for _, e := range s.Entries {
 		item.OffPaths = append(item.OffPaths, e.Path)
-		if item.ReadableDir != "" || off.Refuse(m.statePath, m.allAgents, s.Name, e) != "" {
+		dir := m.offDir(s.Name, e)
+		if item.ReadableDir != "" || dir == "" {
 			continue
 		}
-		dir := off.Readable(m.statePath, e)
+		item.ReadableDir = dir
 		if sk, err := skills.Read(dir); err == nil {
-			item.ReadableDir = dir
 			item.Description = strings.TrimSpace(sk.Description)
 		}
 	}
 	return item
+}
+
+// offDir returns the folder with the files of an off entry. It is empty for a
+// link to a folder that is off too, and for an entry that cannot be trusted.
+func (m Model) offDir(name string, e off.Entry) string {
+	if off.Refuse(m.statePath, m.allAgents, name, e) != "" {
+		return ""
+	}
+	dir := off.Readable(m.statePath, e)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
 }

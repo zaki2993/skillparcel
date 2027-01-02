@@ -56,8 +56,8 @@ func (m *Model) refreshParcels() {
 						dirs = append(dirs, off.Present(m.allAgents, name)[0])
 					case parcel.Off:
 						for _, e := range ix.Find(name).Entries {
-							if off.Refuse(m.statePath, m.allAgents, name, e) == "" {
-								dirs = append(dirs, off.Readable(m.statePath, e))
+							if dir := m.offDir(name, e); dir != "" {
+								dirs = append(dirs, dir)
 								break
 							}
 						}

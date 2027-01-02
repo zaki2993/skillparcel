@@ -15,9 +15,13 @@ func ClaudeCost(settings string, dirs []string) int {
 	total := 0
 	for _, dir := range dirs {
 		d := in.doc(agents.ResolvePath(dir))
+		err := d.err
+		if d.claude {
+			err = nil
+		}
 		chars, _ := in.cost(agents.Agent{Command: "claude"}, Seen{
 			Name: cmp.Or(d.name, filepath.Base(dir)), Path: dir, Description: d.description,
-			WhenToUse: d.whenToUse, ManualOnly: d.manual, Err: d.err,
+			WhenToUse: d.whenToUse, ManualOnly: d.manual, Err: err,
 		})
 		total += chars
 	}

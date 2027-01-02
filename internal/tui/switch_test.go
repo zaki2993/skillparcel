@@ -8,8 +8,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/zaki2993/skillparcel/internal/health"
 	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/parcel"
+	"github.com/zaki2993/skillparcel/internal/store"
 )
 
 func switchModel(t *testing.T, names ...string) (Model, string) {
@@ -142,6 +144,62 @@ func TestHealthDialogsDefaultToCancel(t *testing.T) {
 	m = press(m, "enter", "left", "enter")
 	if _, err := os.Lstat(link); err == nil {
 		t.Fatalf("the link is still there:\n%s", screen(m))
+	}
+}
+
+func TestTurnOffUnusedDefaultsToCancel(t *testing.T) {
+	m, home := switchModel(t, "alpha", "beta")
+	alpha := filepath.Join(home, ".claude", "skills", "alpha")
+	m.openOffUnusedDialog(health.Issue{Kind: health.KindUnused, Paths: []string{alpha}})
+	wantText(t, m, "alpha")
+	m = press(m, "enter")
+	if _, err := os.Stat(alpha); err != nil {
+		t.Fatal("Enter turned the skill off")
+	}
+	m.openOffUnusedDialog(health.Issue{Kind: health.KindUnused, Paths: []string{alpha}})
+	m = press(m, "left", "enter")
+	wantText(t, m, "Turned off 1 skill.")
+	if ix, _ := off.Load(m.statePath); !ix.Has("alpha") || ix.Has("beta") {
+		t.Fatalf("index: %+v", ix)
+	}
+}
+
+func TestCheckUpdatesWhenAllAreOff(t *testing.T) {
+	m, _ := switchModel(t, "alpha")
+	m.state.Skills = []store.SkillRecord{{Name: "alpha"}}
+	m = press(m, "2", "o")
+	if cmd := m.startCheckAllUpdates(); cmd != nil || m.checkingUpdates {
+		t.Fatal("the check started")
+	}
+	wantText(t, m, "All managed skills are off.")
+}
+
+func TestOffSkillThatIsALinkAndAFolder(t *testing.T) {
+	m, home := switchModel(t, "alpha")
+	claude := filepath.Join(home, ".claude", "skills")
+	writeFile(t, filepath.Join(claude, "lax", "SKILL.md"), "No header here.")
+	for _, name := range []string{"alpha", "lax"} {
+		if err := os.MkdirAll(filepath.Join(home, ".agents", "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("../../.claude/skills", name), filepath.Join(home, ".agents", "skills", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := parcel.Save(m.statePath, parcel.File{Parcels: []parcel.Parcel{{Name: "web", Skills: []string{"alpha", "lax"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	m.refreshParcels()
+	before := m.parcelRows[0].Chars
+	m.switchSkills("Turn off", []string{"alpha", "lax"}, nil)
+	m.refreshParcels()
+	if got := m.parcelRows[0].Chars; before != 28 || got != before {
+		t.Errorf("characters: %d, then %d when off", before, got)
+	}
+	for _, item := range m.installedItems {
+		if item.ReadableDir == "" {
+			t.Errorf("%s has no files to view", item.Name)
+		}
 	}
 }
 

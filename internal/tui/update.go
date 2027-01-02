@@ -71,14 +71,22 @@ func (m *Model) startCheckAllUpdates() tea.Cmd {
 		m.setStatus("No managed skills to check for updates.", statusToneWarn)
 		return nil
 	}
+	records := m.onRecords()
+	if len(records) == 0 {
+		text := "All managed skills are off."
+		if _, err := off.Load(m.statePath); err != nil {
+			text = sanitizeOneLine(err.Error())
+		}
+		m.setStatus(text, statusToneWarn)
+		return nil
+	}
 	m.cancelUpdateCheck()
 	seq := m.updateSeq
 	ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
 	m.updateCancel = cancel
 	m.checkingUpdates = true
-	m.setStatus(fmt.Sprintf("Checking %d managed %s for updates…", len(m.state.Skills), pluralize(len(m.state.Skills), "skill", "skills")), statusToneMuted)
+	m.setStatus(fmt.Sprintf("Checking %d managed %s for updates…", len(records), pluralize(len(records), "skill", "skills")), statusToneMuted)
 
-	records := m.onRecords()
 	all := slices.Clone(m.allAgents)
 	sel := m.configuredAgents()
 	cacheDir := m.cacheDir
@@ -232,7 +240,7 @@ func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
 	changed := false
 	var firstErr error
 	for _, p := range plans {
-		if !tracksRecord(fresh, p.Record) {
+		if !tracksRecord(fresh, p.Record) || off.Check(m.statePath, p.Record.Name) != nil {
 			continue
 		}
 		res := update.Apply(p, &fresh, m.cacheDir, nil)

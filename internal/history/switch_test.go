@@ -7,6 +7,8 @@ import (
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/off"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
 )
 
 func switchSetup(t *testing.T) (statePath, folder string, all []agents.Agent) {
@@ -74,6 +76,30 @@ func TestUndoOffOnAndUse(t *testing.T) {
 	}
 	if ix, _ := off.Load(statePath); !ix.Has("alpha") || ix.Has("beta") {
 		t.Fatalf("index: %+v", ix)
+	}
+}
+
+func TestUndoLeavesASkillThatIsOff(t *testing.T) {
+	e := newEnv(t)
+	s := e.skill("demo", "one")
+	if err := skills.Install(s, e.folder); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(e.folder, "demo")
+	tx := Begin(e.statePath, "Install demo")
+	tx.Created(dest, s.Hash)
+	e.commit(tx, store.State{}, store.State{Skills: []store.SkillRecord{record(s, dest)}})
+	install := List(e.statePath)[0].ID
+	// Without an entry of its own, for example when the history could not be saved.
+	if _, err := off.TurnOff(e.statePath, e.all, "demo", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Undo(e.statePath, install, e.all)
+	if err != nil || res.Complete() {
+		t.Fatalf("undo: %+v, %v", res, err)
+	}
+	if ix, _ := off.Load(e.statePath); !ix.Has("demo") || find(e.state(), "demo") == nil {
+		t.Fatalf("index: %+v, state: %+v", ix, e.state())
 	}
 }
 
