@@ -193,7 +193,7 @@ func runOpen(args []string, stdout, stderr io.Writer) int {
 			status := "ready"
 			if f.Err != nil {
 				status = f.Err.Error()
-			} else if reason := parcel.Keep(ix, all, state, f.Entry); reason != "" {
+			} else if reason := parcel.Keep(ix, selected, state, f.Entry); reason != "" {
 				status = reason
 			} else if !slices.ContainsFunc(skills.Targets(selected, all, skillExistsFunc(f.Entry.Name)), func(t skills.Target) bool {
 				st, _ := skills.Check(f.Skill, t.Folder)
@@ -220,7 +220,7 @@ func runOpen(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		opened++
-		if parcel.Keep(ix, all, state, f.Entry) == "" {
+		if parcel.Keep(ix, selected, state, f.Entry) == "" {
 			loaded.Skills = append(loaded.Skills, f.Skill)
 			loaded.MissingDeps = append(loaded.MissingDeps, f.Missing...)
 		}

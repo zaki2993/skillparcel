@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -258,9 +259,23 @@ func TestOpenFromRepository(t *testing.T) {
 	t.Cleanup(srv.Close)
 	github.BaseURL = srv.URL
 
-	home := setupAgents(t, "codex")
-	out := mustRun(t, 0, "open", "https://github.com/acme/set", "--yes")
-	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "solo", "SKILL.md")); err != nil {
+	for _, arg := range []string{"https://github.com/acme/set", "github.com/acme/set", "HTTPS://GitHub.com/acme/set"} {
+		home := setupAgents(t, "codex")
+		out := mustRun(t, 0, "open", arg, "--yes")
+		if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "solo", "SKILL.md")); err != nil {
+			t.Errorf("%s: %v\n%s", arg, err, out)
+		}
+	}
+
+	// A different copy of an agent that is not selected does not block the others.
+	home := setupAgents(t, "claude")
+	other := writeSkillDir(t, filepath.Join(home, ".agents", "skills"), "solo", "Mine.", nil, nil)
+	before := tree(t, other)
+	out := mustRun(t, 0, "open", "acme/set", "--yes")
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "solo", "SKILL.md")); err != nil {
 		t.Errorf("%v\n%s", err, out)
+	}
+	if after := tree(t, other); !maps.Equal(before, after) {
+		t.Errorf("the other copy changed: %v", after)
 	}
 }

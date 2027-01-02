@@ -171,7 +171,10 @@ func (m Model) parcelOpenDialog() dialog {
 // startOpen reads and downloads the parcel, then shows the install preview.
 func (m *Model) startOpen(arg string) tea.Cmd {
 	opened := &openedParcel{}
-	statePath, all := m.statePath, m.allAgents
+	statePath, selected := m.statePath, m.configuredAgents()
+	if len(selected) == 0 {
+		selected = m.allAgents
+	}
 	cmd := m.startPrepare(parcel.FetchTimeout, nil, "", func(ctx context.Context) ([]PreparedSkill, []string, error) {
 		shared, err := parcel.ReadShared(ctx, arg)
 		if err != nil {
@@ -201,7 +204,7 @@ func (m *Model) startOpen(arg string) tea.Cmd {
 				Skill:       f.Skill,
 				ShortSHA:    shortSHA(f.SHA),
 				MissingDeps: f.Missing,
-				Keep:        parcel.Keep(ix, all, state, f.Entry),
+				Keep:        parcel.Keep(ix, selected, state, f.Entry),
 			})
 		}
 		if len(prepared) == 0 {

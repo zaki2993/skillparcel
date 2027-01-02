@@ -297,7 +297,7 @@ func ReadShared(ctx context.Context, arg string) (Shared, error) {
 	if strings.HasSuffix(arg, ".json") && !strings.Contains(arg, "://") {
 		return Shared{}, fmt.Errorf("There is no file %s.", arg)
 	}
-	repo, ok := github.Parse(arg)
+	repo, ok := github.Parse(update.NormalizeGitHubLink(arg))
 	if !ok {
 		return Shared{}, errors.New("Give a parcel file or OWNER/REPO.")
 	}

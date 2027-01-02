@@ -147,13 +147,13 @@ func readFetched(root string, f *Fetched, s Shared) {
 }
 
 // Keep returns why the copy on this computer stays, or "" when the skill of a
-// parcel file can be installed.
-func Keep(ix off.Index, all []agents.Agent, state store.State, e Entry) string {
+// parcel file can be installed. Only the folders of the selected agents count.
+func Keep(ix off.Index, selected []agents.Agent, state store.State, e Entry) string {
 	if ix.Has(e.Name) {
 		return off.Message(e.Name)
 	}
 	different := fmt.Sprintf("You have a different %s. Skillparcel keeps yours.", e.Name)
-	for _, p := range off.Present(all, e.Name) {
+	for _, p := range off.Present(selected, e.Name) {
 		if got, err := skills.ReadSource(p); err != nil || got.Hash != e.Hash {
 			return different
 		}
