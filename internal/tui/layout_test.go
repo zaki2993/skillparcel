@@ -36,7 +36,7 @@ func TestScreensFitEveryTerminalSize(t *testing.T) {
 		"custom": func(m *Model) { m.modal = modalState{kind: modalAddCustom} },
 		"status": func(m *Model) { m.setStatus(strings.Repeat("long message ", 30), statusToneWarn) },
 	}
-	for _, tab := range []Tab{TabDiscover, TabInstalled, TabAgents} {
+	for _, tab := range []Tab{TabDiscover, TabInstalled, TabAgents, TabHealth} {
 		t.Run(tab.Title(), func(t *testing.T) {
 			t.Parallel()
 			base := layoutTestModel(t, tab)

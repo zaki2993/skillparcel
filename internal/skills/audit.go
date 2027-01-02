@@ -319,8 +319,9 @@ func IsHiddenUnicode(r rune) bool {
 
 func findHiddenUnicode(line string) []rune {
 	var seen []rune
-	for _, r := range line {
-		if !IsHiddenUnicode(r) {
+	runes := []rune(line)
+	for i, r := range runes {
+		if !IsHiddenUnicode(r) || partOfEmoji(runes, i) {
 			continue
 		}
 		if !slices.Contains(seen, r) {
@@ -332,6 +333,33 @@ func findHiddenUnicode(line string) []rune {
 	}
 	return seen
 }
+
+// partOfEmoji reports whether the hidden rune at i only changes how the
+// visible characters around it look.
+func partOfEmoji(runes []rune, i int) bool {
+	if i == 0 {
+		return false
+	}
+	prev := runes[i-1]
+	switch runes[i] {
+	case 0xFE0E, 0xFE0F:
+		if strings.ContainsRune("0123456789#*‼⁉〰〽", prev) {
+			return true
+		}
+		return prev > unicode.MaxASCII && unicode.IsSymbol(prev)
+	case 0x200D:
+		// The emoji before the joiner can have a selector or a skin tone.
+		if (prev == 0xFE0F || isSkinTone(prev)) && i > 1 {
+			prev = runes[i-2]
+		}
+		return isEmoji(prev) && i+1 < len(runes) && isEmoji(runes[i+1])
+	}
+	return false
+}
+
+func isSkinTone(r rune) bool { return r >= 0x1F3FB && r <= 0x1F3FF }
+
+func isEmoji(r rune) bool { return r >= 0x2000 && unicode.Is(unicode.So, r) }
 
 func formatHiddenUnicodeMsg(runes []rune) string {
 	labels := make([]string, len(runes))

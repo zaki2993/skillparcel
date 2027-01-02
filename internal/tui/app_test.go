@@ -52,7 +52,7 @@ func TestTabJumpsAndCycling(t *testing.T) {
 		t.Fatalf("after '1', tab = %v, want %v", m.tab, TabDiscover)
 	}
 
-	// Tab forward wraps from Agents back to Discover.
+	// Tab forward wraps from Health back to Discover.
 	m, _ = updateModel(m, keyPress(tea.KeyTab, "", 0))
 	if m.tab != TabInstalled {
 		t.Fatalf("after Tab 1, tab = %v, want %v", m.tab, TabInstalled)
@@ -62,11 +62,19 @@ func TestTabJumpsAndCycling(t *testing.T) {
 		t.Fatalf("after Tab 2, tab = %v, want %v", m.tab, TabAgents)
 	}
 	m, _ = updateModel(m, keyPress(tea.KeyTab, "", 0))
+	if m.tab != TabHealth {
+		t.Fatalf("after Tab 3, tab = %v, want %v", m.tab, TabHealth)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyTab, "", 0))
 	if m.tab != TabDiscover {
 		t.Fatalf("after Tab 3, tab = %v, want %v", m.tab, TabDiscover)
 	}
 
-	// Shift+Tab backward wraps from Discover to Agents.
+	// Shift+Tab backward wraps from Discover to Health.
+	m, _ = updateModel(m, keyPress(tea.KeyTab, "", tea.ModShift))
+	if m.tab != TabHealth {
+		t.Fatalf("after Shift+Tab 0, tab = %v, want %v", m.tab, TabHealth)
+	}
 	m, _ = updateModel(m, keyPress(tea.KeyTab, "", tea.ModShift))
 	if m.tab != TabAgents {
 		t.Fatalf("after Shift+Tab 1, tab = %v, want %v", m.tab, TabAgents)

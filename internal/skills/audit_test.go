@@ -404,3 +404,23 @@ func TestAuditRound3Fixes(t *testing.T) {
 		t.Fatal("expected variation selectors flagged by IsHiddenUnicode")
 	}
 }
+
+func TestEmojiSelectorsAreNotHidden(t *testing.T) {
+	const vs15, vs16, zwj = "\uFE0E", "\uFE0F", "\u200D"
+	for _, ok := range []string{
+		"⚠" + vs16 + " note", "✔" + vs15, "1" + vs16 + "\u20E3", "#" + vs16, "*" + vs16,
+		"👨" + zwj + "👩" + zwj + "👧", "🏳" + vs16 + zwj + "🌈", "👩\U0001F3FD" + zwj + "💻",
+	} {
+		if got := findHiddenUnicode(ok); len(got) != 0 {
+			t.Errorf("%q: reported %U", ok, got)
+		}
+	}
+	for _, bad := range []string{
+		vs16, "a" + vs16, " " + vs16, "." + vs16, "é" + vs16, "✔" + vs16 + vs16, "\uFE00⚠", "⚠\uFE00",
+		zwj, "a" + zwj + "b", "👨" + zwj, "👨" + zwj + "a", "a" + zwj + "👩",
+	} {
+		if got := findHiddenUnicode(bad); len(got) == 0 {
+			t.Errorf("%q: not reported", bad)
+		}
+	}
+}

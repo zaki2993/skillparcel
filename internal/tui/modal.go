@@ -30,6 +30,7 @@ const (
 	modalUpdateLoading
 	modalUpdatePreview
 	modalUndoConfirm
+	modalCount
 )
 
 type modalState struct {
@@ -86,6 +87,8 @@ type modalState struct {
 	undoPlan   history.UndoPlan
 	undoChoice int // 0 = Undo, 1 = Cancel
 	undoScroll int
+
+	countChoice int // Count skill use: 0 = yes, 1 = no (default).
 
 	// Update loading & preview modal state.
 	updateLoadingName string
@@ -239,6 +242,8 @@ func (m *Model) refreshModalTheme() {
 
 func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.modal.kind {
+	case modalCount:
+		return m.updateCountModal(msg)
 	case modalAddCustom:
 		return m.updateAddCustomModal(msg)
 	case modalDeleteCustom:
@@ -990,6 +995,8 @@ func (m Model) loadingDialog(title, text, names string) dialog {
 // choiceDialog returns the dialog for the open confirm or preview step.
 func (m Model) choiceDialog() dialog {
 	switch m.modal.kind {
+	case modalCount:
+		return m.countDialog()
 	case modalInstallPreview:
 		return dialog{maxW: 88, title: m.installPreviewTitle(), content: m.installPreviewLines,
 			buttons: []string{"Install", "Cancel"}, choice: m.modal.installChoice, scroll: m.modal.previewScroll}

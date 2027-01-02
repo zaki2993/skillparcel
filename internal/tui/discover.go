@@ -1336,6 +1336,7 @@ func (m Model) discoverPageStep() int {
 }
 
 func (m *Model) refreshInstalledCache() {
+	m.health.stale = true
 	installedSkills := make(map[string]bool)
 	installedByAgent := make(map[string]map[string]bool)
 	installedPaths := make(map[string]map[string]string)
