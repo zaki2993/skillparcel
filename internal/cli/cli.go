@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
+	"github.com/zaki2993/skillparcel/internal/health"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/tui"
@@ -47,6 +48,7 @@ Commands:
   sync             Repair missing copies of managed skills.
   update [name]    Check for updates, preview diffs, and update unchanged copies.
   undo             Undo the last change to your skills.
+  doctor           Show what your agents see, and what to fix.
 
 Flags:
   -h, --help       Show this help.
@@ -106,6 +108,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runUpdate(fs.Args()[1:], stdout, stderr)
 		case "undo":
 			return runUndo(fs.Args()[1:], stdout, stderr)
+		case "doctor":
+			return runDoctor(fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}
@@ -141,11 +145,14 @@ func runTUI(stderr io.Writer, initialTab tui.Tab) int {
 	cacheDir, _ := store.CacheDir()
 
 	detections := agents.Detect(all, exec.LookPath)
+	claudeDir, codexDir := health.LogDirs(home)
 	if err := tui.Run(tui.Options{
 		Home:           home,
 		ConfigPath:     cfgPath,
 		StatePath:      statePath,
 		CacheDir:       cacheDir,
+		ClaudeDir:      claudeDir,
+		CodexDir:       codexDir,
 		Config:         cfg,
 		ConfigFound:    found,
 		State:          state,

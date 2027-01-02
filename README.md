@@ -50,13 +50,14 @@ Press `2` for Installed. It shows the skills that Skillparcel manages and your p
 
 | Screen | Keys |
 | --- | --- |
-| Global | `1`, `2`, `3`, `Tab`, `Shift+Tab` switch tabs. `q` quits, except in the file viewer, a dialog, or the search box. `Ctrl+C` quits right away. |
+| Global | `1`, `2`, `3`, `4`, `Tab`, `Shift+Tab` switch tabs. `q` quits, except in the file viewer, a dialog, or the search box. `Ctrl+C` quits right away. |
 | Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `v` views files. `Space` selects. `Enter` installs. |
 | Install preview | `↑`/`↓` move between dependencies. `Space` toggles one and the helpers only it needs. `a` selects all or none, including dependencies with scripts or high-risk warnings, but not ones that conflict for every agent. `v` views the skill files. `Enter` confirms. `Esc` cancels. |
 | Installed | `↑`/`↓` or `j`/`k` move. `v` views files. `u` updates focused skill. `U` checks all managed skills. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. `z` undoes the last change. |
 | Update preview | `↑`/`↓` or `PgUp`/`PgDn` scroll diff. `v` views full updated files. `←`/`→` choose Update or Cancel. `Enter` confirms. `Esc` cancels. |
 | File viewer | `←`/`→`, `Tab`, or `Shift+Tab` switch files. `[`/`]` switch previewed skills. `↑`/`↓` or `j`/`k` scroll. `g`/`G` jump to top or end. `v` or `Esc` close. |
 | Agents | `↑`/`↓` or `j`/`k` move. `Space` toggles. `Enter` saves. `Esc` discards unsaved edits. `a` adds, `e` edits, and `d` deletes a custom agent. |
+| Health | `↑`/`↓` or `j`/`k` move. `Enter` opens the skill in Installed. `v` views files. `r` scans again. `PgUp`/`PgDn` scroll the details. On the last row, `Enter` starts or stops the use count. |
 
 </details>
 
@@ -80,11 +81,18 @@ skillparcel update --all
 | `skillparcel sync` | Restores missing copies of managed skills. |
 | `skillparcel update [name]` | Shows what changed in a skill, then updates the unchanged copies. Options: `--all`, `--check`, `--diff`. |
 | `skillparcel undo` | Undoes the last change to your skills. Options: `--list`, `--forget`. |
+| `skillparcel doctor` | Shows what your agents see and what to fix. It exits with `1` for a High issue. Options: `--usage`, `--json`. |
 | `skillparcel --help`, `--version` | Prints the help or the version. |
 
 `add`, `remove`, `sync`, `update`, and `undo` ask before they write. Pass `-y` or `--yes` to skip the question. Without a terminal, they only print a preview unless you pass `--yes`.
 
 Exit codes: `0` for success or cancel, `1` for a failure, and `2` for a bad argument or flag.
+
+## Health
+
+Press `4` to see what your agents really see. The top shows how full the skill list of each agent is. Below it are the problems, with a fix for each one: skills that an agent cannot load, dead links, two versions of one skill, risky scripts, and more. `skillparcel doctor` prints the same facts.
+
+Skillparcel can also show how often you use each skill. It asks first. It reads the session logs of Claude Code and Codex on your computer, and nothing leaves your computer. `skillparcel doctor --usage` does this for one run.
 
 ## Undo
 

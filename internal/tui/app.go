@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/health"
 	"github.com/zaki2993/skillparcel/internal/registry"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -34,6 +37,7 @@ const (
 	TabDiscover Tab = iota
 	TabInstalled
 	TabAgents
+	TabHealth
 	tabCount
 )
 
@@ -46,6 +50,8 @@ func (t Tab) Title() string {
 		return "Installed"
 	case TabAgents:
 		return "Agents"
+	case TabHealth:
+		return "Health"
 	default:
 		return "Discover"
 	}
@@ -76,6 +82,8 @@ type Options struct {
 
 	// Optional Discover tab dependencies and tuning (all nil-safe).
 	CacheDir         string
+	ClaudeDir        string // Default Home/.claude. The Health tab reads it.
+	CodexDir         string // Default Home/.codex.
 	Catalog          *catalog.Catalog
 	SearchFn         func(ctx context.Context, query string, limit int) ([]registry.Result, error)
 	LookupFn         func(ctx context.Context, source, skillID string) (registry.Detail, error)
@@ -196,6 +204,9 @@ type Model struct {
 	// Installed tab state.
 	installedItems  []installedSkillItem
 	installedCursor int
+
+	// Health tab state.
+	health healthState
 
 	// Update flow state.
 	updateSeq       int
@@ -334,6 +345,11 @@ func NewModel(opts Options) Model {
 		lookupInFlight:       make(map[string]bool),
 		lookupFailed:         make(map[string]string),
 	}
+	m.health = healthState{
+		claudeDir: cmp.Or(opts.ClaudeDir, filepath.Join(opts.Home, ".claude")),
+		codexDir:  cmp.Or(opts.CodexDir, filepath.Join(opts.Home, ".codex")),
+		counts:    health.CountsUse(opts.ConfigPath),
+	}
 	m.loadDiscoverDiskCache()
 	m.syncAgentsSnapshot()
 	m.refreshInstalledCache()
@@ -349,6 +365,16 @@ func (m Model) Init() tea.Cmd {
 
 // Update handles resize, theme detection, modals, and navigation key events.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	// The Health tab scans when it opens and after the skills changed.
+	if nm, ok := next.(Model); ok && nm.tab == TabHealth && nm.health.stale {
+		scan := nm.startHealthScan()
+		return nm, tea.Batch(cmd, scan)
+	}
+	return next, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
 		m.theme = newTheme(msg.IsDark())
@@ -361,6 +387,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg, discoverWarmUpDoneMsg:
 		return m.updateDiscoverAsync(msg)
+	case healthScannedMsg:
+		return m.updateHealthScanned(msg)
 	case installPreparedMsg:
 		return m.updateInstallAsync(msg)
 	case updateCheckedOneMsg, updateCheckedAllMsg:
@@ -413,6 +441,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.switchTab(TabInstalled)
 		case key.Matches(km, m.keys.Tab3):
 			return m.switchTab(TabAgents)
+		case key.Matches(km, m.keys.Tab4):
+			return m.switchTab(TabHealth)
 		case key.Matches(km, m.keys.NextTab):
 			return m.switchTab((m.tab + 1) % tabCount)
 		case key.Matches(km, m.keys.PrevTab):
@@ -426,6 +456,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.tab == TabDiscover {
 			return m.updateDiscover(km)
+		}
+		if m.tab == TabHealth {
+			return m.updateHealth(km)
 		}
 	}
 	return m, nil
@@ -529,7 +562,7 @@ func (m Model) renderTabs(mode tabMode) string {
 		}
 	}
 	sep := " "
-	if mode == tabModeNumeric {
+	if mode != tabModeFull {
 		sep = ""
 	}
 	return strings.Join(parts, sep)
@@ -571,6 +604,8 @@ func (m Model) renderTab(width, height int) string {
 		return m.renderAgents(width, height)
 	case TabInstalled:
 		return m.renderInstalled(width, height)
+	case TabHealth:
+		return m.renderHealth(width, height)
 	default:
 		return m.renderDiscover(width, height)
 	}
@@ -584,7 +619,7 @@ func (m Model) footerHints() []keyHint {
 	choose := keyHint{"←→", "choose", 3}
 	confirm := keyHint{"enter", "confirm", 0}
 	cancel := keyHint{"esc", "cancel", 1}
-	tabs := keyHint{"1-3", "tabs", 7}
+	tabs := keyHint{"1-4", "tabs", 7}
 	quit := keyHint{"q", "quit", 2}
 	move := keyHint{"↑↓", "move", 6}
 	view := keyHint{"v", "view", 3}
@@ -640,6 +675,8 @@ func (m Model) footerHints() []keyHint {
 		}
 		return append(hints,
 			keyHint{"s", "share", 3}, keyHint{"r", "repair", 4}, keyHint{"d", "remove", 1}, keyHint{"z", "undo", 5}, tabs, quit)
+	case m.tab == TabHealth:
+		return append(m.healthHints(), tabs, quit)
 	default:
 		hints := []keyHint{move, {"space", "check", 1}, {"enter", "save", 0}}
 		if m.agentsDirty() {

@@ -22,11 +22,13 @@ Read the files you plan to edit before you change code. Keep each change small a
 - `internal/agents`: Built-in agent definitions, folder detection, symlink resolution, and custom agents.
 - `internal/skills`: `SKILL.md` parsing, validation, atomic copy staging, and safety checks.
 - `internal/github`: Repo metadata lookup, commit resolution, and safe ZIP downloads.
+- `internal/health`: What each agent sees, and the issues, for the Health tab and `doctor`.
+- `internal/usage`: Skill use counts from local session logs.
 - `internal/store`: Atomic JSON persistence for `config.json` and `state.json`.
 - `internal/catalog`: Embedded catalog loading, filtering, and sorting.
 - `internal/registry`: Live `skills.sh` search client and metadata lookup.
-- `internal/cli`: Non-interactive commands (`add`, `list`, `remove`, `sync`, `agents`).
-- `internal/tui`: Bubble Tea v2 full-screen interface (`Discover`, `Installed`, `Agents`).
+- `internal/cli`: Non-interactive commands (`add`, `list`, `remove`, `sync`, `agents`, `doctor`).
+- `internal/tui`: Bubble Tea v2 full-screen interface (`Discover`, `Installed`, `Agents`, `Health`).
 
 ## Safety rules
 
