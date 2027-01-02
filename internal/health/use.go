@@ -20,19 +20,22 @@ import (
 type SkillUse struct {
 	Name  string    `json:"name"`
 	Count int       `json:"count"`
-	Last  time.Time `json:"last"` // Zero when there is no use.
+	Last  time.Time `json:"last,omitzero"`
+	// Days is how many days the logs cover, for all agents that list the skill.
+	// Zero means not known.
+	Days int `json:"days,omitempty"`
 }
 
 // NoUse is the text for a skill without a use. Old logs can be gone, so it does
 // not say "never".
-func (r Report) NoUse() string {
-	switch r.Days {
+func (u SkillUse) NoUse() string {
+	switch u.Days {
 	case 0:
 		return "no use found"
 	case 1:
 		return "no use in the last day"
 	}
-	return fmt.Sprintf("no use in the last %d days", r.Days)
+	return fmt.Sprintf("no use in the last %d days", u.Days)
 }
 
 // hasLogs reports whether there are session logs of a.
@@ -43,13 +46,12 @@ func (in *inspector) hasLogs(a agents.Agent) bool {
 
 // addUse collects what use needs to know about one agent.
 func (in *inspector) addUse(v View) {
-	if since, ok := in.opts.Since[v.Agent.Command]; ok {
-		days := max(1, daysBetween(since, in.opts.Now))
-		if in.days == 0 || days < in.days {
-			in.days = days
-		}
-	}
+	since, ok := in.opts.Since[v.Agent.Command]
+	days := max(1, daysBetween(since, in.opts.Now))
 	for _, s := range v.Skills {
+		if old := in.days[s.Name]; ok && !in.partial && (old == 0 || days < old) {
+			in.days[s.Name] = days
+		}
 		// A log can name a skill by its folder.
 		for _, name := range []string{s.Name, filepath.Base(s.Path)} {
 			if !slices.Contains(in.aliases[s.Name], name) {
@@ -61,7 +63,7 @@ func (in *inspector) addUse(v View) {
 
 // useOf adds the uses of all names of one skill.
 func (in *inspector) useOf(name string) SkillUse {
-	u := SkillUse{Name: name}
+	u := SkillUse{Name: name, Days: in.days[name]}
 	for _, alias := range in.aliases[name] {
 		other := in.opts.Usage[alias]
 		u.Count += other.Count
@@ -124,6 +126,7 @@ func (in *inspector) countUse(ctx context.Context, views []View, count usage.Opt
 	res, err := usage.Count(ctx, count)
 	if err == nil && res.Files > 0 {
 		in.opts.Usage, in.opts.Since = res.Uses, res.Since
+		in.partial = res.Skipped > 0
 	}
 }
 

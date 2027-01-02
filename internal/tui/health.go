@@ -163,13 +163,15 @@ func (m Model) updateHealth(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if issue.Skill == "" {
 			return m, nil
 		}
+		// The skill can be gone since the last look at the Installed tab.
+		m.refreshInstalledTab()
 		if m.installedIndex(issue) < 0 {
 			m.setStatus(fmt.Sprintf("%s is not in the Installed tab.", sanitizeOneLine(issue.Skill)), statusToneWarn)
 			return m, nil
 		}
 		next, cmd := m.switchTab(TabInstalled)
 		nm := next.(Model)
-		nm.installedCursor = nm.installedIndex(issue)
+		nm.installedCursor = max(0, nm.installedIndex(issue))
 		return nm, cmd
 	}
 	return m, nil
@@ -547,7 +549,7 @@ func (m Model) healthUseLines(width, height int) []string {
 		if m.health.loading || m.health.stale {
 			add(m.theme.muted, healthCheckText)
 		} else {
-			add(m.theme.body, "There are no session logs of Claude Code or Codex yet.")
+			add(m.theme.body, "There is no use to show yet. Skillparcel can read only the session logs of Claude Code and Codex.")
 		}
 	default:
 		add(m.theme.title, "Use of your skills")
@@ -561,7 +563,7 @@ func (m Model) healthUseLines(width, height int) []string {
 		for _, u := range report.Use {
 			name := truncateWidth(sanitizeOneLine(u.Name), nameW)
 			line := m.theme.body.Render(name) + strings.Repeat(" ", nameW-lipgloss.Width(name)+2) +
-				m.theme.muted.Render(useText(*report, u, time.Now()))
+				m.theme.muted.Render(useText(u, time.Now()))
 			out = append(out, truncateStyledLine(line, width))
 		}
 	}
@@ -575,9 +577,9 @@ func (m Model) healthUseLines(width, height int) []string {
 	return out
 }
 
-func useText(r health.Report, u health.SkillUse, now time.Time) string {
+func useText(u health.SkillUse, now time.Time) string {
 	if u.Count == 0 {
-		return r.NoUse()
+		return u.NoUse()
 	}
 	age := "today"
 	if days := int(now.Sub(u.Last).Hours() / 24); days > 0 {

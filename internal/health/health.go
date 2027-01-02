@@ -53,8 +53,6 @@ type View struct {
 
 // Report is the result of Inspect.
 type Report struct {
-	// Days is how many days the session logs cover. Zero means not known.
-	Days   int
 	Agents []View
 	Issues []Issue
 	Use    []SkillUse // Nil when Options.Usage is nil.
@@ -81,7 +79,8 @@ type inspector struct {
 	overrides map[string]string
 	fraction  float64
 	aliases   map[string][]string // The names of a skill in the logs.
-	days      int                 // Days that the logs cover. Zero means not known.
+	days      map[string]int      // For each skill, the days that the logs cover.
+	partial   bool                // Some logs could not be read.
 	issues    collector
 	links     map[string]*deadLink // Keyed by the real place of the link.
 	linkOrder []string
@@ -103,7 +102,7 @@ func open(list []agents.Agent, opts Options) (*inspector, []View) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
-	in := &inspector{opts: opts, docs: map[string]*doc{}, hashes: map[string]string{}, aliases: map[string][]string{}, issues: collector{byKey: map[string]*Issue{}}, links: map[string]*deadLink{}}
+	in := &inspector{opts: opts, docs: map[string]*doc{}, hashes: map[string]string{}, aliases: map[string][]string{}, days: map[string]int{}, issues: collector{byKey: map[string]*Issue{}}, links: map[string]*deadLink{}}
 	in.readSettings()
 
 	var views []View
@@ -124,9 +123,13 @@ func (in *inspector) report(views []View) Report {
 	in.brokenLinks()
 	in.check(report.Agents)
 	report.Use = in.use(report.Agents)
-	report.Days = in.days
 	report.Issues = in.issues.sorted()
 	return report
+}
+
+// readsGroups reports whether a finds skills in a folder of skills.
+func readsGroups(a agents.Agent) bool {
+	return slices.Contains([]string{"codex", "pi", "opencode"}, a.Command)
 }
 
 // read returns the skills in the folders of a, in order.
@@ -134,7 +137,9 @@ func (in *inspector) read(a agents.Agent) []Seen {
 	var seen []Seen
 	// One real folder counts once, also when two paths lead to it.
 	done := map[string]bool{}
-	for _, folder := range a.Folders {
+	folders := slices.Clone(a.Folders)
+	for i := 0; i < len(folders); i++ { // A group adds a folder to the list.
+		folder, inGroup := folders[i], i >= len(a.Folders)
 		entries, err := os.ReadDir(folder)
 		if errors.Is(err, fs.ErrNotExist) {
 			if isLink(folder) {
@@ -172,10 +177,13 @@ func (in *inspector) read(a agents.Agent) []Seen {
 			if err != nil || !info.IsDir() || done[real] {
 				continue
 			}
-			done[real] = true
-			if !hasSkillFile(real) && holdsSkills(real) {
+			if !hasSkillFile(real) && (inGroup || holdsSkills(real)) {
+				if holdsSkills(real) && readsGroups(a) {
+					folders = append(folders, path)
+				}
 				continue // A group of skills, not a broken skill.
 			}
+			done[real] = true
 			d := in.doc(real)
 			name, loadErr := d.name, d.err
 			if d.claude && a.Command == "claude" {
@@ -262,6 +270,10 @@ func (in *inspector) doc(dir string) *doc {
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if hasSkillFile(dir) {
+			d.err = errors.New("SKILL.md points to a file that is gone")
+			return d
+		}
 		d.err = errors.New("the folder has no SKILL.md file")
 		// A file with almost the right name shows that a skill was meant.
 		if !hasMisnamedSkillFile(dir) {

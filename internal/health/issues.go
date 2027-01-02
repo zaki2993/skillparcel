@@ -126,7 +126,8 @@ type entry struct {
 	failed []string // The agents that do not load it.
 	claude []string // The agents that cut its text in their list.
 	paths  []string
-	logged bool // An agent whose logs we read has it in its list.
+	// The agents whose logs we read and that have it in their list.
+	logged, loggedPaths []string
 }
 
 // check finds the issues that need the skills of the agents.
@@ -153,7 +154,8 @@ func (in *inspector) check(views []View) {
 				e.claude = append(e.claude, v.Agent.Name)
 			}
 			if in.hasLogs(v.Agent) {
-				e.logged = true
+				e.logged = append(e.logged, v.Agent.Name)
+				e.loggedPaths = append(e.loggedPaths, s.Path)
 			}
 		}
 	}
@@ -457,17 +459,17 @@ func (in *inspector) hash(dir string) string {
 		if err != nil {
 			return err
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
+		info, err := os.Stat(path) // A link to a file counts as the file.
+		if d.Type()&fs.ModeSymlink != 0 && (err != nil || !info.Mode().IsRegular()) {
 			target, err := os.Readlink(path)
 			fmt.Fprintf(h, "l %q %q\n", rel, target)
 			return err
 		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
 		if err != nil {
 			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
 		}
 		files++
 		size += info.Size()
@@ -567,21 +569,20 @@ func (in *inspector) unused(order []string, entries map[string]*entry) {
 	}
 	var names, paths, agentNames []string
 	// Claude Code deletes old logs, so they can cover less than 60 days.
-	days := min(in.days, int(unusedAfter.Hours()/24))
-	if days < int(newSkill.Hours()/24) {
-		return
-	}
+	days := int(unusedAfter.Hours() / 24)
 	for _, real := range order {
 		e := entries[real]
 		d := in.docs[real]
-		if !e.logged || in.usedLately(e.seen) || in.opts.Now.Sub(d.modTime) <= newSkill {
+		if len(e.logged) == 0 || in.usedLately(e.seen) || in.opts.Now.Sub(d.modTime) <= newSkill ||
+			in.days[e.seen.Name] < int(newSkill.Hours()/24) {
 			continue
 		}
+		days = min(days, in.days[e.seen.Name])
 		if !slices.Contains(names, e.seen.Name) {
 			names = append(names, e.seen.Name)
 		}
-		paths = append(paths, e.paths...)
-		agentNames = append(agentNames, e.agents...)
+		paths = append(paths, e.loggedPaths...)
+		agentNames = append(agentNames, e.logged...)
 	}
 	if len(names) == 0 {
 		return

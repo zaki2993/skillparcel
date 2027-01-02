@@ -66,7 +66,7 @@ func TestUseCountsOnlyAgentsWithLogs(t *testing.T) {
 		Usage: map[string]usage.Use{"my-alias": {Count: 5, Last: now}},
 	})
 	// Codex has no logs, so its skills are not known. A link name counts for the skill.
-	want := []SkillUse{{Name: "mine"}, {Name: "alpha", Count: 5, Last: now}}
+	want := []SkillUse{{Name: "mine", Days: 50}, {Name: "alpha", Count: 5, Last: now, Days: 50}}
 	if !slices.Equal(r.Use, want) {
 		t.Errorf("use: %+v", r.Use)
 	}
@@ -78,6 +78,52 @@ func TestUseCountsOnlyAgentsWithLogs(t *testing.T) {
 	write(t, filepath.Join(dir, "c", "projects", "p", "s.jsonl"), "{}\n")
 	if r := Scan(context.Background(), []agents.Agent{otherAgent(filepath.Join(dir, "codex"))}, Options{ClaudeSettings: "none"}, logs); r.Use != nil {
 		t.Errorf("use without an agent that has logs: %+v", r.Use)
+	}
+}
+
+func TestLogsOfOneToolDoNotHideTheOther(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old := now.Add(-100 * 24 * time.Hour)
+	for _, path := range []string{"claude/mine", "codex/shared", "claude/shared"} {
+		file := filepath.Join(dir, path, "SKILL.md")
+		write(t, file, "---\nname: "+filepath.Base(path)+"\ndescription: D.\n---\n")
+		if err := os.Chtimes(file, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := []agents.Agent{codexAgent(filepath.Join(dir, "codex")), claudeAgent(filepath.Join(dir, "claude"))}
+	opts := Options{ClaudeSettings: "none", Now: now, Usage: map[string]usage.Use{},
+		Since: map[string]time.Time{"claude": old, "codex": now}}
+	r := Inspect(list, opts)
+	if want := []SkillUse{{Name: "mine", Days: 100}, {Name: "shared", Days: 1}}; !slices.Equal(r.Use, want) {
+		t.Errorf("use: %+v", r.Use)
+	}
+	if got := one(t, r, KindUnused, "", Low, "Claude Code"); !strings.HasSuffix(got.Detail, "no use of: mine.") {
+		t.Errorf("unused: %+v", got)
+	}
+
+	// A log that cannot be read can hold a use.
+	in, views := open(list, opts)
+	in.partial = true
+	if r := in.report(views); len(find(r, KindUnused, "")) != 0 || r.Use[0].NoUse() != "no use found" {
+		t.Errorf("with a log that was not read: %+v", r)
+	}
+}
+
+// Codex and Pi read one folder, and only Codex has logs.
+func TestUnusedNamesOnlyAgentsWithLogs(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old := now.Add(-100 * 24 * time.Hour)
+	file := filepath.Join(skill(t, dir, "alpha", "Good.", ""), "SKILL.md")
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	r := Inspect([]agents.Agent{codexAgent(dir), otherAgent(dir)},
+		Options{Now: now, Usage: map[string]usage.Use{}, Since: map[string]time.Time{"codex": old}})
+	if got := one(t, r, KindUnused, "", Low, "Codex"); len(got.Paths) != 1 {
+		t.Errorf("paths: %v", got.Paths)
 	}
 }
 

@@ -98,8 +98,7 @@ func printDoctorJSON(w io.Writer, report health.Report) {
 		Agents []doctorAgent     `json:"agents"`
 		Issues []health.Issue    `json:"issues"`
 		Usage  []health.SkillUse `json:"usage,omitempty"`
-		Days   int               `json:"usage_days,omitempty"` // Days that the logs cover.
-	}{[]doctorAgent{}, []health.Issue{}, report.Use, report.Days}
+	}{[]doctorAgent{}, []health.Issue{}, report.Use}
 	for _, v := range report.Agents {
 		l := v.Listing
 		out.Agents = append(out.Agents, doctorAgent{v.Agent.Command, v.Agent.Name, l.Skills, l.Chars, l.Limit, l.Known, l.Note})
@@ -149,12 +148,12 @@ func printDoctor(w io.Writer, home string, report health.Report, withUsage bool)
 		return
 	}
 	if report.Use == nil {
-		fmt.Fprintln(w, "\nThere are no session logs of Claude Code or Codex.")
+		fmt.Fprintln(w, "\nThere is no use to show. Skillparcel can read only the session logs of Claude Code and Codex.")
 		return
 	}
 	fmt.Fprintln(w, "\nUse of your skills, the least used first:")
 	for _, u := range report.Use {
-		use := report.NoUse()
+		use := u.NoUse()
 		if u.Count > 0 {
 			use = fmt.Sprintf("%d %s, last on %s", u.Count, pluralize(u.Count, "time", "times"), u.Last.Local().Format("2006-01-02"))
 		}

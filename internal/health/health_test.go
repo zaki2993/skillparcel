@@ -164,6 +164,7 @@ func TestBrokenAndLinks(t *testing.T) {
 	}
 	write(t, filepath.Join(dir, "real.md"), "x")
 	link(t, filepath.Join(dir, "real.md"), filepath.Join(folder, "linked-file", "SKILL.md"))
+	link(t, filepath.Join(dir, "gone.md"), filepath.Join(folder, "gone-file", "SKILL.md"))
 	link(t, filepath.Join(dir, "gone"), filepath.Join(folder, "dangling"))
 	gone := filepath.Join(dir, "gone-folder")
 	link(t, filepath.Join(dir, "gone2"), gone)
@@ -189,6 +190,9 @@ func TestBrokenAndLinks(t *testing.T) {
 	if got := one(t, r, KindStrictHeader, "lax", Medium, both...); got.Fix != "Put the description in quotes." {
 		t.Errorf("fix: %s", got.Fix)
 	}
+	if got := one(t, r, KindBroken, "gone-file", High, both...); !strings.Contains(got.Detail, "points to a file that is gone") {
+		t.Errorf("detail: %s", got.Detail)
+	}
 	links := find(r, KindBrokenLink, "")
 	if len(links) != 2 {
 		t.Fatalf("links: %+v", links)
@@ -205,13 +209,35 @@ func TestBrokenAndLinks(t *testing.T) {
 	if l := r.Agents[0].Listing; l.Skills != 6 {
 		t.Errorf("Claude Code: %+v", l)
 	}
-	if l := r.Agents[1].Listing; l.Skills != 3 || l.Chars != len("lax")+len("bom")+len("lax-no-name")+2*len("Use when: always")+len("Good.") {
+	if l := r.Agents[1].Listing; l.Skills != 4 || l.Chars != len("lax")+len("bom")+len("lax-no-name")+len("inner")+2*len("Use when: always")+2*len("Good.") {
 		t.Errorf("Pi: %+v", l)
 	}
 	for _, s := range r.Agents[0].Skills {
 		if s.Name == "no-header" && s.Description != "# Title" {
 			t.Errorf("description without a header: %q", s.Description)
 		}
+	}
+}
+
+func TestSkillsInAGroup(t *testing.T) {
+	folder := t.TempDir()
+	skill(t, folder, "top", "Top.", "")
+	skill(t, filepath.Join(folder, "group"), "inner", "Inner.", "")
+	skill(t, filepath.Join(folder, "group", "deep"), "deepest", "Deepest.", "")
+	write(t, filepath.Join(folder, "group", "notes", "a.txt"), "text")
+	r := Inspect([]agents.Agent{codexAgent(folder), claudeAgent(folder)}, Options{})
+	if c, l := len(r.Agents[0].Skills), len(r.Agents[1].Skills); c != 3 || l != 1 || len(r.Issues) != 0 {
+		t.Fatalf("codex %d, claude %d, issues %+v", c, l, r.Issues)
+	}
+}
+
+func TestALinkToAFileIsTheSameVersion(t *testing.T) {
+	dir := t.TempDir()
+	one := skill(t, filepath.Join(dir, "one"), "demo", "Demo.", "")
+	link(t, filepath.Join(one, "SKILL.md"), filepath.Join(dir, "two", "demo", "SKILL.md"))
+	r := Inspect([]agents.Agent{otherAgent(filepath.Join(dir, "one"), filepath.Join(dir, "two"))}, Options{})
+	if len(r.Issues) != 0 {
+		t.Fatalf("issues: %+v", r.Issues)
 	}
 }
 
@@ -267,8 +293,8 @@ func TestListFullAndUnused(t *testing.T) {
 	// The text names the time that the logs cover.
 	opts.Since = map[string]time.Time{"claude": now.Add(-20 * 24 * time.Hour)}
 	r = Inspect(list, opts)
-	if got := one(t, r, KindUnused, "", Low, "Claude Code"); !strings.Contains(got.Title, "20 days") || r.NoUse() != "no use in the last 20 days" {
-		t.Errorf("short logs: %q, %q", got.Title, r.NoUse())
+	if got := one(t, r, KindUnused, "", Low, "Claude Code"); !strings.Contains(got.Title, "20 days") || r.Use[0].NoUse() != "no use in the last 20 days" {
+		t.Errorf("short logs: %q, %q", got.Title, r.Use[0].NoUse())
 	}
 	opts.Since = map[string]time.Time{"claude": now.Add(-5 * 24 * time.Hour)}
 	if got := find(Inspect(list, opts), KindUnused, ""); len(got) != 0 {

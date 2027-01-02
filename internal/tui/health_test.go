@@ -146,6 +146,15 @@ func TestHealthJumpViewAndStale(t *testing.T) {
 	if _, cmd := updateModel(jumped, keyPress('4', "4", 0)); cmd == nil {
 		t.Error("no scan after a change")
 	}
+
+	// Someone deleted the skill since the scan.
+	if err := os.RemoveAll(filepath.Join(home, ".claude", "skills", "lax")); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if m.tab != TabHealth || !strings.Contains(m.render(), "lax is not in the Installed tab.") {
+		t.Errorf("enter on a deleted skill:\n%s", m.render())
+	}
 }
 
 func TestHealthFitsWithIssues(t *testing.T) {
