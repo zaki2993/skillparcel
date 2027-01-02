@@ -2122,7 +2122,7 @@ func (m Model) discoverNotes(item DiscoverItem) []string {
 	if m.activeDiscoverCategory() == folderCategory {
 		for _, s := range m.suggestions {
 			if catalogKey(s.Entry.Repo, s.Entry.Path) == item.Key {
-				notes = append(notes, s.Tech.Reason())
+				notes = append(notes, sanitizeOneLine(s.Tech.Reason()))
 				break
 			}
 		}

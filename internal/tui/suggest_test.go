@@ -35,6 +35,12 @@ func TestDiscoverForThisFolder(t *testing.T) {
 	if !strings.Contains(m.View().Content, "Suggested because Dockerfile is here.") {
 		t.Errorf("no reason in view:\n%s", m.View().Content)
 	}
+	// The names come from a file that other people can write.
+	m.suggestions[0].Tech.Package = "@clerk/a\x1b]52;c;eA==\a\nEXTRA"
+	if notes := m.discoverNotes(m.discoverItems[0]); strings.ContainsAny(notes[0], "\x1b\a\n") {
+		t.Errorf("note = %q", notes[0])
+	}
+	m.suggestions[0].Tech.Package = ""
 	m, _ = updateModel(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	if !strings.Contains(m.View().Content, "Suggested because Dockerfile is here.") {
 		t.Errorf("no reason at 80x24:\n%s", m.View().Content)

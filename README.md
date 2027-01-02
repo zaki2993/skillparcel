@@ -171,7 +171,7 @@ Some agents read a shared folder, so one copy can serve more than one agent.
 | Gemini CLI | `~/.agents/skills` | `~/.gemini/skills` |
 | Custom agent | Your `~/` or absolute path | none |
 
-To use another agent, press `a` on the Agents tab and give its skills folder. If you change or delete a custom agent, its skill files stay on disk. A custom agent for `~/.cursor/skills`, `~/.copilot/skills`, or `~/.gemini/skills` takes the place of that built-in agent.
+To use another agent, press `a` on the Agents tab and give its skills folder. If you change or delete a custom agent, its skill files stay on disk. If you already have a custom agent for Cursor, Copilot, or Gemini, it stays and takes the place of the built-in one. When you delete it, the built-in agent comes back at the next start.
 
 None of the eight built-in agents has a full-session test record yet. If a skill does not load in your agent, [open an issue](https://github.com/zaki2993/skillparcel/issues).
 

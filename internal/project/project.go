@@ -3,6 +3,7 @@
 package project
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -130,8 +131,6 @@ var presence = []struct {
 	{"pubspec.yaml", []string{"flutter"}},
 	{"Package.swift", []string{"swift"}},
 	{"Cargo.toml", []string{"rust"}},
-	{"build.gradle", []string{"android", "kotlin"}},
-	{"build.gradle.kts", []string{"android", "kotlin"}},
 }
 
 // listed are the files that show a language, and the packages to look for.
@@ -167,6 +166,16 @@ func scan(folder string, add func(name, file, pkg string)) {
 		}
 	}
 
+	// Gradle is also for plain Java.
+	for _, file := range []string{"build.gradle", "build.gradle.kts"} {
+		data, _ := read(filepath.Join(folder, file))
+		for _, tech := range []string{"android", "kotlin"} {
+			if bytes.Contains(data, []byte(tech)) {
+				add(tech, file, tech)
+			}
+		}
+	}
+
 	f, err := os.Open(folder)
 	if err != nil {
 		return
@@ -192,7 +201,7 @@ func names(data []byte, pkg string) bool {
 	if pkg == "laravel" {
 		end = `/framework["']`
 	}
-	return regexp.MustCompile(`(?im)(?:^\s*(?:gem\s+)?|["'])` + pkg + end).Match(data)
+	return regexp.MustCompile(`(?im)(?:^\s*(?:gem\s+)?|^[^#\n]*["'])` + pkg + end).Match(data)
 }
 
 func scanPackageJSON(path string, add func(name, file, pkg string)) {

@@ -26,7 +26,7 @@ type Agent struct {
 	Command string // Also the ID in config.json.
 	// Aliases are other names of the command.
 	Aliases []string
-	// ConfigDir is the agent's own config folder. It shows that the agent
+	// ConfigDir is the agent's own config folder or file. It shows that the agent
 	// may be installed when Command is not on PATH.
 	ConfigDir string
 	// Folders are the personal skills folders the agent reads, preferred first.
@@ -115,7 +115,7 @@ func Known(home string, getenv func(string) string) []Agent {
 		{
 			Name:      "Gemini CLI",
 			Command:   "gemini",
-			ConfigDir: h(".gemini"),
+			ConfigDir: h(".gemini", "settings.json"),            // Antigravity CLI also uses .gemini.
 			Folders:   []string{shared, h(".gemini", "skills")}, // The shared folder wins.
 			Reload:    "Run /skills reload in an open Gemini session.",
 			yields:    true,
