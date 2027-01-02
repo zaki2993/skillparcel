@@ -57,6 +57,7 @@ type installedSkillItem struct {
 	CanRepair   bool
 	Off         bool
 	OffPaths    []string // Where an off skill goes back to.
+	OnPaths     []string // Where agents still see a skill with this name.
 	Problem     string   // Why Skillparcel cannot share this skill.
 }
 
@@ -1773,11 +1774,19 @@ func (m Model) renderInstalledList(width, height int) string {
 
 const installedKindW = 8 // "personal"
 
-const offText = "off, no agent sees it"
+// offText tells whether agents still see a skill that is off.
+func (i installedSkillItem) offText() string {
+	if len(i.OnPaths) > 0 {
+		return "partly off, agents see a copy"
+	}
+	return "off, no agent sees it"
+}
 
 // installedHealth is the short per-agent result shown at the end of a row.
 func (m Model) installedHealth(item installedSkillItem) (string, lipgloss.Style) {
 	switch {
+	case item.Off && len(item.OnPaths) > 0:
+		return "partly off", m.theme.statusWarn
 	case item.Off:
 		return "off", m.theme.muted
 	case !item.Managed:
@@ -1861,7 +1870,8 @@ func (m Model) renderInstalledInspector(width, height int) string {
 	item := m.installedItems[m.installedCursor]
 	d.add(m.theme.title.Render(truncateWidth(item.Name, d.w)))
 	if item.Off {
-		d.add(m.theme.muted.Render(truncateWidth(offText, d.w)))
+		_, style := m.installedHealth(item)
+		d.add(style.Render(truncateWidth(item.offText(), d.w)))
 	} else if item.Managed {
 		health, style := m.installedHealth(item)
 		d.add(m.theme.statusCustom.Render("managed") + "  " + style.Render(health))
@@ -1890,11 +1900,16 @@ func (m Model) renderInstalledInspector(width, height int) string {
 	}
 
 	if item.Off {
-		var places []string
-		for _, path := range item.OffPaths {
-			places = append(places, styledLines(m.theme.body, wrapPath(sanitizeOneLine(shortPath(m.home, path)), d.w))...)
+		places := func(paths []string) (lines []string) {
+			for _, path := range paths {
+				lines = append(lines, styledLines(m.theme.body, wrapPath(sanitizeOneLine(shortPath(m.home, path)), d.w))...)
+			}
+			return lines
 		}
-		d.section("It goes back to", places...)
+		if len(item.OnPaths) > 0 {
+			d.section("Agents see it here", places(item.OnPaths)...)
+		}
+		d.section("It goes back to", places(item.OffPaths)...)
 	}
 
 	var deps []string
@@ -2033,7 +2048,8 @@ func (m Model) renderInstalledDetailCompact(width, height int) string {
 	item := m.installedItems[m.installedCursor]
 	d.add(m.theme.title.Render(truncateWidth(item.Name, d.w)))
 	if item.Off {
-		d.add(m.theme.muted.Render(truncateWidth(offText, d.w)))
+		_, style := m.installedHealth(item)
+		d.add(style.Render(truncateWidth(item.offText(), d.w)))
 		for _, path := range item.OffPaths {
 			d.add(m.theme.muted.Render(truncateLeft(shortPath(m.home, path), d.w)))
 		}

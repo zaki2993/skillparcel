@@ -41,7 +41,7 @@ func Switch(statePath, title string, all []agents.Agent, turnOff, turnOn []strin
 			res.On = append(res.On, name)
 		}
 		for _, p := range problems {
-			res.Problems = append(res.Problems, fmt.Sprintf("%s: %s stays off: %s", name, p.Path, p.Reason))
+			res.Problems = append(res.Problems, fmt.Sprintf("%s stays off: %s (%s)", name, p.Reason, p.Path))
 		}
 		if err != nil {
 			res.Problems = append(res.Problems, fmt.Sprintf("%s: %v", name, err))

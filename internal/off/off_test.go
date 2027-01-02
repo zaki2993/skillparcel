@@ -177,6 +177,32 @@ func TestOnRefusesAnEditedIndex(t *testing.T) {
 	}
 }
 
+func TestReadableFollowsARelativeLinkInALinkedFolder(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "dot", "deep", "skills")
+	folder := filepath.Join(root, "claude", "skills")
+	write(t, filepath.Join(root, "dot", "deep", "lib", "demo", "SKILL.md"), "---\nname: demo\n---\n")
+	for _, err := range []error{
+		os.MkdirAll(real, 0o755), os.MkdirAll(filepath.Dir(folder), 0o755),
+		os.Symlink("../lib/demo", filepath.Join(real, "demo")), os.Symlink(real, folder),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	statePath := filepath.Join(root, "config", "state.json")
+	if _, err := TurnOff(statePath, []agents.Agent{{Name: "A", Folders: []string{folder}}}, "demo", nil); err != nil {
+		t.Fatal(err)
+	}
+	ix, err := Load(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(Readable(statePath, ix.Skills[0].Entries[0]), "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoadDropsAnEntryThatNeverMoved(t *testing.T) {
 	statePath, all, shared, _ := setup(t)
 	old := rename

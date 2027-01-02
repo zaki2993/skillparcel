@@ -331,7 +331,7 @@ func Readable(statePath string, e Entry) string {
 		return stored
 	}
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(e.Path), target)
+		target = filepath.Join(agents.ResolvePath(filepath.Dir(e.Path)), target)
 	}
 	return target
 }

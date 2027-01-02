@@ -79,7 +79,7 @@ func (m Model) onRecords() []store.SkillRecord {
 // offItem builds the Installed row of a skill that is off. rec is nil for a
 // personal skill.
 func (m Model) offItem(s off.Skill, rec *store.SkillRecord) installedSkillItem {
-	item := installedSkillItem{Name: s.Name, Off: true, Health: "off"}
+	item := installedSkillItem{Name: s.Name, Off: true, Health: "off", OnPaths: off.Present(m.allAgents, s.Name)}
 	if rec != nil {
 		item.Name, item.Managed = rec.Name, true
 		copied := *rec

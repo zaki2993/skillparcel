@@ -72,6 +72,21 @@ func TestInstalledTurnsOffAndOn(t *testing.T) {
 	}
 }
 
+func TestInstalledShowsASkillThatIsPartlyOff(t *testing.T) {
+	m, home := switchModel(t, "alpha")
+	m = press(m, "2", "o")
+	// Another program puts a new copy at the same place.
+	alpha := filepath.Join(home, ".claude", "skills", "alpha")
+	if err := os.MkdirAll(alpha, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.width = 80
+	m = press(m, "o")
+	wantText(t, m, "alpha stays off: something else is in its place")
+	m.width = 140
+	wantText(t, m, "partly off, agents see a copy", "Agents see it here", "It goes back to")
+}
+
 func TestParcelDialogsAndDefaults(t *testing.T) {
 	m, home := switchModel(t, "alpha", "beta")
 	m = press(m, "5")
