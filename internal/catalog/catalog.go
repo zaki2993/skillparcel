@@ -90,6 +90,7 @@ type Entry struct {
 	Official    bool     `json:"official,omitempty"`
 	Categories  []string `json:"categories"`
 	Depends     []string `json:"depends,omitempty"`
+	Copies      int      `json:"-"` // Other repositories with this skill. Filter sets it.
 }
 
 // Catalog is the serialized skill index.

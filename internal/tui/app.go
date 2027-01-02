@@ -20,6 +20,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/health"
+	"github.com/zaki2993/skillparcel/internal/project"
 	"github.com/zaki2993/skillparcel/internal/registry"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -85,6 +86,7 @@ type Options struct {
 
 	// Optional Discover tab dependencies and tuning (all nil-safe).
 	CacheDir         string
+	ProjectDir       string // The folder to suggest skills for. Empty for none.
 	ClaudeDir        string // Default Home/.claude. The Health tab reads it.
 	CodexDir         string // Default Home/.codex.
 	Catalog          *catalog.Catalog
@@ -164,6 +166,8 @@ type Model struct {
 	searchFocused          bool
 	discoverCatIdx         int
 	discoverSort           catalog.SortBy
+	projectDir             string
+	suggestions            []project.Suggestion
 	discoverCursor         int
 	discoverChecked        map[string]bool
 	discoverCheckedItems   map[string]DiscoverItem
@@ -321,6 +325,7 @@ func NewModel(opts Options) Model {
 		configPath:           opts.ConfigPath,
 		statePath:            opts.StatePath,
 		cacheDir:             opts.CacheDir,
+		projectDir:           opts.ProjectDir,
 		config:               opts.Config,
 		savedAgents:          slices.Clone(opts.Config.Agents),
 		preservedCustom:      findPreservedCustom(opts.Home, opts.Config.Custom, all),
@@ -340,7 +345,7 @@ func NewModel(opts Options) Model {
 		prepareInstallFn:     prepareInstallFn,
 		searchDebounce:       debounce,
 		searchInput:          searchInput,
-		discoverSort:         catalog.SortStars,
+		discoverSort:         catalog.SortPopular,
 		discoverChecked:      make(map[string]bool),
 		discoverCheckedItems: make(map[string]DiscoverItem),
 		discoverLivePool:     make(map[string]registry.Result),
@@ -368,7 +373,7 @@ func NewModel(opts Options) Model {
 
 // Init requests the terminal background color so the theme adapts to light or dark terminals.
 func (m Model) Init() tea.Cmd {
-	return tea.RequestBackgroundColor
+	return tea.Batch(tea.RequestBackgroundColor, m.suggestCmd())
 }
 
 // Update handles resize, theme detection, modals, and navigation key events.
@@ -395,6 +400,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case discoverSearchTickMsg, discoverSearchResultMsg, discoverRepoResultMsg, discoverLookupTickMsg, discoverLookupResultMsg, discoverWarmUpDoneMsg:
 		return m.updateDiscoverAsync(msg)
+	case suggestedMsg:
+		m.suggestions = msg
+		return m, nil
 	case healthScannedMsg:
 		return m.updateHealthScanned(msg)
 	case packedMsg:
@@ -798,6 +806,14 @@ func truncateWidth(s string, maxWidth int) string {
 	}
 	b.WriteRune('…')
 	return b.String()
+}
+
+// cutLine ends s with "…" to show that more text follows.
+func cutLine(s string, maxWidth int) string {
+	if lipgloss.Width(s) >= maxWidth {
+		return truncateWidth(s+" ", maxWidth)
+	}
+	return s + "…"
 }
 
 func sanitizeAgents(in []string) []string {

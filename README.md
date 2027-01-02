@@ -5,7 +5,7 @@ Choose your AI coding agents once, then install a skill for all of them.
 ![The Discover tab, with a list of skills and the details of one skill](docs/images/discover.png)
 
 - **Find skills.** Search over 1,000 skills offline, search [skills.sh](https://skills.sh) live, or paste any public `owner/repo`.
-- **Install for every agent.** Skillparcel works with Codex, Claude Code, Pi, OpenCode, Antigravity CLI, and any custom folder.
+- **Install for every agent.** Skillparcel works with Codex, Claude Code, Pi, OpenCode, Antigravity CLI, Cursor, GitHub Copilot CLI, Gemini CLI, and any custom folder.
 - **Get the skills a skill needs.** Skillparcel finds the dependencies and offers to install them too.
 - **Check before you write.** You see the files, the scripts, and the folders before anything changes on disk.
 
@@ -51,7 +51,7 @@ Press `2` for Installed. It shows the skills that Skillparcel manages and your p
 | Screen | Keys |
 | --- | --- |
 | Global | `1`, `2`, `3`, `4`, `5`, `Tab`, `Shift+Tab` switch tabs. `q` quits, except in the file viewer, a dialog, or the search box. `Ctrl+C` quits right away. |
-| Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` sorts. `v` views files. `Space` selects. `Enter` installs. |
+| Discover | `↑`/`↓` or `j`/`k` move. `←`/`→` switch category. `/` searches. `s` changes the order: popular, stars, installs, name. `v` views files. `Space` selects. `Enter` installs. |
 | Install preview | `↑`/`↓` move between dependencies. `Space` toggles one and the helpers only it needs. `a` selects all or none, including dependencies with scripts or high-risk warnings, but not ones that conflict for every agent. `v` views the skill files. `Enter` confirms. `Esc` cancels. |
 | Installed | `↑`/`↓` or `j`/`k` move. `v` views files. `o` turns a skill off or on. `u` updates focused skill. `U` checks all managed skills. `i` installs missing dependencies. `s` shares. `r` repairs. `d` removes a managed skill. `z` undoes the last change. |
 | Update preview | `↑`/`↓` or `PgUp`/`PgDn` scroll diff. `v` views full updated files. `←`/`→` choose Update or Cancel. `Enter` confirms. `Esc` cancels. |
@@ -77,6 +77,7 @@ skillparcel update --all
 | `skillparcel` | Opens the full-screen interface. |
 | `skillparcel agents` | Opens the Agents tab. Without a terminal, it prints the agents and your saved choices. |
 | `skillparcel list` | Prints every skill and its state for your agents. |
+| `skillparcel suggest` | Prints skills for the folder that you are in. Options: `--json`. |
 | `skillparcel add <source>` | Installs from `owner/repo`, a GitHub URL, or a local folder. Options: `--skill <name>`, `--with-deps`. |
 | `skillparcel remove <name>` | Removes the unchanged managed copies of a skill. |
 | `skillparcel sync` | Restores missing copies of managed skills. |
@@ -94,6 +95,12 @@ skillparcel update --all
 `add`, `remove`, `sync`, `update`, `off`, `on`, `use`, `parcel`, `pack`, `open`, and `undo` ask before they write. Pass `-y` or `--yes` to skip the question. Without a terminal, they only print a preview unless you pass `--yes`.
 
 Exit codes: `0` for success or cancel, `1` for a failure, and `2` for a bad argument or flag.
+
+## Find skills for a project
+
+Discover puts the popular skills first. The order uses installs and stars together, and one repository takes at most 2 of any 8 rows while other repositories have skills to show. A skill that several repositories copy shows once.
+
+Start Skillparcel in a project folder to get one more category, **For this folder**. Press `←` from **All** to open it. Skillparcel reads known files, such as `go.mod` and `package.json`, in that folder and in the root of its git repository. It works offline and sends nothing. `skillparcel suggest` prints the same list.
 
 ## Turn skills off
 
@@ -159,11 +166,14 @@ Some agents read a shared folder, so one copy can serve more than one agent.
 | Pi | `~/.pi/agent/skills` | `~/.agents/skills` |
 | OpenCode | `~/.config/opencode/skills` | `~/.claude/skills`, `~/.agents/skills` |
 | Antigravity CLI | `~/.gemini/config/skills` | `~/.agents/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills` |
+| Cursor | `~/.cursor/skills` | `~/.agents/skills`, `~/.claude/skills` |
+| GitHub Copilot CLI | `~/.copilot/skills` | `~/.agents/skills` |
+| Gemini CLI | `~/.agents/skills` | `~/.gemini/skills` |
 | Custom agent | Your `~/` or absolute path | none |
 
-To use another agent, press `a` on the Agents tab and give its skills folder. If you change or delete a custom agent, its skill files stay on disk.
+To use another agent, press `a` on the Agents tab and give its skills folder. If you change or delete a custom agent, its skill files stay on disk. If you already have a custom agent for Cursor, Copilot, or Gemini, it stays and takes the place of the built-in one. When you delete it, the built-in agent comes back at the next start.
 
-None of the five built-in agents has a full-session test record yet. If a skill does not load in your agent, [open an issue](https://github.com/zaki2993/skillparcel/issues).
+None of the eight built-in agents has a full-session test record yet. If a skill does not load in your agent, [open an issue](https://github.com/zaki2993/skillparcel/issues).
 
 ## Safety
 

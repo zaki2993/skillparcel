@@ -23,6 +23,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/project"
 	"github.com/zaki2993/skillparcel/internal/registry"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/update"
@@ -46,6 +47,13 @@ const (
 
 var discoverCategories = append([]string{"All"}, catalog.Categories...)
 
+// The folder category comes before "All". Its index is -1, so index 0 is
+// always "All".
+const (
+	folderCategory = "For this folder"
+	folderCatIdx   = -1
+)
+
 // DiscoverItem is one skill shown in the Discover tab from the offline catalog,
 // live skills.sh search, or a direct GitHub repository lookup.
 type DiscoverItem struct {
@@ -62,6 +70,7 @@ type DiscoverItem struct {
 	Official    bool
 	Categories  []string
 	Depends     []string
+	Copies      int    // Other repositories with this skill.
 	Origin      string // "catalog", "live", "github"
 	Enriched    bool
 }
@@ -104,6 +113,17 @@ type discoverLookupResultMsg struct {
 }
 
 type discoverWarmUpDoneMsg struct{}
+
+// suggestedMsg holds the skills for the folder. It is sent once.
+type suggestedMsg []project.Suggestion
+
+func (m Model) suggestCmd() tea.Cmd {
+	dir, home, cat := m.projectDir, m.home, m.catalog
+	if dir == "" {
+		return nil
+	}
+	return func() tea.Msg { return suggestedMsg(project.Suggest(project.Detect(dir, home), cat)) }
+}
 
 func newSearchInput(catalogCount int, t theme) textinput.Model {
 	in := textinput.New()
@@ -168,6 +188,7 @@ func entryToDiscoverItem(e catalog.Entry) DiscoverItem {
 		Official:    e.Official,
 		Categories:  slices.Clone(e.Categories),
 		Depends:     slices.Clone(e.Depends),
+		Copies:      e.Copies,
 		Origin:      "catalog",
 		Enriched:    true,
 	}
@@ -553,7 +574,7 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.discoverRepoMode {
 			return m, nil
 		}
-		m.discoverCatIdx = (m.discoverCatIdx + len(discoverCategories) - 1) % len(discoverCategories)
+		m.discoverCatIdx = m.stepCategory(-1)
 		m.discoverCursor = 0
 		m.rebuildDiscoverItems()
 		cmd := m.maybeLookupFocused()
@@ -562,7 +583,7 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.discoverRepoMode {
 			return m, nil
 		}
-		m.discoverCatIdx = (m.discoverCatIdx + 1) % len(discoverCategories)
+		m.discoverCatIdx = m.stepCategory(1)
 		m.discoverCursor = 0
 		m.rebuildDiscoverItems()
 		cmd := m.maybeLookupFocused()
@@ -626,6 +647,20 @@ func (m Model) updateDiscover(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.startDiscoverInstall()
 	}
 	return m, nil
+}
+
+func (m Model) firstCatIdx() int {
+	if len(m.suggestions) > 0 {
+		return folderCatIdx
+	}
+	return 0
+}
+
+// stepCategory returns the category that is delta places away, around the end.
+func (m Model) stepCategory(delta int) int {
+	first := m.firstCatIdx()
+	n := len(discoverCategories) - first
+	return first + (m.discoverCatIdx-first+delta+n)%n
 }
 
 func (m *Model) setDiscoverStatus(text string, tone statusTone) {
@@ -1193,11 +1228,22 @@ func (m *Model) rebuildDiscoverItems() {
 	}
 
 	// Offline embedded catalog matches.
-	catEntries := m.catalog.Filter(catalog.Query{
-		Category: cat,
-		Text:     query,
-		Sort:     m.discoverSort,
-	})
+	var catEntries []catalog.Entry
+	if cat == folderCategory {
+		for _, s := range m.suggestions {
+			if catalog.Matches(s.Entry, query) {
+				catEntries = append(catEntries, s.Entry)
+			}
+		}
+		// The popular order of this list is the order of the suggestions.
+		if m.discoverSort != catalog.SortPopular {
+			slices.SortStableFunc(catEntries, func(a, b catalog.Entry) int {
+				return compareDiscoverItems(entryToDiscoverItem(a), entryToDiscoverItem(b), m.discoverSort)
+			})
+		}
+	} else {
+		catEntries = m.catalog.Filter(catalog.Query{Category: cat, Text: query, Sort: m.discoverSort})
+	}
 	for _, e := range catEntries {
 		item := entryToDiscoverItem(e)
 		repoLow := strings.ToLower(item.Repo)
@@ -1254,6 +1300,9 @@ func (m *Model) rebuildDiscoverItems() {
 }
 
 func (m Model) activeDiscoverCategory() string {
+	if m.discoverCatIdx == folderCatIdx && len(m.suggestions) > 0 {
+		return folderCategory
+	}
 	if m.discoverCatIdx < 0 || m.discoverCatIdx >= len(discoverCategories) {
 		return "All"
 	}
@@ -1267,6 +1316,11 @@ func compareDiscoverItems(a, b DiscoverItem, mode catalog.SortBy) int {
 	bRepo := strings.ToLower(b.Repo)
 
 	switch mode {
+	case catalog.SortPopular:
+		if n := cmp.Compare(float64(b.Installs)*float64(b.Stars), float64(a.Installs)*float64(a.Stars)); n != 0 {
+			return n
+		}
+		return compareDiscoverItems(a, b, catalog.SortStars)
 	case catalog.SortInstalls:
 		if n := cmp.Compare(b.Installs, a.Installs); n != 0 {
 			return n
@@ -1303,12 +1357,14 @@ func compareDiscoverItems(a, b DiscoverItem, mode catalog.SortBy) int {
 
 func nextDiscoverSort(s catalog.SortBy) catalog.SortBy {
 	switch s {
+	case catalog.SortPopular:
+		return catalog.SortStars
 	case catalog.SortStars:
 		return catalog.SortInstalls
 	case catalog.SortInstalls:
 		return catalog.SortName
 	default:
-		return catalog.SortStars
+		return catalog.SortPopular
 	}
 }
 
@@ -1318,6 +1374,8 @@ func sortSummaryLabel(s catalog.SortBy) string {
 		return "most installs first"
 	case catalog.SortName:
 		return "sorted by name"
+	case catalog.SortPopular:
+		return "popular first"
 	default:
 		return "most stars first"
 	}
@@ -1531,7 +1589,7 @@ func (m Model) renderDiscoverSearchLine(width int) string {
 }
 
 func (m Model) renderCategoryChips(width int) string {
-	if width <= 0 || len(discoverCategories) == 0 {
+	if width <= 0 {
 		return ""
 	}
 	if m.discoverRepoMode {
@@ -1542,8 +1600,12 @@ func (m Model) renderCategoryChips(width int) string {
 		label = truncateWidth(label, max(1, width-2))
 		return truncateStyledLine(m.theme.chipActive.Render(label), width)
 	}
-	active := m.discoverCatIdx
-	if active < 0 || active >= len(discoverCategories) {
+	labels := discoverCategories
+	if len(m.suggestions) > 0 {
+		labels = append([]string{folderCategory}, labels...)
+	}
+	active := m.discoverCatIdx - m.firstCatIdx()
+	if active < 0 || active >= len(labels) {
 		active = 0
 	}
 
@@ -1554,26 +1616,26 @@ func (m Model) renderCategoryChips(width int) string {
 		return m.theme.chipInactive
 	}
 	chipWidth := func(idx int) int {
-		return lipgloss.Width(chipStyle(idx).Render(discoverCategories[idx]))
+		return lipgloss.Width(chipStyle(idx).Render(labels[idx]))
 	}
 
 	// Expand symmetrically around active chip so it stays visible on one line.
 	left, right := active, active
 	used := chipWidth(active)
 	if used > width {
-		label := truncateWidth(discoverCategories[active], max(1, width-2))
+		label := truncateWidth(labels[active], max(1, width-2))
 		return truncateStyledLine(m.theme.chipActive.Render(label), width)
 	}
 
 	for {
 		expanded := false
-		if right+1 < len(discoverCategories) {
+		if right+1 < len(labels) {
 			nextW := chipWidth(right + 1)
 			indicatorW := 0
 			if left > 0 {
 				indicatorW += 2
 			}
-			if right+2 < len(discoverCategories) {
+			if right+2 < len(labels) {
 				indicatorW += 2
 			}
 			if used+nextW+indicatorW <= width {
@@ -1588,7 +1650,7 @@ func (m Model) renderCategoryChips(width int) string {
 			if left-2 >= 0 {
 				indicatorW += 2
 			}
-			if right+1 < len(discoverCategories) {
+			if right+1 < len(labels) {
 				indicatorW += 2
 			}
 			if used+nextW+indicatorW <= width {
@@ -1607,9 +1669,9 @@ func (m Model) renderCategoryChips(width int) string {
 		parts = append(parts, m.theme.muted.Render("‹ "))
 	}
 	for i := left; i <= right; i++ {
-		parts = append(parts, chipStyle(i).Render(discoverCategories[i]))
+		parts = append(parts, chipStyle(i).Render(labels[i]))
 	}
-	if right < len(discoverCategories)-1 {
+	if right < len(labels)-1 {
 		parts = append(parts, m.theme.muted.Render(" ›"))
 	}
 	return truncateStyledLine(strings.Join(parts, ""), width)
@@ -1819,6 +1881,9 @@ func (m Model) renderDiscoverInspector(width, height int) string {
 		groups += m.theme.muted.Render("   " + sanitizeOneLine(cats))
 	}
 	d.add(groups)
+	for _, note := range m.discoverNotes(item) {
+		d.text(m.theme.muted, note)
+	}
 
 	blocks := [][]string{
 		m.buildInspectorAgentLines(item, d.w),
@@ -1847,7 +1912,7 @@ func (m Model) renderDiscoverInspector(width, height int) string {
 	wrapped := wrapWordsHard(desc, d.w)
 	if len(wrapped) > avail {
 		wrapped = wrapped[:avail]
-		wrapped[avail-1] = truncateWidth(wrapped[avail-1], max(1, d.w-1)) + "…"
+		wrapped[avail-1] = cutLine(wrapped[avail-1], d.w)
 	}
 	if gap == 1 {
 		d.add("")
@@ -1915,6 +1980,12 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 		agentLine = m.renderCompactAgentLine(item.Name, width)
 	}
 
+	// On a short screen a note matters more than the link.
+	notes := m.discoverNotes(item)
+	if len(notes) > 0 && height < 5 {
+		linkLine = ""
+	}
+
 	reserveBottom := 0
 	if linkLine != "" {
 		reserveBottom++
@@ -1924,6 +1995,13 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 	}
 	if agentLine != "" {
 		reserveBottom++
+	}
+
+	// The notes come before the description, and leave it at least one line.
+	for _, note := range notes {
+		if len(lines)+reserveBottom+1 < height {
+			lines = append(lines, m.theme.muted.Render(truncateWidth(note, width)))
+		}
 	}
 
 	// Description fills remaining space (up to 2 lines).
@@ -1941,7 +2019,7 @@ func (m Model) renderDiscoverDetailCompact(width, height int) string {
 		for i := 0; i < min(len(wrapped), maxDescLines); i++ {
 			line := wrapped[i]
 			if i == maxDescLines-1 && len(wrapped) > maxDescLines {
-				line = truncateWidth(line, max(1, width-1)) + "…"
+				line = cutLine(line, width)
 			}
 			lines = append(lines, m.theme.body.Render(truncateWidth(line, width)))
 		}
@@ -2036,6 +2114,23 @@ func (m Model) originLabel(item DiscoverItem) (string, lipgloss.Style) {
 	default:
 		return "Catalog", m.theme.muted
 	}
+}
+
+// discoverNotes says why a skill is suggested and where else it is.
+func (m Model) discoverNotes(item DiscoverItem) []string {
+	var notes []string
+	if m.activeDiscoverCategory() == folderCategory {
+		for _, s := range m.suggestions {
+			if catalogKey(s.Entry.Repo, s.Entry.Path) == item.Key {
+				notes = append(notes, sanitizeOneLine(s.Tech.Reason()))
+				break
+			}
+		}
+	}
+	if item.Copies > 0 {
+		notes = append(notes, fmt.Sprintf("Also in %d other %s.", item.Copies, pluralize(item.Copies, "repository", "repositories")))
+	}
+	return notes
 }
 
 // The inspector blocks below return a label followed by its lines.

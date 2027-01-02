@@ -26,11 +26,15 @@ func TestDestinationPrefersPrivateFolder(t *testing.T) {
 	home := "/home/u"
 	all := Known(home, noEnv)
 	want := map[string]string{
-		"Codex":           "/home/u/.agents/skills",
-		"Claude Code":     "/home/u/.claude/skills",
-		"Pi":              "/home/u/.pi/agent/skills",
-		"OpenCode":        "/home/u/.config/opencode/skills",
-		"Antigravity CLI": "/home/u/.gemini/config/skills",
+		"Codex":              "/home/u/.agents/skills",
+		"Claude Code":        "/home/u/.claude/skills",
+		"Pi":                 "/home/u/.pi/agent/skills",
+		"OpenCode":           "/home/u/.config/opencode/skills",
+		"Antigravity CLI":    "/home/u/.gemini/config/skills",
+		"Cursor":             "/home/u/.cursor/skills",
+		"GitHub Copilot CLI": "/home/u/.copilot/skills",
+		// Antigravity CLI reads ~/.gemini/skills too, so the shared folder is used.
+		"Gemini CLI": "/home/u/.agents/skills",
 	}
 	for name, folder := range want {
 		if got := Destination(find(t, all, name), all); got != filepath.FromSlash(folder) {
@@ -45,8 +49,8 @@ func TestReaders(t *testing.T) {
 		folder, skip string
 		want         []string
 	}{
-		{"/home/u/.agents/skills", "Codex", []string{"Pi", "OpenCode", "Antigravity CLI"}},
-		{"/home/u/.claude/skills", "Claude Code", []string{"OpenCode"}},
+		{"/home/u/.agents/skills", "Codex", []string{"Pi", "OpenCode", "Antigravity CLI", "Cursor", "GitHub Copilot CLI", "Gemini CLI"}},
+		{"/home/u/.claude/skills", "Claude Code", []string{"OpenCode", "Cursor"}},
 		{"/home/u/.pi/agent/skills", "Pi", nil},
 	}
 	for _, tt := range tests {
@@ -128,7 +132,7 @@ func TestReadersFollowsSymlinks(t *testing.T) {
 	all := Known(home, noEnv)
 
 	got := Readers(claudeSkills, "Claude Code", all)
-	want := []string{"Codex", "Pi", "OpenCode", "Antigravity CLI"}
+	want := []string{"Codex", "Pi", "OpenCode", "Antigravity CLI", "Cursor", "GitHub Copilot CLI", "Gemini CLI"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Readers(%q) = %q, want %q", claudeSkills, got, want)
 	}
@@ -157,8 +161,8 @@ func TestReadersFollowsLinksToMissingFolders(t *testing.T) {
 		folder, skip string
 		want         []string
 	}{
-		{claudeSkills, "Claude Code", []string{"Codex", "Pi", "OpenCode", "Antigravity CLI"}},
-		{filepath.Join(home, ".pi", "agent", "skills"), "Pi", []string{"Codex", "Claude Code", "OpenCode", "Antigravity CLI"}},
+		{claudeSkills, "Claude Code", []string{"Codex", "Pi", "OpenCode", "Antigravity CLI", "Cursor", "GitHub Copilot CLI", "Gemini CLI"}},
+		{filepath.Join(home, ".pi", "agent", "skills"), "Pi", []string{"Codex", "Claude Code", "OpenCode", "Antigravity CLI", "Cursor", "GitHub Copilot CLI", "Gemini CLI"}},
 	}
 	for _, tt := range tests {
 		if got := Readers(tt.folder, tt.skip, all); !reflect.DeepEqual(got, tt.want) {
@@ -192,8 +196,8 @@ func TestReadersFollowsRelativeLinksUnderLinkedParent(t *testing.T) {
 		folder, skip string
 		want         []string
 	}{
-		{filepath.Join(home, ".claude", "skills"), "Claude Code", []string{"Codex", "Pi", "OpenCode", "Antigravity CLI"}},
-		{filepath.Join(home, ".pi", "agent", "skills"), "Pi", []string{"Codex", "Claude Code", "OpenCode", "Antigravity CLI"}},
+		{filepath.Join(home, ".claude", "skills"), "Claude Code", []string{"Codex", "Pi", "OpenCode", "Antigravity CLI", "Cursor", "GitHub Copilot CLI", "Gemini CLI"}},
+		{filepath.Join(home, ".pi", "agent", "skills"), "Pi", []string{"Codex", "Claude Code", "OpenCode", "Antigravity CLI", "Cursor", "GitHub Copilot CLI", "Gemini CLI"}},
 	}
 	for _, tt := range tests {
 		if got := Readers(tt.folder, tt.skip, all); !reflect.DeepEqual(got, tt.want) {
@@ -324,8 +328,8 @@ func TestFromCustomAndAll(t *testing.T) {
 	}
 
 	all := All(home, noEnv, specs)
-	if len(all) != len(Known(home, noEnv))+3 {
-		t.Errorf("All returned %d agents, want %d", len(all), len(Known(home, noEnv))+3)
+	if len(all) != len(Known(home, noEnv))+2 { // custom:cursor replaces Cursor
+		t.Errorf("All returned %d agents, want %d", len(all), len(Known(home, noEnv))+2)
 	}
 }
 
@@ -396,8 +400,47 @@ func TestReadersAndDestinationWithCustomFolders(t *testing.T) {
 	}
 
 	readers := Readers(shared, "Codex", all)
-	want := []string{"Pi", "OpenCode", "Antigravity CLI", "Shared"}
+	// The custom Cursor agent replaces the built-in one.
+	want := []string{"Pi", "OpenCode", "Antigravity CLI", "GitHub Copilot CLI", "Gemini CLI", "Shared"}
 	if !reflect.DeepEqual(readers, want) {
 		t.Errorf("Readers(shared, Codex) = %v, want %v", readers, want)
+	}
+}
+
+func TestNewAgentsShareOneFolderWithCodex(t *testing.T) {
+	all := Known("/home/u", noEnv)
+	shared := filepath.FromSlash("/home/u/.agents/skills")
+	for _, name := range []string{"Cursor", "GitHub Copilot CLI", "Gemini CLI"} {
+		if !Reads(find(t, all, name), shared) {
+			t.Errorf("%s does not read %s", name, shared)
+		}
+	}
+}
+
+func TestDetectTriesAliases(t *testing.T) {
+	home := t.TempDir()
+	cursor := find(t, Known(home, noEnv), "Cursor")
+	lookPath := func(name string) (string, error) {
+		if name == "cursor-agent" {
+			return "/bin/cursor-agent", nil
+		}
+		return "", &exec.Error{Err: exec.ErrNotFound}
+	}
+	if d := Detect([]Agent{cursor}, lookPath)[0]; d.State != Installed {
+		t.Errorf("Detect = %+v, want Installed", d)
+	}
+}
+
+func TestCustomAgentReplacesNewBuiltIn(t *testing.T) {
+	home := t.TempDir()
+	for _, spec := range []CustomSpec{
+		{ID: "custom:my-gemini", Name: "Mine", Folder: "~/.gemini/skills"},
+		{ID: "custom:x", Name: "gemini cli", Folder: "~/x/skills"},
+		{ID: "gemini", Name: "Old", Folder: "~/old/skills"},
+	} {
+		all := All(home, noEnv, []CustomSpec{spec})
+		if len(all) != len(Known(home, noEnv)) || all[len(all)-1].Command != spec.ID {
+			t.Errorf("All(%+v) = %+v, want the custom agent in place of Gemini CLI", spec, all)
+		}
 	}
 }
