@@ -31,6 +31,10 @@ const (
 	Created  Kind = "created"
 	Replaced Kind = "replaced"
 	Removed  Kind = "removed"
+
+	TurnedOff Kind = "off"
+	TurnedOn  Kind = "on"
+	Unlinked  Kind = "unlinked" // A broken link that was removed.
 )
 
 // FileChange is one change to one skill copy.
@@ -41,6 +45,7 @@ type FileChange struct {
 	Before string `json:"before,omitempty"` // Hash. Empty for a created copy.
 	After  string `json:"after,omitempty"`  // Hash. Empty for a removed copy.
 	Name   string `json:"name"`
+	Target string `json:"target,omitempty"` // The text of a removed link.
 }
 
 // RecordChange is one change to one install record. A nil side means no record.

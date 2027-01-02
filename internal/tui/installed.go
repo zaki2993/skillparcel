@@ -16,6 +16,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -54,6 +55,10 @@ type installedSkillItem struct {
 	Deps        []skills.DepStatus
 	Health      string
 	CanRepair   bool
+	Off         bool
+	OffPaths    []string // Where an off skill goes back to.
+	OnPaths     []string // Where agents still see a skill with this name.
+	Problem     string   // Why Skillparcel cannot share this skill.
 }
 
 type removeCopyItem struct {
@@ -100,9 +105,19 @@ func (m *Model) refreshInstalledTab() {
 	managedReals := make(map[string]bool)
 	items := make([]installedSkillItem, 0, len(m.state.Skills)+len(found))
 
+	offIndex, offErr := off.Load(m.statePath)
+	if offErr != nil {
+		m.setStatus(sanitizeOneLine(offErr.Error()), statusToneErr)
+	}
+
 	for i := range m.state.Skills {
 		rec := m.state.Skills[i]
 		if strings.TrimSpace(rec.Name) == "" {
+			continue
+		}
+		if s := offIndex.Find(rec.Name); s != nil {
+			items = append(items, m.offItem(*s, &rec))
+			managedNames[strings.ToLower(rec.Name)] = true
 			continue
 		}
 		item := m.buildManagedInstalledItem(rec, found, presentDeps)
@@ -127,7 +142,7 @@ func (m *Model) refreshInstalledTab() {
 			continue
 		}
 		lowName := strings.ToLower(f.Skill.Name)
-		if managedNames[lowName] || managedReals[f.Real] || managedReals[f.Path] {
+		if managedNames[lowName] || managedReals[f.Real] || managedReals[f.Path] || offIndex.Has(f.Skill.Name) {
 			continue
 		}
 		if _, exists := personalGroups[lowName]; !exists {
@@ -139,11 +154,42 @@ func (m *Model) refreshInstalledTab() {
 		items = append(items, m.buildPersonalInstalledItem(personalGroups[key], presentDeps, activeSiblings))
 	}
 
+	// An agent can load a folder that Skillparcel cannot fully read, so show it.
+	unread := make(map[string][]skills.Found)
+	for _, f := range found {
+		name := filepath.Base(f.Path)
+		low := strings.ToLower(name)
+		if f.Skill != nil || !skills.ValidName(name) || managedNames[low] || managedReals[f.Real] || managedReals[f.Path] ||
+			personalGroups[low] != nil || offIndex.Has(name) {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(f.Path, "SKILL.md")); err == nil && info.Mode().IsRegular() {
+			unread[low] = append(unread[low], f)
+		}
+	}
+	for _, group := range unread {
+		items = append(items, m.unreadItem(group))
+	}
+
+	for _, s := range offIndex.Skills {
+		if !managedNames[strings.ToLower(s.Name)] {
+			items = append(items, m.offItem(s, nil))
+		}
+	}
+
+	// Skills that are off come after the others.
 	slices.SortFunc(items, func(a, b installedSkillItem) int {
+		if a.Off != b.Off {
+			if a.Off {
+				return 1
+			}
+			return -1
+		}
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 
 	m.installedItems = items
+	m.refreshParcels()
 	if focusName != "" {
 		if idx := slices.IndexFunc(items, func(it installedSkillItem) bool {
 			return strings.EqualFold(it.Name, focusName)
@@ -498,6 +544,42 @@ func (m Model) buildPersonalInstalledItem(group []skills.Found, presentDeps map[
 	}
 }
 
+// unreadItem builds the row of a personal skill that skills.Scan could not read.
+func (m Model) unreadItem(group []skills.Found) installedSkillItem {
+	first := group[0]
+	item := installedSkillItem{
+		Name:        filepath.Base(first.Path),
+		Source:      shortPath(m.home, first.Path),
+		ReadableDir: first.Real,
+		Health:      "personal",
+	}
+	_, item.Description = skills.ParseFrontmatter(skills.ReadFileLimited(filepath.Join(first.Real, "SKILL.md"), 256<<10))
+	item.Description = catalog.CleanDescription(item.Description)
+	if _, err := skills.Read(first.Real); err != nil {
+		item.Problem = sanitizeOneLine(err.Error())
+	}
+	for _, a := range m.allAgents {
+		selected := slices.Contains(m.savedAgents, a.Command)
+		if !selected && len(m.savedAgents) > 0 {
+			continue
+		}
+		row := installedAgentRow{Agent: a, Selected: selected, Assigned: selected, Status: agentStatusMissing,
+			Path: filepath.Join(agents.Destination(a, m.allAgents), item.Name)}
+		for _, f := range group {
+			if slices.ContainsFunc(a.Folders, func(dir string) bool {
+				return agents.ResolvePath(dir) == agents.ResolvePath(filepath.Dir(f.Path))
+			}) {
+				row.Path, row.Status = f.Path, agentStatusPresent
+				break
+			}
+		}
+		if selected || row.Status == agentStatusPresent {
+			item.AgentRows = append(item.AgentRows, row)
+		}
+	}
+	return item
+}
+
 func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Up):
@@ -516,6 +598,8 @@ func (m Model) updateInstalled(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if len(m.installedItems) > 0 && m.installedCursor < len(m.installedItems)-1 {
 			m.installedCursor = min(len(m.installedItems)-1, m.installedCursor+max(5, m.height-10))
 		}
+	case key.Matches(msg, m.keys.Off):
+		m.toggleFocused()
 	case key.Matches(msg, m.keys.Share):
 		m.startShareFocused()
 	case key.Matches(msg, m.keys.Repair):
@@ -584,6 +668,10 @@ func (m Model) startInstallMissingDeps() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	item := m.installedItems[m.installedCursor]
+	if item.Off {
+		m.setStatus(off.Message(item.Name), statusToneWarn)
+		return m, nil
+	}
 	missing := missingDepNames(item)
 	if len(missing) == 0 {
 		m.setStatus(fmt.Sprintf("%s has no missing dependencies.", item.Name), statusToneMuted)
@@ -816,6 +904,10 @@ func (m *Model) startShareFocused() {
 		return
 	}
 	item := m.installedItems[m.installedCursor]
+	if item.Off {
+		m.setStatus(off.Message(item.Name), statusToneWarn)
+		return
+	}
 	if len(m.savedAgents) == 0 {
 		m.setStatus("No agents selected. Press 3 to choose agents first.", statusToneWarn)
 		return
@@ -890,6 +982,9 @@ func (m *Model) confirmShare() {
 	item := m.modal.shareItem
 	if s == nil {
 		m.closeModal()
+		return
+	}
+	if m.refuseOff(s.Name) {
 		return
 	}
 
@@ -1062,6 +1157,10 @@ func (m *Model) startRepairFocused() {
 		return
 	}
 	item := m.installedItems[m.installedCursor]
+	if item.Off {
+		m.setStatus(off.Message(item.Name), statusToneWarn)
+		return
+	}
 	if !item.Managed || item.Record == nil {
 		m.setStatus("Only managed skills can be repaired. Press s to share a personal skill.", statusToneWarn)
 		return
@@ -1119,6 +1218,9 @@ func (m *Model) startRepairFocused() {
 }
 
 func (m *Model) confirmRepair() {
+	if m.refuseOff(m.modal.repairPlan.Record.Name) {
+		return
+	}
 	plan := m.modal.repairPlan
 	if plan.Skill == nil {
 		m.closeModal()
@@ -1304,6 +1406,10 @@ func (m *Model) startRemoveFocused() {
 		return
 	}
 	item := m.installedItems[m.installedCursor]
+	if item.Off {
+		m.setStatus(off.Message(item.Name), statusToneWarn)
+		return
+	}
 	if !item.Managed || item.Record == nil {
 		m.setStatus("Personal skills are never deleted by Skillparcel.", statusToneWarn)
 		return
@@ -1407,6 +1513,9 @@ func (m Model) allInstalledSkillDeps() map[string][]string {
 }
 
 func (m *Model) confirmRemove() {
+	if m.refuseOff(m.modal.removePlan.Name) {
+		return
+	}
 	plan := m.modal.removePlan
 	fresh := cloneState(m.state)
 	if m.statePath != "" {
@@ -1591,13 +1700,22 @@ func (m Model) renderInstalled(width, height int) string {
 	count := len(m.installedItems)
 	meta := ""
 	if count > 0 {
-		managed := 0
+		managed, offCount := 0, 0
 		for _, item := range m.installedItems {
 			if item.Managed {
 				managed++
 			}
+			if item.Off {
+				offCount++
+			}
 		}
 		meta = fmt.Sprintf("%d %s, %d managed by Skillparcel", count, pluralize(count, "skill", "skills"), managed)
+		if offCount > 0 {
+			meta = fmt.Sprintf("%d %s, %d off, %d managed by Skillparcel", count, pluralize(count, "skill", "skills"), offCount, managed)
+			if lipgloss.Width("Installed  "+meta) > width {
+				meta = fmt.Sprintf("%d %s, %d off", count, pluralize(count, "skill", "skills"), offCount)
+			}
+		}
 	}
 	lines := []string{m.heading("Installed", meta, width)}
 	if height >= 7 {
@@ -1656,9 +1774,21 @@ func (m Model) renderInstalledList(width, height int) string {
 
 const installedKindW = 8 // "personal"
 
+// offText tells whether agents still see a skill that is off.
+func (i installedSkillItem) offText() string {
+	if len(i.OnPaths) > 0 {
+		return "partly off, agents see a copy"
+	}
+	return "off, no agent sees it"
+}
+
 // installedHealth is the short per-agent result shown at the end of a row.
 func (m Model) installedHealth(item installedSkillItem) (string, lipgloss.Style) {
 	switch {
+	case item.Off && len(item.OnPaths) > 0:
+		return "partly off", m.theme.statusWarn
+	case item.Off:
+		return "off", m.theme.muted
 	case !item.Managed:
 		return "", m.theme.muted
 	case m.updateAvailable[strings.ToLower(item.Name)]:
@@ -1708,11 +1838,18 @@ func (m Model) renderInstalledRow(idx, width int) string {
 		nameW -= 2 + installedKindW
 	}
 
-	r.name(item.Name, max(1, nameW))
+	if item.Off {
+		r.cell(r.quiet(), item.Name, max(1, nameW))
+	} else {
+		r.name(item.Name, max(1, nameW))
+	}
 	if showKind {
 		kind, style := "personal", r.quiet()
 		if item.Managed {
 			kind, style = "managed", m.theme.statusCustom
+		}
+		if item.Off {
+			style = r.quiet()
 		}
 		r.space(2)
 		r.cell(style, kind, installedKindW)
@@ -1732,7 +1869,10 @@ func (m Model) renderInstalledInspector(width, height int) string {
 	}
 	item := m.installedItems[m.installedCursor]
 	d.add(m.theme.title.Render(truncateWidth(item.Name, d.w)))
-	if item.Managed {
+	if item.Off {
+		_, style := m.installedHealth(item)
+		d.add(style.Render(truncateWidth(item.offText(), d.w)))
+	} else if item.Managed {
 		health, style := m.installedHealth(item)
 		d.add(m.theme.statusCustom.Render("managed") + "  " + style.Render(health))
 	} else {
@@ -1755,6 +1895,23 @@ func (m Model) renderInstalledInspector(width, height int) string {
 		d.add(styledLines(m.theme.body, wrapped)...)
 	}
 
+	if item.Problem != "" {
+		d.section("Skillparcel cannot share it", styledLines(m.theme.statusWarn, wrapWordsHard(item.Problem, d.w))...)
+	}
+
+	if item.Off {
+		places := func(paths []string) (lines []string) {
+			for _, path := range paths {
+				lines = append(lines, styledLines(m.theme.body, wrapPath(sanitizeOneLine(shortPath(m.home, path)), d.w))...)
+			}
+			return lines
+		}
+		if len(item.OnPaths) > 0 {
+			d.section("Agents see it here", places(item.OnPaths)...)
+		}
+		d.section("It goes back to", places(item.OffPaths)...)
+	}
+
 	var deps []string
 	for _, dep := range item.Deps {
 		if dep.Present {
@@ -1768,7 +1925,7 @@ func (m Model) renderInstalledInspector(width, height int) string {
 		// A missing dependency needs an action, so it must not fall off a short screen.
 		d.section("Dependencies", append(deps, m.theme.accent.Render("Press i to install missing dependencies."))...)
 		d.section("Agents", agentLines...)
-	} else {
+	} else if !item.Off {
 		d.section("Agents", agentLines...)
 		d.section("Dependencies", deps...)
 	}
@@ -1785,7 +1942,9 @@ func (m Model) renderInstalledInspector(width, height int) string {
 		d.section(label, lines...)
 	}
 
-	m.addReloadHints(d, item)
+	if !item.Off {
+		m.addReloadHints(d, item)
+	}
 	return d.String()
 }
 
@@ -1888,6 +2047,21 @@ func (m Model) renderInstalledDetailCompact(width, height int) string {
 	}
 	item := m.installedItems[m.installedCursor]
 	d.add(m.theme.title.Render(truncateWidth(item.Name, d.w)))
+	if item.Off {
+		_, style := m.installedHealth(item)
+		d.add(style.Render(truncateWidth(item.offText(), d.w)))
+		on, back := "", ""
+		if len(item.OnPaths) > 0 {
+			on, back = "on   ", "off  "
+		}
+		for _, path := range item.OnPaths {
+			d.add(m.theme.body.Render(on + truncateLeft(shortPath(m.home, path), d.w-len(on))))
+		}
+		for _, path := range item.OffPaths {
+			d.add(m.theme.muted.Render(back + truncateLeft(shortPath(m.home, path), d.w-len(back))))
+		}
+		return d.String()
+	}
 	if item.Description != "" && height >= 4 {
 		d.add(m.theme.body.Render(truncateWidth(item.Description, d.w)))
 	}

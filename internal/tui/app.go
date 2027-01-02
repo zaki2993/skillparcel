@@ -38,6 +38,7 @@ const (
 	TabInstalled
 	TabAgents
 	TabHealth
+	TabParcels
 	tabCount
 )
 
@@ -52,6 +53,8 @@ func (t Tab) Title() string {
 		return "Agents"
 	case TabHealth:
 		return "Health"
+	case TabParcels:
+		return "Parcels"
 	default:
 		return "Discover"
 	}
@@ -204,6 +207,10 @@ type Model struct {
 	// Installed tab state.
 	installedItems  []installedSkillItem
 	installedCursor int
+
+	// Parcels tab state.
+	parcelRows   []parcelRow
+	parcelCursor int
 
 	// Health tab state.
 	health healthState
@@ -443,6 +450,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.switchTab(TabAgents)
 		case key.Matches(km, m.keys.Tab4):
 			return m.switchTab(TabHealth)
+		case key.Matches(km, m.keys.Tab5):
+			return m.switchTab(TabParcels)
 		case key.Matches(km, m.keys.NextTab):
 			return m.switchTab((m.tab + 1) % tabCount)
 		case key.Matches(km, m.keys.PrevTab):
@@ -459,6 +468,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.tab == TabHealth {
 			return m.updateHealth(km)
+		}
+		if m.tab == TabParcels {
+			return m.updateParcels(km)
 		}
 	}
 	return m, nil
@@ -526,8 +538,12 @@ func (m Model) renderHeader(width int) string {
 	fullTabs := m.renderTabs(tabModeFull)
 
 	left := brand + "   " + fullTabs
-	if room := width - lipgloss.Width(left) - 3; room >= 16 {
-		text := truncateWidth(m.agentsLabel(), room)
+	if room := width - lipgloss.Width(left) - 3; room >= 8 {
+		text := m.agentsLabel()
+		if lipgloss.Width(text) > room && len(m.activeAgents) > 0 {
+			text = strings.Join(m.activeAgents, ", ")
+		}
+		text = truncateWidth(text, room)
 		gap := width - lipgloss.Width(left) - lipgloss.Width(text)
 		return left + strings.Repeat(" ", gap) + m.theme.muted.Render(text)
 	}
@@ -557,6 +573,8 @@ func (m Model) renderTabs(mode tabMode) string {
 		label := tabLabel(i, mode, i == m.tab)
 		if i == m.tab {
 			parts = append(parts, m.theme.chipActive.Render(label))
+		} else if mode == tabModeActive {
+			parts = append(parts, m.theme.chipInactive.PaddingLeft(0).Render(label))
 		} else {
 			parts = append(parts, m.theme.chipInactive.Render(label))
 		}
@@ -606,6 +624,8 @@ func (m Model) renderTab(width, height int) string {
 		return m.renderInstalled(width, height)
 	case TabHealth:
 		return m.renderHealth(width, height)
+	case TabParcels:
+		return m.renderParcels(width, height)
 	default:
 		return m.renderDiscover(width, height)
 	}
@@ -619,7 +639,7 @@ func (m Model) footerHints() []keyHint {
 	choose := keyHint{"←→", "choose", 3}
 	confirm := keyHint{"enter", "confirm", 0}
 	cancel := keyHint{"esc", "cancel", 1}
-	tabs := keyHint{"1-4", "tabs", 7}
+	tabs := keyHint{"1-5", "tabs", 7}
 	quit := keyHint{"q", "quit", 2}
 	move := keyHint{"↑↓", "move", 6}
 	view := keyHint{"v", "view", 3}
@@ -631,6 +651,13 @@ func (m Model) footerHints() []keyHint {
 			hints = append([]keyHint{{"[/]", "skill", 3}}, hints...)
 		}
 		return hints
+	case m.modal.kind == modalParcelName:
+		return []keyHint{{"enter", "next", 0}, cancel}
+	case m.modal.kind == modalParcelPick:
+		if m.modal.filtering {
+			return []keyHint{{"enter", "back to list", 0}, {"esc", "clear filter", 1}}
+		}
+		return []keyHint{{"↑↓", "move", 5}, {"space", "toggle", 1}, {"/", "filter", 2}, {"←→", "choose", 4}, confirm, cancel}
 	case m.modal.kind == modalAddCustom:
 		action := "add"
 		if m.modal.editAgentID != "" {
@@ -668,6 +695,13 @@ func (m Model) footerHints() []keyHint {
 		return append(hints, tabs, quit)
 	case m.tab == TabInstalled:
 		hints := []keyHint{move, view}
+		if i := m.installedCursor; i >= 0 && i < len(m.installedItems) {
+			if m.installedItems[i].Off {
+				// The other keys need a skill that is on.
+				return append(hints, keyHint{"o", "turn on", 0}, keyHint{"U", "update all", 4}, keyHint{"z", "undo", 5}, tabs, quit)
+			}
+			hints = append(hints, keyHint{"o", "turn off", 2})
+		}
 		if m.focusedHasMissingDeps() {
 			hints = append(hints, keyHint{"i", "install deps", 0}, keyHint{"u/U", "update/all", 1})
 		} else {
@@ -675,6 +709,8 @@ func (m Model) footerHints() []keyHint {
 		}
 		return append(hints,
 			keyHint{"s", "share", 3}, keyHint{"r", "repair", 4}, keyHint{"d", "remove", 1}, keyHint{"z", "undo", 5}, tabs, quit)
+	case m.tab == TabParcels:
+		return append(m.parcelHints(), tabs, quit)
 	case m.tab == TabHealth:
 		return append(m.healthHints(), tabs, quit)
 	default:

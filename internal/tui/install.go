@@ -19,6 +19,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -620,6 +621,7 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 	selected := m.configuredAgents()
 	entries := make([]installPreviewEntry, 0, len(prepared))
 	seenNames := make(map[string]bool, len(prepared))
+	offIndex, offErr := off.Load(m.statePath)
 	for _, p := range prepared {
 		if p.Skill == nil {
 			continue
@@ -641,6 +643,13 @@ func (m Model) buildInstallPreview(prepared []PreparedSkill) []installPreviewEnt
 					blockReason = fmt.Sprintf("Another version of %s is already managed. Remove or delete the old copy first.", p.Skill.Name)
 				}
 			}
+		}
+
+		switch {
+		case offErr != nil:
+			blockReason = sanitizeOneLine(offErr.Error())
+		case offIndex.Has(p.Skill.Name):
+			blockReason = off.Message(p.Skill.Name)
 		}
 
 		allPresent := len(targets) > 0
@@ -800,6 +809,11 @@ func (m *Model) confirmInstall() {
 			continue
 		}
 		seenNames[s.Name] = true
+		if err := off.Check(m.statePath, s.Name); err != nil {
+			blockedTotal += max(1, len(entry.Targets))
+			skipNotes = append(skipNotes, sanitizeOneLine(err.Error()))
+			continue
+		}
 		planned = append(planned, s.Name)
 
 		recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {

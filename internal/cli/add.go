@@ -19,6 +19,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
 	"github.com/zaki2993/skillparcel/internal/history"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/update"
@@ -133,6 +134,13 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	entries, optionalDeps := buildAddPreview(loaded, selected, all, state, *withDeps)
+	ix, err := off.Load(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
+		return 1
+	}
+	blockOff(entries, ix)
+	blockOff(optionalDeps, ix)
 	askDeps := !*yes && len(optionalDeps) > 0 && interactiveFn()
 	printAddPreview(stdout, home, entries, optionalDeps, askDeps)
 
@@ -537,6 +545,19 @@ func buildAddPreview(loaded *loadedSource, selected, all []agents.Agent, state s
 	return entries, optionalDeps
 }
 
+// blockOff marks the targets of each off skill, so the preview tells why
+// nothing is written.
+func blockOff(entries []cliAddEntry, ix off.Index) {
+	for _, e := range entries {
+		if e.Skill == nil || !ix.Has(e.Skill.Name) {
+			continue
+		}
+		for i := range e.Targets {
+			e.Targets[i].Status, e.Targets[i].Reason = skills.Blocked, off.Message(e.Skill.Name)
+		}
+	}
+}
+
 type depChoice int
 
 const (
@@ -806,6 +827,12 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 			continue
 		}
 		seenNames[s.Name] = true
+
+		if err := off.Check(statePath, s.Name); err != nil {
+			blockedTotal += max(1, len(entry.Targets))
+			proofs = append(proofs, sanitizeLine(err.Error()))
+			continue
+		}
 
 		recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
 			return r.Name == s.Name

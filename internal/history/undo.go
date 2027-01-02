@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/off"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -22,6 +23,9 @@ const (
 	Restore               // Put back a removed copy.
 	Revert                // Put back the old version of an updated copy.
 	Keep                  // Leave the copy. Reason says why.
+	TurnOn                // Turn on a copy that was turned off.
+	TurnOff               // Turn off a copy that was turned on.
+	Relink                // Make a removed link again.
 )
 
 // Step is the undo of one FileChange.
@@ -40,6 +44,12 @@ func (s Step) Describe() string {
 		return "restore"
 	case Revert:
 		return "put back the old version"
+	case TurnOn:
+		return "turn on"
+	case TurnOff:
+		return "turn off"
+	case Relink:
+		return "make the link again"
 	case Keep:
 		return "keep: " + s.Reason
 	}
@@ -166,6 +176,10 @@ func refuse(c FileChange, allowed map[string]bool) string {
 		hashes = before && c.After == ""
 	case Replaced:
 		hashes = before && after
+	case TurnedOff, TurnedOn:
+		hashes = c.Before == "" && c.After == ""
+	case Unlinked:
+		hashes = c.Before == "" && c.After == "" && c.Target != ""
 	}
 	switch {
 	case !hashes:
@@ -195,7 +209,47 @@ func judge(statePath string, c FileChange) (Action, string) {
 		}
 		return action, ""
 	}
+	ix, err := off.Load(statePath)
+	if err != nil {
+		return Keep, "the list of off skills cannot be read"
+	}
+	at := func(e off.Entry) bool { return e.Path == c.Path }
+	isOff := ix.Has(c.Name) && slices.ContainsFunc(ix.Find(c.Name).Entries, at)
 	switch c.Kind {
+	case TurnedOff:
+		switch {
+		case isOff && missing:
+			return TurnOn, ""
+		case isOff:
+			return Keep, "something else is in its place"
+		case missing:
+			return Keep, "it is gone"
+		}
+		return Nothing, ""
+	case TurnedOn:
+		switch {
+		case isOff && missing:
+			return Nothing, ""
+		case isOff:
+			return Keep, "something else is in its place"
+		case missing:
+			return Keep, "it is gone"
+		}
+		return TurnOff, ""
+	}
+	// A dead link is not a skill, even with the name of one.
+	if c.Kind != Unlinked && ix.Has(c.Name) {
+		return Keep, "the skill is off"
+	}
+	switch c.Kind {
+	case Unlinked:
+		if missing {
+			return Relink, ""
+		}
+		if target, err := os.Readlink(c.Path); err == nil && target == c.Target {
+			return Nothing, ""
+		}
+		return Keep, "something else is there now"
 	case Created:
 		switch {
 		case missing:
@@ -249,7 +303,7 @@ func Undo(statePath, id string, all []agents.Agent) (Result, error) {
 	}
 	p := Plan(statePath, list[0], state, all)
 	for i := range p.Steps {
-		if err := apply(statePath, p.Steps[i]); err != nil {
+		if err := apply(statePath, p.Steps[i], all); err != nil {
 			p.Steps[i].Action, p.Steps[i].Reason = Keep, err.Error()
 		}
 	}
@@ -294,9 +348,24 @@ func Undo(statePath, id string, all []agents.Agent) (Result, error) {
 	return res, nil
 }
 
-func apply(statePath string, s Step) error {
+func apply(statePath string, s Step, all []agents.Agent) error {
 	c := s.Change
 	switch s.Action {
+	case TurnOn:
+		_, problems, err := off.TurnOn(statePath, all, c.Name, []string{c.Path})
+		if len(problems) > 0 {
+			return errors.New(problems[0].Reason)
+		}
+		return err
+	case TurnOff:
+		_, err := off.TurnOff(statePath, all, c.Name, []string{c.Path})
+		return err
+	case Relink:
+		// Symlink fails if something is there, so it never overwrites.
+		if err := os.MkdirAll(filepath.Dir(c.Path), 0o755); err != nil {
+			return err
+		}
+		return os.Symlink(c.Target, c.Path)
 	case Delete:
 		// c.Real differs from the EvalSymlinks result only if c.Path is a link.
 		return skills.Remove(c.Path, c.After, c.Real)
