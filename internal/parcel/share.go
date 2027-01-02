@@ -94,7 +94,11 @@ func (s Shared) Encode() ([]byte, error) {
 }
 
 // WriteFile writes the file. Other users may read it, because it is made to share.
+// It does not write through a link, because the link names another file.
 func (s Shared) WriteFile(path string) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file. Choose another name.", path)
+	}
 	if err := store.WriteJSON(path, s); err != nil {
 		return err
 	}
@@ -214,29 +218,30 @@ func Pack(statePath string, all []agents.Agent, name string, members []string) (
 			left = append(left, LeftOut{member, reasonFolder})
 			continue
 		}
-		copies := slices.Concat(rec.Owned, off.Present(all, member))
+		mine := slices.Clone(rec.Owned) // The copies that Skillparcel made.
 		if stored := ix.Find(member); stored != nil {
 			for _, e := range stored.Entries {
 				if off.Refuse(statePath, all, stored.Name, e) == "" {
-					copies = append(copies, off.Readable(statePath, e))
+					mine = append(mine, off.Readable(statePath, e))
 				}
 			}
 		}
-		there, same := false, false
-		for _, c := range copies {
-			if _, err := os.Lstat(c); err != nil {
+		there, same, edited := false, false, false
+		for _, c := range slices.Concat(mine, off.Present(all, member)) {
+			if _, err := os.Stat(c); err != nil {
 				continue
 			}
 			there = true
 			if got, err := skills.ReadSource(c); err == nil && got.Hash == rec.Hash {
 				same = true
-				break
+			} else if slices.Contains(mine, c) {
+				edited = true
 			}
 		}
 		switch {
 		case !there:
 			left = append(left, LeftOut{member, reasonGone})
-		case !same:
+		case edited || !same:
 			left = append(left, LeftOut{member, reasonEdited})
 		default:
 			// Repo.Tree gives no commit for the top folder, so build it here.
@@ -288,11 +293,12 @@ func ReadShared(ctx context.Context, arg string) (Shared, error) {
 	if info, err := os.Stat(arg); err == nil && info.Mode().IsRegular() {
 		return readShared(arg)
 	}
+	// "downloads/web.json" also looks like OWNER/REPO.
+	if strings.HasSuffix(arg, ".json") && !strings.Contains(arg, "://") {
+		return Shared{}, fmt.Errorf("There is no file %s.", arg)
+	}
 	repo, ok := github.Parse(arg)
 	if !ok {
-		if strings.HasSuffix(arg, ".json") {
-			return Shared{}, fmt.Errorf("There is no file %s.", arg)
-		}
 		return Shared{}, errors.New("Give a parcel file or OWNER/REPO.")
 	}
 	sha, err := github.Resolve(ctx, repo)

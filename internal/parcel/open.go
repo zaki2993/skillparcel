@@ -26,6 +26,9 @@ const (
 	FetchTimeout = 10 * time.Minute
 )
 
+// maxFetched limits the bytes of all skills of a parcel. Tests lower it.
+var maxFetched = 200 << 20
+
 // ErrMismatch means that the downloaded skill is not the one that was packed.
 var ErrMismatch = errors.New("The content does not match the parcel.")
 
@@ -67,6 +70,7 @@ func Fetch(ctx context.Context, s Shared, done func(Fetched)) ([]Fetched, error)
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	total := 0 // Bytes in memory. mu protects it.
 	slots := make(chan struct{}, maxDownloads)
 	for n, key := range order {
 		wg.Add(1)
@@ -74,6 +78,7 @@ func Fetch(ctx context.Context, s Shared, done func(Fetched)) ([]Fetched, error)
 		go func(dest string, members []int) {
 			defer wg.Done()
 			defer func() { <-slots }()
+			defer os.RemoveAll(dest) // Many downloads can fill the disk.
 			first := out[members[0]]
 			err := github.Download(ctx, first.Repo, first.SHA, dest)
 			for _, i := range members {
@@ -82,11 +87,20 @@ func Fetch(ctx context.Context, s Shared, done func(Fetched)) ([]Fetched, error)
 				} else {
 					readFetched(dest, &out[i], s)
 				}
-				if done != nil && ctx.Err() == nil {
-					mu.Lock()
-					done(out[i])
-					mu.Unlock()
+				mu.Lock()
+				if out[i].Skill != nil {
+					for _, f := range out[i].Skill.Files {
+						total += len(f.Data)
+					}
 				}
+				if total > maxFetched {
+					out[i].Skill = nil
+					out[i].Err = fmt.Errorf("The skills of the parcel are larger than %d MB in all.", maxFetched>>20)
+				}
+				if done != nil && ctx.Err() == nil {
+					done(out[i])
+				}
+				mu.Unlock()
 			}
 		}(filepath.Join(tmp, fmt.Sprint(n)), groups[key])
 	}
@@ -157,13 +171,9 @@ func Keep(ix off.Index, all []agents.Agent, state store.State, e Entry) string {
 	return ""
 }
 
-// SaveOpened saves the parcel of an opened file and returns the name it got.
-// It never replaces a parcel that has other skills.
-func SaveOpened(statePath string, s Shared) (string, error) {
-	f, err := Load(statePath)
-	if err != nil {
-		return "", err
-	}
+// openedName returns the name for the parcel of an opened file, and whether f
+// has this parcel already. A parcel with other skills keeps its name.
+func openedName(f File, s Shared) (string, bool) {
 	members := s.Names()
 	slices.Sort(members)
 	name := s.Name
@@ -175,13 +185,39 @@ func SaveOpened(statePath string, s Shared) (string, error) {
 		have := slices.Clone(f.Parcels[i].Skills)
 		slices.Sort(have)
 		if slices.Equal(have, members) {
-			return f.Parcels[i].Name, nil
+			return f.Parcels[i].Name, true
 		}
 		suffix := fmt.Sprintf(" %d", n)
 		base := []rune(s.Name)
 		base = base[:min(len(base), maxName-len(suffix))]
 		name = strings.TrimSpace(string(base)) + suffix
 	}
+	return name, false
+}
+
+// IsSaved reports whether the parcel of an opened file is saved already.
+func IsSaved(statePath string, s Shared) (bool, error) {
+	f, err := Load(statePath)
+	if err != nil {
+		return false, err
+	}
+	_, saved := openedName(f, s)
+	return saved, nil
+}
+
+// SaveOpened saves the parcel of an opened file and returns the name it got.
+// It never replaces a parcel that has other skills.
+func SaveOpened(statePath string, s Shared) (string, error) {
+	f, err := Load(statePath)
+	if err != nil {
+		return "", err
+	}
+	name, saved := openedName(f, s)
+	if saved {
+		return name, nil
+	}
+	members := s.Names()
+	slices.Sort(members)
 	if err := f.Put("", Parcel{Name: name, Skills: members}); err != nil {
 		return "", err
 	}

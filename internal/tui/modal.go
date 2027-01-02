@@ -547,7 +547,8 @@ func (m Model) updateInstallPreviewModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.scrollModal(&m.modal.previewScroll, 5)
 		return m, nil
 	case km.Code == tea.KeyEnter:
-		if m.modal.installChoice == 0 && !m.installHasSelection() {
+		// To open a parcel also saves it, so it needs no skill to install.
+		if m.modal.installChoice == 0 && !m.installHasSelection() && m.modal.opened == nil {
 			m.setStatus("Nothing selected. Press Space or a to select, or Esc to cancel.", statusToneWarn)
 			return m, nil
 		}

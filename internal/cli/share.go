@@ -248,6 +248,15 @@ func runOpen(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if !isNew && !yes && !interactiveFn() {
+		if saved, err := parcel.IsSaved(statePath, shared); err != nil {
+			return fail(err)
+		} else if !saved {
+			fmt.Fprintln(stdout, "Nothing new to install. Re-run with --yes to save the parcel.")
+			return failed
+		}
+	}
+
 	// A Ctrl+C now must not leave a half install.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)

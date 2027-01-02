@@ -97,6 +97,18 @@ func TestPackAndOpen(t *testing.T) {
 	if _, err := os.Stat(empty); !os.IsNotExist(err) {
 		t.Errorf("pack made a file with nothing in it")
 	}
+	target := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "web.parcel.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, 1, "pack", "web", "-o", link, "--yes")
+	if data, _ := os.ReadFile(target); string(data) != "keep" {
+		t.Errorf("pack wrote through a link: %s", data)
+	}
 	want := map[string]map[string]string{}
 	for _, name := range []string{"one", "two"} {
 		want[name] = tree(t, filepath.Join(skillsA, name))
@@ -129,6 +141,25 @@ func TestPackAndOpen(t *testing.T) {
 				t.Errorf("%s/%s differs", name, rel)
 			}
 		}
+	}
+	before, err := parcel.Load(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parcel.Save(statePath, parcel.File{Parcels: []parcel.Parcel{{Name: "web", Skills: []string{"other"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, 0, "open", file); !strings.Contains(out, "Re-run with --yes to save the parcel.") {
+		t.Errorf("open without --yes:\n%s", out)
+	}
+	if f, err := parcel.Load(statePath); err != nil || len(f.Parcels) != 1 {
+		t.Errorf("open without --yes saved the parcel: %+v, %v", f, err)
+	}
+	if err := parcel.Save(statePath, before); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, 1, "open", "downloads/web.parcel.json"); !strings.Contains(out, "There is no file") {
+		t.Errorf("open a file that is not there:\n%s", out)
 	}
 	out = mustRun(t, 0, "open", file, "--yes")
 	if !strings.Contains(out, "one  already there") || !strings.Contains(out, "Saved parcel web 2.") {
@@ -175,6 +206,25 @@ func TestPackAndOpen(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("bad parcel output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+// Codex and Claude Code have their own copy, and only one has an edit.
+func TestPackSeesAnEditInOneCopy(t *testing.T) {
+	sha := strings.Repeat("4", 40)
+	startFakeGitHub(t, "acme", "repo", sha, makeRepoZip(t, "acme-repo", []zipEntry{
+		{name: "one/SKILL.md", content: "---\nname: one\ndescription: First.\n---\n"},
+		{name: "two/SKILL.md", content: "---\nname: two\ndescription: Second.\n---\n"},
+	}))
+	home := setupAgents(t, "codex", "claude")
+	mustRun(t, 0, "add", "acme/repo", "--yes")
+	edited := filepath.Join(home, ".claude", "skills", "one", "SKILL.md")
+	if err := os.WriteFile(edited, []byte("---\nname: one\ndescription: Changed.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := mustRun(t, 0, "pack", "--all", "-o", filepath.Join(t.TempDir(), "all.json"))
+	if !strings.Contains(out, "one  edited on this computer") || !strings.Contains(out, "with 1 skill.") {
+		t.Errorf("pack:\n%s", out)
 	}
 }
 

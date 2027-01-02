@@ -87,6 +87,26 @@ func TestOpenAndPackParcel(t *testing.T) {
 		t.Fatalf("parcels = %+v, %v", f, err)
 	}
 
+	// Your own skill stays, and the parcel is saved.
+	mine := filepath.Join(home, ".agents", "skills", "one", "SKILL.md")
+	if err := os.WriteFile(mine, []byte("---\nname: one\ndescription: Mine.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := parcel.Save(statePath, parcel.File{}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = updateModel(m, keyPress('O', "O", 0))
+	m.modal.nameInput.SetValue(file)
+	m, cmd = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	m, _ = updateModel(m, cmd())
+	m, _ = updateModel(m, keyPress(tea.KeyEnter, "", 0))
+	if f, err := parcel.Load(statePath); err != nil || f.Index("web") < 0 || m.modal.kind != modalNone {
+		t.Errorf("parcels = %+v, %v; status %q", f, err, m.status)
+	}
+	if err := os.WriteFile(mine, []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	t.Chdir(t.TempDir())
 	m, cmd = updateModel(m, keyPress('p', "p", 0))
 	m, _ = updateModel(m, cmd())
