@@ -225,8 +225,9 @@ func TestSkillsInAGroup(t *testing.T) {
 	skill(t, filepath.Join(folder, "group"), "inner", "Inner.", "")
 	skill(t, filepath.Join(folder, "group", "deep"), "deepest", "Deepest.", "")
 	write(t, filepath.Join(folder, "group", "notes", "a.txt"), "text")
+	skill(t, filepath.Join(folder, "work", "backend"), "deploy", "Deploy.", "")
 	r := Inspect([]agents.Agent{codexAgent(folder), claudeAgent(folder)}, Options{})
-	if c, l := len(r.Agents[0].Skills), len(r.Agents[1].Skills); c != 3 || l != 1 || len(r.Issues) != 0 {
+	if c, l := len(r.Agents[0].Skills), len(r.Agents[1].Skills); c != 4 || l != 1 || len(r.Issues) != 0 {
 		t.Fatalf("codex %d, claude %d, issues %+v", c, l, r.Issues)
 	}
 }

@@ -177,8 +177,8 @@ func (in *inspector) read(a agents.Agent) []Seen {
 			if err != nil || !info.IsDir() || done[real] {
 				continue
 			}
-			if !hasSkillFile(real) && (inGroup || holdsSkills(real)) {
-				if holdsSkills(real) && readsGroups(a) {
+			if !hasSkillFile(real) && (inGroup || holdsSkills(real, groupLevels)) {
+				if readsGroups(a) && holdsSkills(real, groupLevels) {
 					folders = append(folders, path)
 				}
 				continue // A group of skills, not a broken skill.
@@ -309,10 +309,17 @@ func hasSkillFile(dir string) bool {
 	return err == nil
 }
 
-// holdsSkills reports whether a folder in dir is a skill.
-func holdsSkills(dir string) bool {
+// groupLevels is how deep groups of skills can be in each other.
+const groupLevels = 4
+
+// holdsSkills reports whether a folder in dir, at most levels deep, is a skill.
+func holdsSkills(dir string, levels int) bool {
 	entries, _ := os.ReadDir(dir)
-	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return hasSkillFile(filepath.Join(dir, e.Name())) })
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		path := filepath.Join(dir, e.Name())
+		return !strings.HasPrefix(e.Name(), ".") &&
+			(hasSkillFile(path) || levels > 1 && e.IsDir() && holdsSkills(path, levels-1))
+	})
 }
 
 func hasMisnamedSkillFile(dir string) bool {

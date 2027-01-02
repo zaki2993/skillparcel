@@ -62,7 +62,7 @@ func TestCount(t *testing.T) {
 	)
 	write(t, filepath.Join(codex, "archived_sessions", "old.jsonl"),
 		`{"type":"response_item","payload":{"type":"function_call","arguments":"{\"cmd\":\"cat ~/.agents/skills/alpha/SKILL.md\"}"}}`,
-		`{"type":"event_msg","payload":{"type":"exec_command_begin","command":["cat","/h/skills/delta/SKILL.md"]}}`,
+		`{"type":"event_msg","payload":{"type":"exec_command_begin","command":["cat","/h/skills/group/delta/SKILL.md"]}}`,
 	)
 
 	opts := Options{ClaudeDir: claude, CodexDir: codex, CachePath: filepath.Join(dir, "cache", "usage.json"),

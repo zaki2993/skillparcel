@@ -22,9 +22,10 @@ var (
 
 var (
 	// A "plugin:name" skill does not match, so it is never counted.
-	skillName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
-	commandName  = regexp.MustCompile(`<command-name>/([^<]+)</command-name>`)
-	skillPath    = regexp.MustCompile(`skills/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})/SKILL\.md`)
+	skillName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	commandName = regexp.MustCompile(`<command-name>/([^<]+)</command-name>`)
+	// A skill can be in a group folder.
+	skillPath    = regexp.MustCompile(`skills/(?:[A-Za-z0-9_.-]+/)*([A-Za-z0-9][A-Za-z0-9_.-]{0,63})/SKILL\.md`)
 	skillMessage = regexp.MustCompile(`^\s*<skill>\s*<name>([^<]+)</name>`)
 )
 
