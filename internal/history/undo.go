@@ -1,0 +1,378 @@
+package history
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/skills"
+	"github.com/zaki2993/skillparcel/internal/store"
+)
+
+// Action is what undo does with one copy.
+type Action int
+
+const (
+	Nothing Action = iota // The copy is already as it was.
+	Delete                // Delete a copy that the action created.
+	Restore               // Put back a removed copy.
+	Revert                // Put back the old version of an updated copy.
+	Keep                  // Leave the copy. Reason says why.
+)
+
+// Step is the undo of one FileChange.
+type Step struct {
+	Change FileChange
+	Action Action
+	Reason string
+}
+
+// Describe says in a few words what undo does with the copy.
+func (s Step) Describe() string {
+	switch s.Action {
+	case Delete:
+		return "delete"
+	case Restore:
+		return "restore"
+	case Revert:
+		return "put back the old version"
+	case Keep:
+		return "keep: " + s.Reason
+	}
+	return "no change"
+}
+
+// UndoPlan tells what undo will do.
+type UndoPlan struct {
+	Entry     Entry
+	Steps     []Step
+	Records   []string // Skills whose saved record goes back.
+	Conflicts []string // Skills that undo leaves alone, record and files.
+}
+
+// Deletes reports whether undo deletes a copy.
+func (p UndoPlan) Deletes() bool {
+	return slices.ContainsFunc(p.Steps, func(s Step) bool { return s.Action == Delete })
+}
+
+// Stuck reports whether undo cannot do anything for the entry now.
+func (p UndoPlan) Stuck() bool {
+	for _, s := range p.Steps {
+		if s.Action != Keep && s.Action != Nothing {
+			return false
+		}
+	}
+	for _, rc := range p.Entry.Records {
+		name := recordName(rc)
+		if slices.Contains(p.Records, name) && !sameRecord(revertRecord(rc, name, p.Steps), rc.After) {
+			return false
+		}
+	}
+	return len(p.Conflicts) > 0 || slices.ContainsFunc(p.Steps, func(s Step) bool { return s.Action == Keep })
+}
+
+// Forget deletes the entry id without an undo, so that the one before it can
+// be undone. It does not change skills or records.
+func Forget(statePath, id string) error {
+	list := List(statePath)
+	if len(list) == 0 || list[0].ID != id {
+		return errors.New("this is no longer the newest change. Try again")
+	}
+	if err := os.Remove(entryPath(statePath, id)); err != nil {
+		return err
+	}
+	prune(statePath)
+	return nil
+}
+
+func recordName(c RecordChange) string {
+	switch {
+	case c.After != nil:
+		return c.After.Name
+	case c.Before != nil:
+		return c.Before.Name
+	}
+	return ""
+}
+
+// Plan checks the disk and state against e. all lists the agents whose skills
+// folders undo may change.
+func Plan(statePath string, e Entry, state store.State, all []agents.Agent) UndoPlan {
+	p := UndoPlan{Entry: e}
+	for _, rc := range e.Records {
+		name := recordName(rc)
+		if sameRecord(find(state, name), rc.After) {
+			p.Records = append(p.Records, name)
+		} else {
+			p.Conflicts = append(p.Conflicts, name)
+		}
+	}
+
+	// The entry file can be edited, so only these folders are allowed.
+	allowed := map[string]bool{}
+	for _, a := range all {
+		for _, f := range a.Folders {
+			allowed[agents.ResolvePath(f)] = true
+		}
+	}
+	for _, r := range state.Skills {
+		for _, owned := range r.Owned {
+			allowed[agents.ResolvePath(filepath.Dir(owned))] = true
+		}
+	}
+
+	for _, c := range slices.Backward(e.Files) {
+		step := Step{Change: c, Action: Keep}
+		if slices.Contains(p.Conflicts, c.Name) {
+			step.Reason = "the record of this skill changed after the action"
+		} else if reason := refuse(c, allowed); reason != "" {
+			step.Reason = reason
+		} else {
+			step.Action, step.Reason = judge(statePath, c)
+		}
+		p.Steps = append(p.Steps, step)
+	}
+	return p
+}
+
+// refuse returns why undo must not trust c, or "".
+func refuse(c FileChange, allowed map[string]bool) string {
+	before, after := validHash(c.Before), validHash(c.After)
+	var hashes bool
+	switch c.Kind {
+	case Created:
+		hashes = after && c.Before == ""
+	case Removed:
+		hashes = before && c.After == ""
+	case Replaced:
+		hashes = before && after
+	}
+	switch {
+	case !hashes:
+		return "the history entry is not valid"
+	case !filepath.IsAbs(c.Path) || filepath.Clean(c.Path) != c.Path:
+		return "the path is not a full, clean path"
+	case !skills.ValidName(filepath.Base(c.Path)) || filepath.Base(c.Path) != c.Name:
+		return "the folder name is not a valid skill name"
+	case !allowed[agents.ResolvePath(filepath.Dir(c.Path))]:
+		return "the path is not in a skills folder of a known agent"
+	case realPath(c.Path) != c.Real:
+		return "a link now leads to another folder"
+	}
+	return ""
+}
+
+func judge(statePath string, c FileChange) (Action, string) {
+	_, statErr := os.Lstat(c.Path)
+	missing := errors.Is(statErr, fs.ErrNotExist)
+	is := func(hash string) bool {
+		state, err := skills.Compare(c.Path, hash)
+		return err == nil && state == skills.Same
+	}
+	backup := func(action Action) (Action, string) {
+		if _, err := readBackup(statePath, c.Before, c.Name); err != nil {
+			return Keep, "the saved copy is missing or damaged"
+		}
+		return action, ""
+	}
+	switch c.Kind {
+	case Created:
+		switch {
+		case missing:
+			return Nothing, ""
+		case is(c.After):
+			return Delete, ""
+		}
+		return Keep, "the copy changed after the action"
+	case Removed:
+		switch {
+		case missing:
+			return backup(Restore)
+		case is(c.Before):
+			return Nothing, ""
+		}
+		return Keep, "something else is there now"
+	default:
+		switch {
+		case is(c.After):
+			return backup(Revert)
+		case is(c.Before):
+			return Nothing, ""
+		case missing:
+			return Keep, "the copy is gone"
+		}
+		return Keep, "the copy changed after the action"
+	}
+}
+
+// Result tells what Undo did.
+type Result struct {
+	Steps     []Step   // Keep steps were not undone.
+	Conflicts []string // Skills that Undo did not touch.
+}
+
+// Complete reports whether every part of the entry was undone.
+func (r Result) Complete() bool {
+	return len(r.Conflicts) == 0 && !slices.ContainsFunc(r.Steps, func(s Step) bool { return s.Action == Keep })
+}
+
+// Undo reverses the newest entry, which must be id. It deletes the entry only
+// when every part worked. Otherwise the entry keeps the parts that are left.
+func Undo(statePath, id string, all []agents.Agent) (Result, error) {
+	list := List(statePath)
+	if len(list) == 0 || list[0].ID != id {
+		return Result{}, errors.New("this is no longer the newest change. Try again")
+	}
+	state, err := store.LoadState(statePath)
+	if err != nil {
+		return Result{}, err
+	}
+	p := Plan(statePath, list[0], state, all)
+	for i := range p.Steps {
+		if err := apply(statePath, p.Steps[i]); err != nil {
+			p.Steps[i].Action, p.Steps[i].Reason = Keep, err.Error()
+		}
+	}
+	res := Result{Steps: p.Steps, Conflicts: p.Conflicts}
+
+	left := p.Entry
+	left.Files, left.Records = nil, nil
+	for _, s := range slices.Backward(p.Steps) {
+		if s.Action == Keep {
+			left.Files = append(left.Files, s.Change)
+		}
+	}
+	changed := false
+	for _, rc := range p.Entry.Records {
+		name := recordName(rc)
+		if slices.Contains(p.Conflicts, name) {
+			left.Records = append(left.Records, rc)
+			continue
+		}
+		next := revertRecord(rc, name, p.Steps)
+		setRecord(&state, name, next)
+		changed = true
+		if slices.ContainsFunc(left.Files, func(c FileChange) bool { return c.Name == name }) {
+			left.Records = append(left.Records, RecordChange{Before: rc.Before, After: cloneRecord(next)})
+		}
+	}
+	if changed {
+		if err := store.SaveState(statePath, state); err != nil {
+			return res, fmt.Errorf("cannot save state: %w", err)
+		}
+	}
+
+	if res.Complete() {
+		if err := os.Remove(entryPath(statePath, id)); err != nil {
+			return res, fmt.Errorf("undone, but cannot delete the history entry: %w", err)
+		}
+		prune(statePath)
+		return res, nil
+	}
+	// A later try then starts from the record that is saved now.
+	_ = store.WriteJSON(entryPath(statePath, id), left)
+	return res, nil
+}
+
+func apply(statePath string, s Step) error {
+	c := s.Change
+	switch s.Action {
+	case Delete:
+		// c.Real differs from the EvalSymlinks result only if c.Path is a link.
+		return skills.Remove(c.Path, c.After, c.Real)
+	case Restore, Revert:
+		old, err := readBackup(statePath, c.Before, c.Name)
+		if err != nil {
+			return err
+		}
+		if s.Action == Restore {
+			return skills.Install(old, filepath.Dir(c.Path))
+		}
+		return skills.Replace(old, c.Path, c.After, c.Real)
+	}
+	return nil
+}
+
+// revertRecord returns the record to save for name. It is the record from
+// before the action, changed where a copy could not be undone, so that it
+// still describes the disk. nil means no record.
+func revertRecord(rc RecordChange, name string, steps []Step) *store.SkillRecord {
+	var kept []FileChange
+	reverted := false
+	for _, s := range steps {
+		if s.Change.Name != name {
+			continue
+		}
+		if s.Action == Keep {
+			kept = append(kept, s.Change)
+		} else if s.Change.Kind == Replaced {
+			reverted = true
+		}
+	}
+
+	// A record has one version. Without any old copy back, the new one stays.
+	if !reverted && slices.ContainsFunc(kept, func(c FileChange) bool { return c.Kind == Replaced }) {
+		return cloneRecord(rc.After)
+	}
+
+	rec := cloneRecord(rc.Before)
+	for _, c := range kept {
+		at := func(path string) bool { return path != "" && agents.ResolvePath(path) == agents.ResolvePath(c.Path) }
+		switch c.Kind {
+		case Created: // The copy stays on disk, so it stays owned.
+			if rc.After == nil || !slices.ContainsFunc(rc.After.Owned, at) {
+				continue
+			}
+			if rec == nil {
+				rec = cloneRecord(rc.After)
+				rec.Owned, rec.Agents, rec.Results = nil, nil, nil
+			}
+			if !slices.ContainsFunc(rec.Owned, at) {
+				rec.Owned = append(rec.Owned, rc.After.Owned[slices.IndexFunc(rc.After.Owned, at)])
+			}
+			for id, result := range rc.After.Results {
+				if !at(result.Path) {
+					continue
+				}
+				if rec.Results == nil {
+					rec.Results = map[string]store.Result{}
+				}
+				rec.Results[id] = result
+				if slices.Contains(rc.After.Agents, id) && !slices.Contains(rec.Agents, id) {
+					rec.Agents = append(rec.Agents, id)
+				}
+			}
+		case Removed: // Something else is in the place, so do not claim it.
+			if rec == nil {
+				continue
+			}
+			if _, err := os.Lstat(c.Path); err != nil {
+				continue
+			}
+			rec.Owned = slices.DeleteFunc(rec.Owned, at)
+			for id, result := range rec.Results {
+				if at(result.Path) {
+					rec.Results[id] = store.Result{Path: result.Path, Reason: "undo did not restore this copy"}
+				}
+			}
+		}
+	}
+	return rec
+}
+
+func setRecord(state *store.State, name string, rec *store.SkillRecord) {
+	i := slices.IndexFunc(state.Skills, func(r store.SkillRecord) bool { return r.Name == name })
+	switch {
+	case rec == nil && i >= 0:
+		state.Skills = slices.Delete(state.Skills, i, i+1)
+	case rec == nil:
+	case i >= 0:
+		state.Skills[i] = *rec
+	default:
+		state.Skills = append(state.Skills, *rec)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/update"
@@ -154,7 +155,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			} else {
 				changed := false
 				for _, p := range noChanges {
-					res := update.Apply(p, &fresh, cacheDir)
+					res := update.Apply(p, &fresh, cacheDir, nil)
 					if res.Failed > 0 {
 						hadErr = true
 						if len(res.Details) > 0 {
@@ -218,6 +219,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	before := history.Clone(fresh)
+	tx := history.Begin(statePath, "Update")
+	var updated []string
 	stateChanged := false
 	totalUpdated := 0
 	totalFailed := 0
@@ -225,7 +229,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	agentSeen := make(map[string]bool)
 
 	for _, p := range noChanges {
-		res := update.Apply(p, &fresh, cacheDir)
+		res := update.Apply(p, &fresh, cacheDir, tx)
 		if res.Failed > 0 {
 			hadErr = true
 			if len(res.Details) > 0 {
@@ -237,7 +241,10 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	for _, p := range approved {
-		res := update.Apply(p, &fresh, cacheDir)
+		res := update.Apply(p, &fresh, cacheDir, tx)
+		if res.Updated > 0 {
+			updated = append(updated, p.Record.Name)
+		}
 		if res.StateChanged {
 			stateChanged = true
 		}
@@ -268,12 +275,15 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	tx.SetTitle(history.Title("Update", updated, planNames(approved)))
 	if stateChanged {
 		if err := store.SaveState(statePath, fresh); err != nil {
+			commitHistory(stderr, tx, before, before)
 			fmt.Fprintf(stderr, "skillparcel: updated files, but cannot save state: %v\n", err)
 			return 1
 		}
 	}
+	commitHistory(stderr, tx, before, fresh)
 	if hints := collectReloadHints(reloadAgents); hints != "" && totalUpdated > 0 {
 		fmt.Fprintln(stdout, hints)
 	}
@@ -473,4 +483,12 @@ func promptUpdateConfirm(reader *bufio.Reader, out io.Writer, p update.Plan) boo
 		}
 	}
 	return false
+}
+
+func planNames(plans []update.Plan) []string {
+	names := make([]string, len(plans))
+	for i, p := range plans {
+		names[i] = p.Record.Name
+	}
+	return names
 }

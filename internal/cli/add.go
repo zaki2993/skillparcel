@@ -18,6 +18,7 @@ import (
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
 	"github.com/zaki2993/skillparcel/internal/github"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/update"
@@ -782,6 +783,9 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		fmt.Fprintf(stderr, "skillparcel: cannot read saved skills: %v\n", err)
 		return 1
 	}
+	before := history.Clone(fresh)
+	tx := history.Begin(statePath, "Install")
+	var installed []string
 
 	seenNames := make(map[string]bool, len(entries))
 	installedAgentsMap := make(map[string]bool)
@@ -851,6 +855,10 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 					}
 					continue
 				}
+				tx.Created(dest, s.Hash)
+				if !slices.Contains(installed, s.Name) {
+					installed = append(installed, s.Name)
+				}
 				skillCreated++
 				createdTotal++
 				if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
@@ -916,12 +924,15 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		}
 	}
 
+	tx.SetTitle(history.Title("Install", installed, entryNames(entries)))
 	if stateChanged {
 		if err := store.SaveState(statePath, fresh); err != nil {
+			commitHistory(stderr, tx, before, before)
 			fmt.Fprintf(stderr, "skillparcel: installed files, but cannot save state: %v\n", err)
 			return 1
 		}
 	}
+	commitHistory(stderr, tx, before, fresh)
 
 	if len(proofs) > 0 {
 		fmt.Fprintln(stdout)
@@ -936,4 +947,14 @@ func executeAdd(stdout, stderr io.Writer, home, statePath, cacheDir string, sele
 		return 1
 	}
 	return 0
+}
+
+func entryNames(entries []cliAddEntry) []string {
+	var names []string
+	for _, e := range entries {
+		if e.Skill != nil && !slices.Contains(names, e.Skill.Name) {
+			names = append(names, e.Skill.Name)
+		}
+	}
+	return names
 }

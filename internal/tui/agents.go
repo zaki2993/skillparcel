@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
 
@@ -492,7 +493,7 @@ func (m *Model) saveAgents() {
 }
 
 func (m *Model) applySyncToExistingSkills() {
-	note := m.modal.syncNote
+	syncNote := m.modal.syncNote
 	warn := m.modal.syncWarn
 	tone := statusToneOk
 	if warn {
@@ -508,11 +509,13 @@ func (m *Model) applySyncToExistingSkills() {
 		if len(fresh.Skills) == 0 {
 			m.state = fresh
 			m.closeModal()
-			m.setStatus(appendNote("✓ Saved agents. No saved skills remain.", note), tone)
+			m.setStatus(appendNote("✓ Saved agents. No saved skills remain.", syncNote), tone)
 			return
 		}
 		next = fresh
 	}
+	before := history.Clone(next)
+	tx := history.Begin(m.statePath, "Sync saved skills to agents")
 	for i := range next.Skills {
 		for _, id := range m.modal.syncIDs {
 			if !slices.Contains(next.Skills[i].Agents, id) {
@@ -526,16 +529,17 @@ func (m *Model) applySyncToExistingSkills() {
 			return
 		}
 	}
+	note := commitHistory(tx, before, next)
 	m.state = next
 	m.refreshInstalledCache()
 	m.refreshInstalledTab()
 	skillCount := len(next.Skills)
 	m.closeModal()
 	msg := fmt.Sprintf("✓ Saved agents and marked %d %s for sync.", skillCount, pluralize(skillCount, "skill", "skills"))
-	if note != "" {
-		msg = appendNote(fmt.Sprintf("✓ Saved; synced %d %s.", skillCount, pluralize(skillCount, "skill", "skills")), note)
+	if syncNote != "" {
+		msg = appendNote(fmt.Sprintf("✓ Saved; synced %d %s.", skillCount, pluralize(skillCount, "skill", "skills")), syncNote)
 	}
-	m.setStatus(msg, tone)
+	m.setDone(msg, tone, tx, note)
 }
 
 func appendNote(base, note string) string {

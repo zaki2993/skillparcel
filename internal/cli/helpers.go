@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -308,4 +309,11 @@ func mergeDepNames(a, b []string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// commitHistory saves the undo entry. The action stays successful if it fails.
+func commitHistory(stderr io.Writer, tx *history.Txn, before, after store.State) {
+	if err := tx.Commit(before, after); err != nil {
+		fmt.Fprintf(stderr, "skillparcel: undo is not available for this change: %s\n", sanitizeLine(err.Error()))
+	}
 }

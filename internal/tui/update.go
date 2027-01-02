@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/store"
 	"github.com/zaki2993/skillparcel/internal/update"
 )
@@ -229,7 +230,7 @@ func (m *Model) refreshNoChangeRevisions(plans []update.Plan) error {
 		if !tracksRecord(fresh, p.Record) {
 			continue
 		}
-		res := update.Apply(p, &fresh, m.cacheDir)
+		res := update.Apply(p, &fresh, m.cacheDir, nil)
 		if res.Failed > 0 && firstErr == nil {
 			if len(res.Details) > 0 {
 				firstErr = fmt.Errorf("%s", res.Details[0])
@@ -288,11 +289,18 @@ func (m *Model) confirmUpdate() {
 		fresh = loaded
 	}
 
-	res := update.Apply(plan, &fresh, m.cacheDir)
+	before := history.Clone(fresh)
+	tx := history.Begin(m.statePath, "Update "+plan.Record.Name)
+	res := update.Apply(plan, &fresh, m.cacheDir, tx)
 	var saveErr error
 	if res.StateChanged && m.statePath != "" {
 		saveErr = store.SaveState(m.statePath, fresh)
 	}
+	after := before
+	if res.StateChanged && saveErr == nil {
+		after = fresh
+	}
+	note := commitHistory(tx, before, after)
 	if res.StateChanged && saveErr == nil {
 		m.state = fresh
 		delete(m.updateAvailable, strings.ToLower(plan.Record.Name))
@@ -303,7 +311,7 @@ func (m *Model) confirmUpdate() {
 	m.closeModal()
 
 	if saveErr != nil {
-		m.setStatus(fmt.Sprintf("Updated files, but cannot save state: %s", sanitizeOneLine(saveErr.Error())), statusToneErr)
+		m.setDone(fmt.Sprintf("Updated files, but cannot save state: %s", sanitizeOneLine(saveErr.Error())), statusToneErr, tx, note)
 		return
 	}
 
@@ -336,5 +344,5 @@ func (m *Model) confirmUpdate() {
 	} else if res.Updated == 0 || res.Skipped > 0 {
 		tone = statusToneWarn
 	}
-	m.setStatus(msg, tone)
+	m.setDone(msg, tone, tx, note)
 }

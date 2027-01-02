@@ -198,6 +198,14 @@ func TestInstalledSharePersonalDoesNotClaimOriginal(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(origPath, "SKILL.md")); err != nil {
 		t.Fatalf("original personal skill missing: %v", err)
 	}
+
+	m = undoNewest(t, m, "Share my-helper")
+	if _, err := os.Lstat(codexCopy); !os.IsNotExist(err) || len(m.state.Skills) != 0 {
+		t.Fatalf("undo left the shared copy or its record: %v, %+v", err, m.state.Skills)
+	}
+	if st, err := skills.Compare(origPath, personal.Hash); err != nil || st != skills.Same {
+		t.Fatalf("undo changed the original: %v %v", st, err)
+	}
 }
 
 func TestInstalledRepairFromCacheAndSibling(t *testing.T) {
@@ -262,6 +270,16 @@ func TestInstalledRepairFromCacheAndSibling(t *testing.T) {
 		loaded, _ := store.LoadState(statePath)
 		if len(loaded.Skills[0].Owned) != 2 {
 			t.Fatalf("Owned = %v, want 2 restored paths", loaded.Skills[0].Owned)
+		}
+
+		m = undoNewest(t, m, "Repair repair-me")
+		for _, folder := range []string{".agents", ".claude"} {
+			if _, err := os.Lstat(filepath.Join(home, folder, "skills", "repair-me")); !os.IsNotExist(err) {
+				t.Fatalf("undo left the %s copy: %v", folder, err)
+			}
+		}
+		if len(m.state.Skills) != 1 || len(m.state.Skills[0].Owned) != 0 {
+			t.Fatalf("state after undo: %+v", m.state.Skills)
 		}
 	})
 

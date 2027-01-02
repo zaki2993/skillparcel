@@ -454,6 +454,14 @@ func TestSyncModalYesNoAndEsc(t *testing.T) {
 			if !reflect.DeepEqual(gotState.Skills[1].Agents, []string{"codex", "pi"}) {
 				t.Errorf("skill-b agents = %v, want [codex pi]", gotState.Skills[1].Agents)
 			}
+
+			if len(tc.wantAgents) == 2 {
+				m, _ = updateModel(m, keyPress('2', "2", 0))
+				m = undoNewest(t, m, "Sync saved skills to agents")
+				if !reflect.DeepEqual(m.state.Skills[0].Agents, []string{"codex"}) {
+					t.Errorf("skill-a agents after undo = %v", m.state.Skills[0].Agents)
+				}
+			}
 		})
 	}
 }

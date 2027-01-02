@@ -46,6 +46,7 @@ Commands:
   remove <name>    Remove unchanged managed copies of a skill.
   sync             Repair missing copies of managed skills.
   update [name]    Check for updates, preview diffs, and update unchanged copies.
+  undo             Undo the last change to your skills.
 
 Flags:
   -h, --help       Show this help.
@@ -103,6 +104,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return runSync(fs.Args()[1:], stdout, stderr)
 		case "update":
 			return runUpdate(fs.Args()[1:], stdout, stderr)
+		case "undo":
+			return runUndo(fs.Args()[1:], stdout, stderr)
 		default:
 			return usageError(stderr, fmt.Sprintf("unknown command %q", cmd))
 		}

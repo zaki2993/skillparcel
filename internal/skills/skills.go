@@ -51,6 +51,11 @@ func (f File) Script() bool {
 
 var namePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
+// ValidName reports whether name is a valid skill name.
+func ValidName(name string) bool {
+	return len(name) <= 64 && namePattern.MatchString(name)
+}
+
 // Read reads the skill in dir and checks it against the Agent Skills
 // specification. The error lists each problem on its own line.
 func Read(dir string) (*Skill, error) {

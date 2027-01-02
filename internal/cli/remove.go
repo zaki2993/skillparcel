@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -240,6 +241,9 @@ func executeRemove(stdout, stderr io.Writer, statePath string, all []agents.Agen
 		return 1
 	}
 
+	// rec shares maps with fresh, so the old state needs its own copy.
+	before := history.Clone(fresh)
+	tx := history.Begin(statePath, "Remove "+plan.Name)
 	rec := fresh.Skills[recIdx]
 	removedCount := 0
 	missingPruned := 0
@@ -272,9 +276,12 @@ func executeRemove(stdout, stderr io.Writer, statePath string, all []agents.Agen
 				if cerr == nil && st == skills.Missing {
 					attemptRemoved[idx] = true
 					missingPruned++
+				} else if berr := tx.Backup(entry.Path, rec.Hash); berr != nil {
+					errs = append(errs, sanitizeLine(berr.Error()))
 				} else if rerr := skills.Remove(entry.Path, rec.Hash, entry.Real); rerr != nil {
 					errs = append(errs, sanitizeLine(rerr.Error()))
 				} else {
+					tx.Removed(entry.Path, rec.Hash)
 					attemptRemoved[idx] = true
 					removedCount++
 				}
@@ -353,9 +360,13 @@ func executeRemove(stdout, stderr io.Writer, statePath string, all []agents.Agen
 		}
 
 		if err := store.SaveState(statePath, fresh); err != nil {
+			commitHistory(stderr, tx, before, before)
 			fmt.Fprintf(stderr, "skillparcel: removed files, but cannot save state: %v\n", err)
 			return 1
 		}
+		commitHistory(stderr, tx, before, fresh)
+	} else {
+		commitHistory(stderr, tx, before, before)
 	}
 
 	unownedKept := 0

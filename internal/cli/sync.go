@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
+	"github.com/zaki2993/skillparcel/internal/history"
 	"github.com/zaki2993/skillparcel/internal/skills"
 	"github.com/zaki2993/skillparcel/internal/store"
 )
@@ -170,6 +171,9 @@ func executeSync(stdout, stderr io.Writer, home, statePath, cacheDir string, pla
 		return 1
 	}
 
+	before := history.Clone(fresh)
+	tx := history.Begin(statePath, "Repair")
+	var repaired, planned []string
 	repairedTotal := 0
 	presentTotal := 0
 	blockedTotal := 0
@@ -181,6 +185,7 @@ func executeSync(stdout, stderr io.Writer, home, statePath, cacheDir string, pla
 	for _, plan := range plans {
 		rec := plan.Record
 		approved := plan.Skill
+		planned = append(planned, rec.Name)
 		recIdx := slices.IndexFunc(fresh.Skills, func(r store.SkillRecord) bool {
 			return r.Name == rec.Name
 		})
@@ -213,6 +218,7 @@ func executeSync(stdout, stderr io.Writer, home, statePath, cacheDir string, pla
 					}
 					continue
 				}
+				tx.Created(dest, approved.Hash)
 				skillRepaired++
 				repairedTotal++
 				if realPath, err := filepath.EvalSymlinks(dest); err == nil && realPath != "" {
@@ -250,18 +256,22 @@ func executeSync(stdout, stderr io.Writer, home, statePath, cacheDir string, pla
 		}
 
 		if skillRepaired > 0 {
+			repaired = append(repaired, rec.Name)
 			cacheApprovedCopy(cacheDir, approved)
 		}
 		fresh.Skills[recIdx] = updated
 		stateChanged = true
 	}
 
+	tx.SetTitle(history.Title("Repair", repaired, planned))
 	if stateChanged {
 		if err := store.SaveState(statePath, fresh); err != nil {
+			commitHistory(stderr, tx, before, before)
 			fmt.Fprintf(stderr, "skillparcel: repaired files, but cannot save state: %v\n", err)
 			return 1
 		}
 	}
+	commitHistory(stderr, tx, before, fresh)
 
 	if len(proofs) > 0 {
 		fmt.Fprintln(stdout)
