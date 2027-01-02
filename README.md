@@ -98,7 +98,7 @@ Exit codes: `0` for success or cancel, `1` for a failure, and `2` for a bad argu
 
 ## Find skills for a project
 
-Discover puts the popular skills first. The order uses installs and stars together, and one repository takes at most 2 of any 8 rows. A skill that several repositories copy shows once.
+Discover puts the popular skills first. The order uses installs and stars together, and one repository takes at most 2 of any 8 rows while other repositories have skills to show. A skill that several repositories copy shows once.
 
 Start Skillparcel in a project folder to get one more category, **For this folder**. Press `←` from **All** to open it. Skillparcel reads known files, such as `go.mod` and `package.json`, in that folder and in the root of its git repository. It works offline and sends nothing. `skillparcel suggest` prints the same list.
 
