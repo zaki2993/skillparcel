@@ -672,11 +672,11 @@ func withUndoHint(msg string, saved bool) string {
 
 // healthFix adds the key that does the fix. The doctor command has no keys, so
 // the text of the issue does not name one.
-func healthFix(issue health.Issue) string {
-	switch issue.Kind {
-	case health.KindBrokenLink:
+func (m Model) healthFix(issue health.Issue) string {
+	switch {
+	case issue.Kind == health.KindBrokenLink && m.inAgentFolder(issue):
 		return "Press enter to remove the links, or put the folders back."
-	case health.KindUnused:
+	case issue.Kind == health.KindUnused:
 		return "Press enter to turn them off, or remove the ones that you no longer need."
 	}
 	return issue.Fix

@@ -147,6 +147,25 @@ func TestHealthDialogsDefaultToCancel(t *testing.T) {
 	}
 }
 
+// Skillparcel does not remove an agent folder, so it does not offer to.
+func TestHealthDoesNotOfferToRemoveAnAgentFolder(t *testing.T) {
+	m, home := switchModel(t)
+	if err := os.RemoveAll(filepath.Join(home, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../nowhere", filepath.Join(home, ".claude", "skills")); err != nil {
+		t.Fatal(err)
+	}
+	m = scanned(t, m)
+	wantText(t, m, "points to a folder that is gone")
+	if text := screen(m); strings.Contains(text, "remove link") || strings.Contains(text, "Press enter to remove") {
+		t.Errorf("the screen offers to remove the folder:\n%s", text)
+	}
+}
+
 func TestTurnOffUnusedDefaultsToCancel(t *testing.T) {
 	m, home := switchModel(t, "alpha", "beta")
 	alpha := filepath.Join(home, ".claude", "skills", "alpha")

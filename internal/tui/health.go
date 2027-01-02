@@ -487,7 +487,7 @@ func (m Model) healthDetailLines(width, height int) []string {
 		return m.healthUseLines(width, height)
 	}
 	fixText := func() {
-		for _, line := range wrapWordsHard(sanitizeOneLine(healthFix(issue)), max(1, width-2)) {
+		for _, line := range wrapWordsHard(sanitizeOneLine(m.healthFix(issue)), max(1, width-2)) {
 			out = append(out, m.theme.accent.Render("▌ ")+m.theme.bodyBold.Render(line))
 		}
 	}
@@ -644,6 +644,14 @@ func (m Model) renderHealthDetail(width, height int) string {
 	return fitLines(out, height)
 }
 
+// inAgentFolder reports whether a path of the issue is in an agent folder. A
+// dead link can also be the agent folder itself, and that one stays.
+func (m Model) inAgentFolder(issue health.Issue) bool {
+	return slices.ContainsFunc(issue.Paths, func(p string) bool {
+		return slices.ContainsFunc(m.allAgents, func(a agents.Agent) bool { return slices.Contains(a.Folders, filepath.Dir(p)) })
+	})
+}
+
 func (m Model) healthHints() []keyHint {
 	hints := []keyHint{{"↑↓", "move", 6}}
 	if issue, ok := m.focusedIssue(); ok {
@@ -652,7 +660,9 @@ func (m Model) healthHints() []keyHint {
 		}
 		switch {
 		case issue.Kind == health.KindBrokenLink:
-			hints = append(hints, keyHint{"enter", "remove links", 1})
+			if m.inAgentFolder(issue) {
+				hints = append(hints, keyHint{"enter", "remove links", 1})
+			}
 		case issue.Kind == health.KindUnused:
 			hints = append(hints, keyHint{"enter", "turn off", 1})
 		case m.installedIndex(issue) >= 0:

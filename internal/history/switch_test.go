@@ -123,4 +123,23 @@ func TestUnlinkRemovesOnlyBrokenLinksAndUndoMakesThemAgain(t *testing.T) {
 	if target, err := os.Readlink(broken); err != nil || target != "../nowhere" {
 		t.Fatalf("link = %q, %v", target, err)
 	}
+
+	// A skill with the name of the link is off.
+	second := filepath.Join(filepath.Dir(folder), "second")
+	all = append(all, agents.Agent{Name: "two", Folders: []string{second}})
+	Switch(statePath, "Turn off alpha", all, []string{"alpha"}, nil)
+	broken = filepath.Join(second, "alpha")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../nowhere", broken); err != nil {
+		t.Fatal(err)
+	}
+	if removed, _, _, err := Unlink(statePath, []string{broken}); err != nil || len(removed) != 1 {
+		t.Fatalf("%v %v", removed, err)
+	}
+	undoNewest(t, statePath, all)
+	if !there(broken) {
+		t.Fatal("undo did not make the link again")
+	}
 }

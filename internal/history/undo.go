@@ -237,7 +237,8 @@ func judge(statePath string, c FileChange) (Action, string) {
 		}
 		return TurnOff, ""
 	}
-	if ix.Has(c.Name) {
+	// A dead link is not a skill, even with the name of one.
+	if c.Kind != Unlinked && ix.Has(c.Name) {
 		return Keep, "the skill is off"
 	}
 	switch c.Kind {
