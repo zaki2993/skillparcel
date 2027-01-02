@@ -131,7 +131,7 @@ func runPack(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
-	if err := store.WriteJSON(out, shared); err != nil {
+	if err := shared.WriteFile(out); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintf(stdout, "Wrote %s with %d %s.\n", sanitizeLine(out), len(shared.Skills), pluralize(len(shared.Skills), "skill", "skills"))
@@ -183,7 +183,7 @@ func runOpen(args []string, stdout, stderr io.Writer) int {
 	// Ctrl+C stops the downloads. Nothing is written before they end.
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	ctx, cancel := context.WithTimeout(sigCtx, addTimeout)
+	ctx, cancel := context.WithTimeout(sigCtx, parcel.FetchTimeout)
 	defer cancel()
 	shared, err := parcel.ReadShared(ctx, pos[0])
 	var fetched []parcel.Fetched

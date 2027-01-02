@@ -93,6 +93,14 @@ func (s Shared) Encode() ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
+// WriteFile writes the file. Other users may read it, because it is made to share.
+func (s Shared) WriteFile(path string) error {
+	if err := store.WriteJSON(path, s); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o644)
+}
+
 // Decode reads and checks a parcel file. Treat the file as untrusted.
 func Decode(data []byte) (Shared, error) {
 	var s Shared

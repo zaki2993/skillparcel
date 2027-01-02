@@ -494,7 +494,7 @@ func (m *Model) startDiscoverInstall() tea.Cmd {
 	if fn == nil {
 		fn = prepareInstall
 	}
-	return m.startPrepare(names, "", func(ctx context.Context) ([]PreparedSkill, []string, error) {
+	return m.startPrepare(installPrepareTimeout, names, "", func(ctx context.Context) ([]PreparedSkill, []string, error) {
 		prepared, err := fn(ctx, items)
 		return prepared, nil, err
 	})
@@ -503,14 +503,14 @@ func (m *Model) startDiscoverInstall() tea.Cmd {
 // startPrepare opens the loading modal and runs prep in the background. When
 // prep fails and fallbackQuery is set, the result opens Discover with that
 // search instead of only showing the error.
-func (m *Model) startPrepare(names []string, fallbackQuery string, prep func(ctx context.Context) ([]PreparedSkill, []string, error)) tea.Cmd {
+func (m *Model) startPrepare(timeout time.Duration, names []string, fallbackQuery string, prep func(ctx context.Context) ([]PreparedSkill, []string, error)) tea.Cmd {
 	if m.installCancel != nil {
 		m.installCancel()
 		m.installCancel = nil
 	}
 	m.installSeq++
 	seq := m.installSeq
-	ctx, cancel := context.WithTimeout(context.Background(), installPrepareTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	m.installCancel = cancel
 	m.installFallbackQuery = fallbackQuery
 	m.openInstallLoadingModal(seq, names)

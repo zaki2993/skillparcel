@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zaki2993/skillparcel/internal/agents"
 	"github.com/zaki2993/skillparcel/internal/catalog"
@@ -19,7 +20,11 @@ import (
 	"github.com/zaki2993/skillparcel/internal/update"
 )
 
-const maxDownloads = 4
+const (
+	maxDownloads = 4
+	// FetchTimeout is for a parcel with many repositories on a slow network.
+	FetchTimeout = 10 * time.Minute
+)
 
 // ErrMismatch means that the downloaded skill is not the one that was packed.
 var ErrMismatch = errors.New("The content does not match the parcel.")

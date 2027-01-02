@@ -103,7 +103,7 @@ func (m Model) packDialog() dialog {
 }
 
 func (m *Model) writePack(d modalState) {
-	if err := store.WriteJSON(d.packFile, d.shared); err != nil {
+	if err := d.shared.WriteFile(d.packFile); err != nil {
 		m.setStatus(sentence(err), statusToneErr)
 		return
 	}
@@ -172,7 +172,7 @@ func (m Model) parcelOpenDialog() dialog {
 func (m *Model) startOpen(arg string) tea.Cmd {
 	opened := &openedParcel{}
 	statePath, all := m.statePath, m.allAgents
-	cmd := m.startPrepare(nil, "", func(ctx context.Context) ([]PreparedSkill, []string, error) {
+	cmd := m.startPrepare(parcel.FetchTimeout, nil, "", func(ctx context.Context) ([]PreparedSkill, []string, error) {
 		shared, err := parcel.ReadShared(ctx, arg)
 		if err != nil {
 			return nil, nil, err

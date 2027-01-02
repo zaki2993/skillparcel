@@ -689,7 +689,7 @@ func (m Model) startInstallMissingDeps() (tea.Model, tea.Cmd) {
 				fn = prepareInstall
 			}
 			parent := item.Name
-			cmd := m.startPrepare(missing, missing[0], func(ctx context.Context) ([]PreparedSkill, []string, error) {
+			cmd := m.startPrepare(installPrepareTimeout, missing, missing[0], func(ctx context.Context) ([]PreparedSkill, []string, error) {
 				return fetchRepoDeps(ctx, fn, repo, parent, missing)
 			})
 			return m, cmd
