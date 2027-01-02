@@ -94,18 +94,30 @@ type deadLink struct {
 
 // Inspect reads the skill folders of each agent in list.
 func Inspect(list []agents.Agent, opts Options) Report {
+	in, views := open(list, opts)
+	return in.report(views)
+}
+
+// open reads the SKILL.md files. It is the fast part of Inspect.
+func open(list []agents.Agent, opts Options) (*inspector, []View) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
 	in := &inspector{opts: opts, docs: map[string]*doc{}, hashes: map[string]string{}, aliases: map[string][]string{}, issues: collector{byKey: map[string]*Issue{}}, links: map[string]*deadLink{}}
 	in.readSettings()
 
-	var report Report
+	var views []View
 	for _, a := range list {
 		view := View{Agent: a, Skills: in.read(a)}
 		view.Listing = in.listing(a, view.Skills)
-		report.Agents = append(report.Agents, view)
+		views = append(views, view)
 	}
+	return in, views
+}
+
+// report finds the issues in views.
+func (in *inspector) report(views []View) Report {
+	report := Report{Agents: views}
 	for _, v := range report.Agents {
 		in.addUse(v)
 	}

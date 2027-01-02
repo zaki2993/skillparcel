@@ -42,9 +42,6 @@ type healthScannedMsg struct {
 	report health.Report
 }
 
-// healthOpenMsg starts the first scan when the program opens on the Health tab.
-type healthOpenMsg struct{}
-
 // healthAgents returns the active agents, or all installed agents if none is set.
 func (m Model) healthAgents() []agents.Agent {
 	if list := m.configuredAgents(); len(list) > 0 {

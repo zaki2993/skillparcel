@@ -36,6 +36,7 @@ const (
 	KindMissingDep      Kind = "missing-dep"
 	KindUnused          Kind = "unused"
 	KindStrictHeader    Kind = "strict-header"
+	KindBadName         Kind = "bad-name"
 )
 
 // Severity ranks an Issue.
@@ -165,6 +166,7 @@ func (in *inspector) check(views []View) {
 		} else {
 			in.longDescription(e)
 			in.strictHeader(e)
+			in.badName(e)
 		}
 		in.risky(e, findings[real])
 	}
@@ -222,6 +224,27 @@ func (in *inspector) strictHeader(e *entry) {
 		Detail: fmt.Sprintf("A strict YAML reader refuses the header in SKILL.md: %v.", err),
 		Fix:    "Put the description in quotes.",
 	})
+}
+
+// badName finds a name that is not in the Agent Skills standard. Claude Code
+// and Codex still load the skill, but other agents do not have to.
+func (in *inspector) badName(e *entry) {
+	name := in.docs[e.seen.Real].name
+	folder := filepath.Base(e.seen.Path)
+	issue := Issue{Kind: KindBadName, Severity: Low, Title: "Some agents may not load this skill"}
+	switch {
+	case name == "":
+		return
+	case !skills.ValidName(name):
+		issue.Detail = fmt.Sprintf("The name %q is not in the standard form.", name)
+		issue.Fix = "Use only small letters, digits, and single hyphens in the name, at most 64 characters."
+	case name != folder && name != filepath.Base(e.seen.Real):
+		issue.Detail = fmt.Sprintf("The name in SKILL.md is %q, but the folder is %q.", name, folder)
+		issue.Fix = "Give the folder and the skill the same name."
+	default:
+		return
+	}
+	in.addFor(e.agents, e, issue)
 }
 
 func (in *inspector) longDescription(e *entry) {

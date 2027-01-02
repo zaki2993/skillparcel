@@ -100,12 +100,15 @@ func (in *inspector) use(views []View) []SkillUse {
 // Scan is Inspect with the skill use from the session logs. Nil logs means that
 // it does not read them. It does not give the use when there are no log files.
 func Scan(ctx context.Context, list []agents.Agent, opts Options, logs *usage.Options) Report {
-	report := Inspect(list, opts)
-	if logs == nil {
-		return report
+	in, views := open(list, opts)
+	if logs != nil {
+		in.countUse(ctx, views, *logs)
 	}
-	count := *logs
-	for _, v := range report.Agents {
+	return in.report(views)
+}
+
+func (in *inspector) countUse(ctx context.Context, views []View, count usage.Options) {
+	for _, v := range views {
 		if v.Agent.Command != "claude" && v.Agent.Command != "codex" {
 			continue
 		}
@@ -114,16 +117,14 @@ func Scan(ctx context.Context, list []agents.Agent, opts Options, logs *usage.Op
 		}
 	}
 	if len(count.Names) == 0 {
-		return report
+		return
 	}
 	slices.Sort(count.Names)
 	count.Names = slices.Compact(count.Names)
 	res, err := usage.Count(ctx, count)
-	if err != nil || res.Files == 0 {
-		return report
+	if err == nil && res.Files > 0 {
+		in.opts.Usage, in.opts.Since = res.Uses, res.Since
 	}
-	opts.Usage, opts.Since = res.Uses, res.Since
-	return Inspect(list, opts)
 }
 
 // LogDirs returns the folders of Claude Code and Codex under home.

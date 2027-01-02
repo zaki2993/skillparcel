@@ -215,6 +215,19 @@ func TestBrokenAndLinks(t *testing.T) {
 	}
 }
 
+func TestBadName(t *testing.T) {
+	folder := t.TempDir()
+	skill(t, folder, "good", "Good.", "")
+	write(t, filepath.Join(folder, "My Skill", "SKILL.md"), "---\nname: My Skill\ndescription: One.\n---\n")
+	write(t, filepath.Join(folder, "folder", "SKILL.md"), "---\nname: other\ndescription: Two.\n---\n")
+	r := Inspect([]agents.Agent{claudeAgent(folder)}, Options{})
+	one(t, r, KindBadName, "My Skill", Low, "Claude Code")
+	one(t, r, KindBadName, "other", Low, "Claude Code")
+	if len(r.Issues) != 2 {
+		t.Fatalf("issues: %+v", r.Issues)
+	}
+}
+
 func TestListFullAndUnused(t *testing.T) {
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "skills")

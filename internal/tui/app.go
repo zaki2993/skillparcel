@@ -360,9 +360,6 @@ func NewModel(opts Options) Model {
 
 // Init requests the terminal background color so the theme adapts to light or dark terminals.
 func (m Model) Init() tea.Cmd {
-	if m.tab == TabHealth {
-		return tea.Batch(tea.RequestBackgroundColor, func() tea.Msg { return healthOpenMsg{} })
-	}
 	return tea.RequestBackgroundColor
 }
 
