@@ -159,3 +159,59 @@ func TestUndoExitsOneWhenACopyIsKept(t *testing.T) {
 		t.Fatalf("%d %q", code, out)
 	}
 }
+
+func TestUndoPartOfAnAdd(t *testing.T) {
+	home := setupAgents(t, "codex", "claude")
+	source := writeSkillDir(t, t.TempDir(), "demo", "Demo.", nil, nil)
+	if code, out := runCLI(t, "add", source, "--yes"); code != 0 {
+		t.Fatal(out)
+	}
+	note := filepath.Join(home, ".claude", "skills", "demo", "mine.txt")
+	if err := os.WriteFile(note, []byte("my edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runCLI(t, "undo", "--yes")
+	if code != 1 || !strings.Contains(out, `could not undo all of "Install demo"`) || !strings.Contains(out, "changed after the action") {
+		t.Fatalf("%d %q", code, out)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".agents", "skills", "demo")); !os.IsNotExist(err) {
+		t.Errorf("the copy without an edit is still there: %v", err)
+	}
+	if _, err := os.Stat(note); err != nil {
+		t.Error(err)
+	}
+	if got := savedState(t).Skills; len(got) != 1 || len(got[0].Owned) != 1 {
+		t.Errorf("state: %+v", got)
+	}
+	if _, out = runCLI(t, "undo", "--list"); !strings.Contains(out, "Install demo") {
+		t.Errorf("the entry is gone: %q", out)
+	}
+}
+
+func TestUndoSync(t *testing.T) {
+	home := setupAgents(t, "codex")
+	source := writeSkillDir(t, t.TempDir(), "demo", "Demo.", nil, nil)
+	if code, out := runCLI(t, "add", source, "--yes"); code != 0 {
+		t.Fatal(out)
+	}
+	before := savedState(t)
+	dest := filepath.Join(home, ".agents", "skills", "demo")
+	if err := os.RemoveAll(dest); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runCLI(t, "sync", "--yes"); code != 0 {
+		t.Fatal(out)
+	}
+	if copyHash(t, dest) != before.Skills[0].Hash {
+		t.Fatal("sync did not put the copy back")
+	}
+	if code, out := runCLI(t, "undo", "--yes"); code != 0 || !strings.Contains(out, "Undone: Repair demo.") {
+		t.Fatalf("%d %q", code, out)
+	}
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	if got := savedState(t); len(got.Skills) != 1 || got.Skills[0].Hash != before.Skills[0].Hash {
+		t.Errorf("state: %+v", got)
+	}
+}

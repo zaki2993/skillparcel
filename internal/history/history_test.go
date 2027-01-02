@@ -383,10 +383,19 @@ func TestForgetReachesTheOlderChange(t *testing.T) {
 	}
 
 	newest, older := List(e.statePath)[0].ID, List(e.statePath)[1].ID
-	if err := Forget(e.statePath, older); err == nil {
+	if err := Forget(e.statePath, older, e.all); err == nil {
 		t.Fatal("Forget must refuse an entry that is not the newest")
 	}
-	if err := Forget(e.statePath, newest); err != nil {
+	// The user removed the edit while the question was on screen.
+	note := filepath.Join(dest, "mine.txt")
+	if err := os.Remove(note); err != nil {
+		t.Fatal(err)
+	}
+	if err := Forget(e.statePath, newest, e.all); err == nil || len(List(e.statePath)) != 2 {
+		t.Fatalf("Forget must keep an entry that undo can use: %v", err)
+	}
+	e.write(note, "my edit")
+	if err := Forget(e.statePath, newest, e.all); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "mine.txt")); err != nil || find(e.state(), "demo") == nil {

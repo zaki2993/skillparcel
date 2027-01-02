@@ -81,11 +81,19 @@ func (p UndoPlan) StuckNote() string {
 }
 
 // Forget deletes the entry id without an undo, so that the one before it can
-// be undone. It does not change skills or records.
-func Forget(statePath, id string) error {
+// be undone. It does not change skills or records. It refuses an entry that
+// undo can use now, because the disk can change while the user reads the plan.
+func Forget(statePath, id string, all []agents.Agent) error {
 	list := List(statePath)
 	if len(list) == 0 || list[0].ID != id {
 		return errors.New("this is no longer the newest change. Try again")
+	}
+	state, err := store.LoadState(statePath)
+	if err != nil {
+		return err
+	}
+	if !Plan(statePath, list[0], state, all).Stuck() {
+		return errors.New("this change can be undone now. Try again")
 	}
 	if err := os.Remove(entryPath(statePath, id)); err != nil {
 		return err

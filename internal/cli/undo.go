@@ -105,7 +105,7 @@ func runUndo(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if stuck {
-		if err := history.Forget(statePath, plan.Entry.ID); err != nil {
+		if err := history.Forget(statePath, plan.Entry.ID, all); err != nil {
 			fmt.Fprintf(stderr, "skillparcel: %s\n", sanitizeLine(err.Error()))
 			return 1
 		}

@@ -126,7 +126,7 @@ func (m *Model) confirmUndo() {
 	plan := m.modal.undoPlan
 	title := sanitizeOneLine(plan.Entry.Title)
 	if plan.Stuck() {
-		err := history.Forget(m.statePath, plan.Entry.ID)
+		err := history.Forget(m.statePath, plan.Entry.ID, m.allAgents)
 		m.closeModal()
 		if err != nil {
 			m.setStatus(sanitizeOneLine(err.Error()), statusToneErr)
