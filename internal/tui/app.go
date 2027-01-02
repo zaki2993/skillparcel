@@ -199,6 +199,7 @@ type Model struct {
 
 	// Install flow state.
 	prepareInstallFn func(ctx context.Context, items []DiscoverItem) ([]PreparedSkill, error)
+	packSeq          int
 	installSeq       int
 	installCancel    context.CancelFunc
 	// installFallbackQuery is the Discover search to open when a missing-dependency fetch fails.
@@ -396,6 +397,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateDiscoverAsync(msg)
 	case healthScannedMsg:
 		return m.updateHealthScanned(msg)
+	case packedMsg:
+		return m.updatePacked(msg)
 	case installPreparedMsg:
 		return m.updateInstallAsync(msg)
 	case updateCheckedOneMsg, updateCheckedAllMsg:
@@ -653,6 +656,8 @@ func (m Model) footerHints() []keyHint {
 		return hints
 	case m.modal.kind == modalParcelName:
 		return []keyHint{{"enter", "next", 0}, cancel}
+	case m.modal.kind == modalParcelOpen:
+		return []keyHint{{"enter", "open", 0}, cancel}
 	case m.modal.kind == modalParcelPick:
 		if m.modal.filtering {
 			return []keyHint{{"enter", "back to list", 0}, {"esc", "clear filter", 1}}

@@ -107,7 +107,7 @@ func TestUseShowsWhatChangedAndTheProblem(t *testing.T) {
 func TestParcelDialogsAndDefaults(t *testing.T) {
 	m, home := switchModel(t, "alpha", "beta")
 	m = press(m, "5")
-	wantText(t, m, "A parcel is a named group", "Press n to make one from your skills.")
+	wantText(t, m, "A parcel is a named group", "Press n to make one from your skills, or O to open one.")
 
 	m = press(m, "n", "w", "e", "b", "enter", "space", "enter")
 	wantText(t, m, "Saved parcel web.", "1 of 1 on")

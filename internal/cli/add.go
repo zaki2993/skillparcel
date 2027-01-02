@@ -40,6 +40,8 @@ Flags:
   -h, --help       Show this help.
 `
 
+const noAgentsMessage = "skillparcel: no agents configured yet. Run 'skillparcel' to choose your agents first."
+
 const addTimeout = 2 * time.Minute
 
 type cliPreviewTarget struct {
@@ -112,7 +114,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	}
 	selected := configuredAgents(all, cfg.Agents)
 	if len(selected) == 0 {
-		fmt.Fprintln(stderr, "skillparcel: no agents configured yet. Run 'skillparcel' to choose your agents first.")
+		fmt.Fprintln(stderr, noAgentsMessage)
 		return 1
 	}
 
